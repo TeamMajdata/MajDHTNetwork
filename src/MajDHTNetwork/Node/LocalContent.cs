@@ -112,6 +112,17 @@ namespace MajDHTNetwork.Node
             }
         }
 
+        /// <summary>Exports what is needed to resume a download that wrote some blocks to its destination.</summary>
+        /// <param name="written">The written blocks, all of which were held or learned.</param>
+        /// <returns>The encoded <see cref="DownloadState"/>.</returns>
+        internal byte[] ExportState(Bitfield written)
+        {
+            lock (_gate)
+            {
+                return DownloadState.Encode(Manifest, written, _tree);
+            }
+        }
+
         /// <summary>Sets who learns about the peers that ask for the blocks of the content.</summary>
         /// <param name="handler">The handler, or null when nobody needs to know any more.</param>
         internal void ReportVisitors(Action<DHTPeer>? handler)

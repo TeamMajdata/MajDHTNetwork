@@ -14,7 +14,7 @@ using MajDHTNetwork.Transport;
 namespace MajDHTNetwork.Node
 {
     /// <summary>
-    /// Downloads the missing blocks of one content from the peers of its swarm. Every block is stored, and served to others,
+    /// Downloads the blocks of one content that its destination lacks from the peers of its swarm. Every block is stored, and served to others,
     /// as soon as it is verified, and then written to its place in the destination.
     /// </summary>
     /// <remarks>
@@ -84,7 +84,7 @@ namespace MajDHTNetwork.Node
             _context = link.Blocks.Context;
             _content = content;
             _destination = destination;
-            _scheduler = new SwarmScheduler(new Bitfield(content.Manifest.BlockCount), _context.Options, link.Blocks.PacketLossRate);
+            _scheduler = new SwarmScheduler(destination.CopyWritten(), _context.Options, link.Blocks.PacketLossRate);
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _token = _cancellation.Token;
         }
@@ -342,7 +342,10 @@ namespace MajDHTNetwork.Node
                 }
                 try
                 {
-                    await _link.Blocks.KeepBlockAsync(_content, lease.Index, block, _token).ConfigureAwait(false);
+                    if (!block.IsStored)
+                    {
+                        await _link.Blocks.KeepBlockAsync(_content, lease.Index, block.Bytes, block.Proof, _token).ConfigureAwait(false);
+                    }
                     await _destination.WriteAsync(lease.Index, block.Bytes, _token).ConfigureAwait(false);
                     EndKeeping(null);
                 }

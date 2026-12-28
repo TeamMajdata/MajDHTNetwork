@@ -129,6 +129,139 @@ namespace MajDHTNetwork.Protocol
             }
         }
 
+        /// <summary>
+        /// Writes the fewest digests from which <see cref="Restore"/> can rebuild and authenticate the paths of some blocks: per
+        /// level from the leaves up, in order of position, the leaves of the blocks and those siblings on their paths that
+        /// cannot be computed from the leaves.
+        /// </summary>
+        /// <param name="writer">The writer receiving one length-prefixed run of digests.</param>
+        /// <param name="blocks">The blocks, all of which the tree has learned.</param>
+        /// <exception cref="ArgumentException">The bitfield has another number of blocks.</exception>
+        public void WritePaths(Wire writer, Bitfield blocks)
+        {
+            if (blocks.Count != Count)
+            {
+                throw new ArgumentException("The bitfield describes other content.", nameof(blocks));
+            }
+            using var digests = new Wire();
+            var computed = Leaves(blocks);
+            for (var level = 0; level < _offsets.Length; level++)
+            {
+                for (var index = 0; index < computed.Length; index++)
+                {
+                    if (IsStored(computed, level, index))
+                    {
+                        digests.PutRaw(Node(level, index));
+                    }
+                }
+                computed = Parents(computed);
+            }
+            writer.Put(digests.WrittenSpan);
+        }
+
+        /// <summary>Rebuilds a tree that has learned some blocks from the digests <see cref="WritePaths"/> wrote.</summary>
+        /// <param name="manifest">The trusted manifest, whose root authenticates every digest.</param>
+        /// <param name="blocks">The blocks.</param>
+        /// <param name="digests">The digests.</param>
+        /// <returns>The tree, which can prove the blocks.</returns>
+        /// <exception cref="ArgumentException">The bitfield has another number of blocks than the manifest.</exception>
+        /// <exception cref="InvalidDataException">The digests do not belong to these blocks of the content.</exception>
+        public static MerkleTree Restore(DHTManifest manifest, Bitfield blocks, ReadOnlySpan<byte> digests)
+        {
+            var tree = new MerkleTree(manifest);
+            if (blocks.Count != tree.Count)
+            {
+                throw new ArgumentException("The bitfield describes other content.", nameof(blocks));
+            }
+            var computed = Leaves(blocks);
+            for (var level = 0; level < tree._offsets.Length; level++)
+            {
+                for (var index = 0; index < computed.Length; index++)
+                {
+                    if (!IsStored(computed, level, index))
+                    {
+                        continue;
+                    }
+                    if (digests.Length < 32)
+                    {
+                        throw new InvalidDataException("Truncated Merkle paths.");
+                    }
+                    digests.Slice(0, 32).CopyTo(tree.Node(level, index));
+                    digests = digests.Slice(32);
+                }
+                if (level < tree._offsets.Length - 1)
+                {
+                    tree.CombineLevel(level, computed);
+                }
+                computed = Parents(computed);
+            }
+            var root = Crypto.Hex(tree.Node(tree._offsets.Length - 1, 0));
+            if (digests.Length != 0 || root != tree.Root)
+            {
+                throw new InvalidDataException("The Merkle paths do not belong to the content.");
+            }
+            return tree;
+        }
+
+        /// <summary>Computes the parents of the nodes that lie on the path of a block.</summary>
+        /// <param name="level">The level of the nodes, which must not be the root.</param>
+        /// <param name="computed">Which nodes of the level lie on the path of a block; their siblings must be known.</param>
+        private void CombineLevel(int level, bool[] computed)
+        {
+            for (var index = 0; index < computed.Length; index += 2)
+            {
+                var sibling = Math.Min(index + 1, computed.Length - 1);
+                if (computed[index] || computed[sibling])
+                {
+                    Parent(Node(level, index), Node(level, sibling), Node(level + 1, index / 2));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Checks whether the digest of a node must be stored to rebuild the paths of some blocks: a leaf on a path always, a
+        /// higher node on a path never, and a node beside a path always.
+        /// </summary>
+        /// <param name="computed">Which nodes of the level lie on the path of a block.</param>
+        /// <param name="level">The level.</param>
+        /// <param name="index">The position within the level.</param>
+        /// <returns>Whether the digest must be stored.</returns>
+        private static bool IsStored(bool[] computed, int level, int index)
+        {
+            if (computed[index])
+            {
+                return level == 0;
+            }
+            var sibling = index ^ 1;
+            return sibling < computed.Length && computed[sibling];
+        }
+
+        /// <summary>Marks the leaves of some blocks.</summary>
+        /// <param name="blocks">The blocks.</param>
+        /// <returns>For each leaf whether it belongs to one of the blocks.</returns>
+        private static bool[] Leaves(Bitfield blocks)
+        {
+            var result = new bool[blocks.Count];
+            for (var index = 0; index < result.Length; index++)
+            {
+                result[index] = blocks.Has(index);
+            }
+            return result;
+        }
+
+        /// <summary>Marks the nodes of the next level that lie on the path of a block.</summary>
+        /// <param name="computed">Which nodes of the level below lie on the path of a block.</param>
+        /// <returns>The same for the next level.</returns>
+        private static bool[] Parents(bool[] computed)
+        {
+            var result = new bool[(computed.Length + 1) / 2];
+            for (var index = 0; index < computed.Length; index++)
+            {
+                result[index / 2] |= computed[index];
+            }
+            return result;
+        }
+
         /// <summary>Creates an owned leaf digest for callers needing retained storage.</summary>
         /// <param name="bytes">The raw block.</param>
         /// <returns>The 32-byte leaf.</returns>

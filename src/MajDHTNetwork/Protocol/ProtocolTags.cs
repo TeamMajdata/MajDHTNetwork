@@ -17,6 +17,8 @@ namespace MajDHTNetwork.Protocol
         public static readonly byte[] IdentityAgreement = Encoding.ASCII.GetBytes("MajDHT/1/identity-agreement");
         /// <summary>The version label of an exported routing table, a local persistence format that never travels on the wire.</summary>
         public static readonly byte[] RoutingSnapshot = Encoding.ASCII.GetBytes("MajDHT/1/routing-snapshot");
+        /// <summary>The version label of an exported download state, a local persistence format that never travels on the wire.</summary>
+        public static readonly byte[] DownloadState = Encoding.ASCII.GetBytes("MajDHT/1/download-state");
         /// <summary>The placeholder recipient of a Hello request sent before the recipient is known: 64 ASCII zeros.</summary>
         public static readonly byte[] UnknownRecipient = Encoding.ASCII.GetBytes(new string('0', 64));
         /// <summary>The placeholder key of an unencrypted Hello request.</summary>

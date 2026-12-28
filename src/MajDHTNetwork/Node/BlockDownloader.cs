@@ -102,18 +102,16 @@ namespace MajDHTNetwork.Node
         /// <param name="content">The content being downloaded.</param>
         /// <param name="index">The block index.</param>
         /// <param name="block">The verified block, which the store copies if it keeps it.</param>
+        /// <param name="proof">The packed sibling digests of the block.</param>
         /// <param name="cancellationToken">Cancels storing.</param>
         /// <returns>Completion after the block was stored.</returns>
         /// <exception cref="IOException">The store failed.</exception>
         /// <exception cref="OperationCanceledException">Storing was cancelled.</exception>
-        internal async Task KeepBlockAsync(LocalContent content, int index, ReceivedBlock block, CancellationToken cancellationToken)
+        internal async Task KeepBlockAsync(LocalContent content, int index, ReadOnlyMemory<byte> block, ReadOnlyMemory<byte> proof,
+            CancellationToken cancellationToken)
         {
-            if (block.IsStored)
-            {
-                return;
-            }
-            var leafId = content.Learn(index, block.Bytes.Span, block.Proof.Span);
-            await _store.PutAsync(leafId, block.Bytes, cancellationToken).ConfigureAwait(false);
+            var leafId = content.Learn(index, block.Span, proof.Span);
+            await _store.PutAsync(leafId, block, cancellationToken).ConfigureAwait(false);
             content.MarkHeld(index);
         }
     }

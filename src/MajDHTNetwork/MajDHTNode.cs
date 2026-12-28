@@ -526,6 +526,29 @@ namespace MajDHTNetwork
             return _downloader.DownloadAsync(infoHash, destination, cancellationToken);
         }
 
+        /// <summary>
+        /// Starts a download like <see cref="DownloadAsync"/> in the background, optionally continuing an interrupted one: the
+        /// blocks recorded in its state are read back from the destination and verified, and only blocks that are missing or
+        /// changed are requested.
+        /// </summary>
+        /// <param name="infoHash">The lowercase infohash obtained through a trusted application channel.</param>
+        /// <param name="destination">
+        /// A writable and seekable stream, which receives the content at its current position. To resume, it must be readable as
+        /// well, contain what the interrupted download wrote and be at the position at which that download started. It must
+        /// remain open until the download ended.
+        /// </param>
+        /// <param name="resumeState">The state from <see cref="DHTDownload.ExportStateAsync"/>, or null for a new download.</param>
+        /// <returns>The running download, which the caller disposes.</returns>
+        /// <exception cref="ArgumentException">
+        /// The infohash is invalid, or the destination is not writable and seekable or, when resuming, not readable.
+        /// </exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        /// <exception cref="InvalidDataException">The state is damaged or belongs to other content.</exception>
+        public DHTDownload StartDownload(string infoHash, Stream destination, byte[]? resumeState = null)
+        {
+            return _downloader.Start(infoHash, destination, resumeState, CancellationToken.None);
+        }
+
         /// <summary>Downloads and authenticates one block directly or over a punched path.</summary>
         /// <param name="manifest">The trusted manifest.</param>
         /// <param name="provider">The peer that serves the content, at the endpoints observed for it.</param>
