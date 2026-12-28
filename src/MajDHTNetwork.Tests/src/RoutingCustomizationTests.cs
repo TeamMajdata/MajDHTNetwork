@@ -65,7 +65,10 @@ namespace MajDHTNetwork.Tests
             Assert.Empty(selector.SelectDirectRoutes(destination, context));
         }
 
-        /// <summary>Selects no Traversal node when punching is disabled or the destination's mapping cannot be punched.</summary>
+        /// <summary>
+        /// Selects no Traversal node when punching is disabled or the destination's mapping cannot be punched, unless the local
+        /// node is public and the destination can connect to it in reverse.
+        /// </summary>
         [Fact]
         public void DefaultSelectorSkipsDestinationsThatCannotBePunched()
         {
@@ -75,6 +78,10 @@ namespace MajDHTNetwork.Tests
             Assert.NotEmpty(selector.SelectTraversalNodes(PrivatePeer(false, hint), routed, Context(DHTTransport.Tcp, true)));
             Assert.Empty(selector.SelectTraversalNodes(PrivatePeer(false, hint), routed, Context(DHTTransport.Tcp, false)));
             Assert.Empty(selector.SelectTraversalNodes(PrivatePeer(true, hint), routed, Context(DHTTransport.Tcp, true)));
+            var publicContext = new DHTRouteContext(DHTTransport.Tcp, true, Array.Empty<string>(), 8, publiclyReachable: true);
+            Assert.Equal(2, selector.SelectTraversalNodes(PrivatePeer(true, hint), routed, publicContext).Count);
+            var disabledContext = new DHTRouteContext(DHTTransport.Tcp, false, Array.Empty<string>(), 8, publiclyReachable: true);
+            Assert.Empty(selector.SelectTraversalNodes(PrivatePeer(true, hint), routed, disabledContext));
         }
 
         /// <summary>Initializes a custom routing table once and filters private peers it returns.</summary>

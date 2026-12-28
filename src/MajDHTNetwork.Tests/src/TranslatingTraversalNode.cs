@@ -13,9 +13,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace MajDHTNetwork.Tests
 {
     /// <summary>
-    /// A UDP Traversal node written against the public protocol codecs that serves registration and introductions for nodes
+    /// A Traversal node written against the public protocol codecs that serves registration and introductions for nodes
     /// behind simulated NATs. Every peer endpoint it reports is translated into the endpoint at which the requester, identified
-    /// by its observed endpoint, reaches that peer through its own NAT; the requester's own observed endpoint stays untranslated.
+    /// by its observed endpoint, reaches that peer through its own NAT. The requester's own observed endpoint stays untranslated
+    /// unless the test simulates the NAT mapping towards this node.
     /// </summary>
     internal sealed class TranslatingTraversalNode : IAsyncDisposable
     {
@@ -23,7 +24,7 @@ namespace MajDHTNetwork.Tests
         private static readonly TimeSpan s_ticketLifetime = TimeSpan.FromSeconds(8);
         /// <summary>The node identity.</summary>
         private readonly DHTIdentity _identity = new DHTIdentity();
-        /// <summary>The real UDP listener.</summary>
+        /// <summary>The real listener.</summary>
         private readonly SocketTransport _transport;
         /// <summary>Serializes the registry.</summary>
         private readonly object _gate = new object();
@@ -31,6 +32,10 @@ namespace MajDHTNetwork.Tests
         private readonly Dictionary<string, Registration> _registrations = new Dictionary<string, Registration>(StringComparer.Ordinal);
         /// <summary>Translates a peer endpoint into the endpoint at which a requester, given by its observed endpoint, reaches it.</summary>
         private readonly Func<IPEndPoint, IPEndPoint, IPEndPoint> _translate;
+        /// <summary>The only transport served.</summary>
+        private readonly DHTTransport _kind;
+        /// <summary>Maps the real source endpoint of a request to the NAT mapping observed instead.</summary>
+        private readonly Func<IPEndPoint, IPEndPoint> _observe;
 
         /// <summary>Gets the signed Traversal contact.</summary>
         internal DHTContact Contact { get; }
@@ -40,15 +45,20 @@ namespace MajDHTNetwork.Tests
         /// <summary>Binds a Traversal node.</summary>
         /// <param name="address">The loopback listener address.</param>
         /// <param name="translate">Translates a peer endpoint into the endpoint at which a requester, given by its observed endpoint, reaches it.</param>
-        internal TranslatingTraversalNode(IPAddress address, Func<IPEndPoint, IPEndPoint, IPEndPoint> translate)
+        /// <param name="transport">The only transport to serve.</param>
+        /// <param name="observe">Maps a real source endpoint to the simulated NAT mapping towards this node, or null to observe real sources.</param>
+        internal TranslatingTraversalNode(IPAddress address, Func<IPEndPoint, IPEndPoint, IPEndPoint> translate,
+            DHTTransport transport = DHTTransport.Udp, Func<IPEndPoint, IPEndPoint>? observe = null)
         {
             _translate = translate;
+            _kind = transport;
+            _observe = observe ?? (source => source);
             var options = new DHTNodeOptions
             {
                 ListenAddresses = new List<IPAddress> { address },
-                TcpPort = null,
-                UdpPort = 0,
-                PreferredTransport = DHTTransport.Udp,
+                TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
+                UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
+                PreferredTransport = transport,
                 Capabilities = DHTCapabilities.Traversal,
                 RequestTimeout = TimeSpan.FromMilliseconds(700),
                 UdpAttempts = 2,
@@ -56,7 +66,7 @@ namespace MajDHTNetwork.Tests
             }.Snapshot();
             _transport = new SocketTransport(options, HandleAsync, NullLogger.Instance);
             _transport.Bind();
-            Endpoint = new IPEndPoint(address, _transport.UdpPort);
+            Endpoint = new IPEndPoint(address, _transport.PortFor(transport, address.AddressFamily));
             Contact = DHTContact.Create(_identity, DHTCapabilities.Traversal, DHTReachability.Public, false, Array.Empty<DHTPeer>(), TimeSpan.FromHours(1));
             _transport.Run();
         }
@@ -66,7 +76,9 @@ namespace MajDHTNetwork.Tests
         /// <returns>The Traversal peer at that endpoint.</returns>
         internal DHTPeer PeerAt(IPEndPoint endpoint)
         {
-            return new DHTPeer(Contact, new[] { new DHTEndpoint(endpoint.Address, 0, endpoint.Port) });
+            var tcpPort = _kind == DHTTransport.Tcp ? endpoint.Port : 0;
+            var udpPort = _kind == DHTTransport.Udp ? endpoint.Port : 0;
+            return new DHTPeer(Contact, new[] { new DHTEndpoint(endpoint.Address, tcpPort, udpPort) });
         }
 
         /// <summary>Stops the listener.</summary>
@@ -92,7 +104,7 @@ namespace MajDHTNetwork.Tests
                 {
                     throw new IOException("Only Traversal requests are served.");
                 }
-                ResponseStatus.WriteSuccess(body, Serve(packet, new IPEndPoint(source.Address, source.Port)));
+                ResponseStatus.WriteSuccess(body, Serve(packet, _observe(new IPEndPoint(source.Address, source.Port))));
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException)
             {

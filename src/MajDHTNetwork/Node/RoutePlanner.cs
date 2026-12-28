@@ -10,6 +10,8 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
+        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        private readonly LocalContactState _contact;
         /// <summary>The transmission statistics of contacted peers.</summary>
         private readonly PeerStatisticsStore _statistics;
         /// <summary>The sessions this node keeps with Traversal nodes.</summary>
@@ -31,6 +33,7 @@ namespace MajDHTNetwork.Node
         internal RoutePlanner(PeerLink link, AssistantSessionTable sessions, PeerDirectory peers, IDHTRouteSelector routeSelector)
         {
             _context = link.Context;
+            _contact = link.Contact;
             _statistics = link.Statistics;
             _sessions = sessions;
             _peers = peers;
@@ -95,13 +98,14 @@ namespace MajDHTNetwork.Node
         }
 
         /// <summary>Captures the routing state passed to the route selector.</summary>
-        /// <returns>A snapshot of the preferred transport and live traversal registrations.</returns>
+        /// <returns>A snapshot of the preferred transport, live traversal registrations and local reachability.</returns>
         private DHTRouteContext RouteContext()
         {
             lock (_context.Gate)
             {
+                var isPubliclyReachable = _contact.CurrentLocked.Reachability == DHTReachability.Public;
                 return new DHTRouteContext(_context.Options.PreferredTransport, _context.Options.EnableNatTraversal, _sessions.TraversalNodeIdsLocked(), _context.Options.BucketSize,
-                    _statistics.GetPeerStatistics);
+                    _statistics.GetPeerStatistics, isPubliclyReachable);
             }
         }
     }

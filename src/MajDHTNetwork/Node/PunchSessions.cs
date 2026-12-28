@@ -96,7 +96,10 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Validates an introduced peer's probe and records its direct source endpoint; the response body stays empty.</summary>
+        /// <summary>
+        /// Validates an introduced peer's probe; the response body stays empty. A probe from the introduced endpoint records the
+        /// direct route at once, while a reverse connection from another port only becomes the endpoint this node confirms next.
+        /// </summary>
         /// <param name="packet">The authenticated direct probe.</param>
         /// <param name="transport">The receiving transport.</param>
         /// <param name="source">The socket's observed remote endpoint.</param>
@@ -109,15 +112,35 @@ namespace MajDHTNetwork.Node
                 var isKnownTicket = _punchSessions.TryGetValue(Crypto.Hex(ticket.Span), out var session);
                 var isFromIntroducedPeer = isKnownTicket && session.Invitation.ExpiresAt > DateTimeOffset.UtcNow
                     && session.Invitation.Peer.NodeId == packet.Sender.NodeId;
-                var isIntroducedRoute = isFromIntroducedPeer && session.Invitation.Transport == transport
-                    && session.Invitation.Endpoint.Equals(source);
-                if (!isIntroducedRoute)
+                var isIntroducedPath = isFromIntroducedPeer && session.Invitation.Transport == transport;
+                if (isIntroducedPath && session.Invitation.Endpoint.Equals(source))
+                {
+                    _routes.RememberDirectRouteLocked(packet.Sender, transport, source);
+                    session.Success.TrySetResult(true);
+                    return;
+                }
+                if (!isIntroducedPath || !IsReverseConnectionLocked(packet.Sender, session.Invitation.Endpoint, source))
                 {
                     throw new InvalidDataException("The direct probe does not match an active introduction.");
                 }
-                _routes.RememberDirectRouteLocked(packet.Sender, transport, source);
-                session.Success.TrySetResult(true);
+                session.OfferReverseEndpointLocked(NetworkScope.CopyEndpoint(source));
             }
+            _context.Log(LogLevel.Debug, "A reverse connection awaits confirmation.");
+        }
+
+        /// <summary>Checks whether an introduced peer may probe from a port other than the introduced one.</summary>
+        /// <param name="sender">The authenticated sender of the probe.</param>
+        /// <param name="introduced">The endpoint the Traversal node observed for the sender.</param>
+        /// <param name="source">The socket's observed remote endpoint.</param>
+        /// <returns>
+        /// Whether this node is public, the sender signed that its mapping depends on the destination endpoint, and only the
+        /// port differs. A node that is not public could not have received an honest probe of this kind.
+        /// </returns>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        private bool IsReverseConnectionLocked(DHTContact sender, IPEndPoint introduced, IPEndPoint source)
+        {
+            return _contact.CurrentLocked.Reachability == DHTReachability.Public && sender.HasEndpointDependentMapping
+                && introduced.Address.Equals(source.Address);
         }
 
         /// <summary>Reclaims expired hosted bindings, introduction tickets and direct routes.</summary>
@@ -154,7 +177,7 @@ namespace MajDHTNetwork.Node
             return work;
         }
 
-        /// <summary>Sends authenticated probes while the other peer opens its matching mapping.</summary>
+        /// <summary>Sends authenticated probes while the other peer opens its matching mapping or connects in reverse.</summary>
         /// <param name="session">The active ticket and completion signal.</param>
         /// <param name="cancellationToken">The initiating operation lifetime.</param>
         /// <returns>Whether either direction authenticated the introduced path.</returns>
@@ -171,19 +194,9 @@ namespace MajDHTNetwork.Node
             {
                 while (!timeout.IsCancellationRequested)
                 {
-                    var invitation = session.Invitation;
-                    var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)Operation.Punch, invitation.Token);
                     try
                     {
-                        var encoded = await _transport.PunchAsync(invitation.Transport, invitation.Endpoint,
-                            request.Seal(_context.Identity, invitation.Peer), timeout.Token).ConfigureAwait(false);
-                        using var response = _exchange.AuthenticateResponse(encoded, invitation.Peer, request);
-                        ResponseStatus.ReadResult(response.Packet.Body);
-                        lock (_context.Gate)
-                        {
-                            _routes.RememberDirectRouteLocked(invitation.Peer, invitation.Transport, invitation.Endpoint);
-                            session.Success.TrySetResult(true);
-                        }
+                        await ProbeAsync(session, timeout.Token).ConfigureAwait(false);
                         _context.Log(LogLevel.Information, "Authenticated direct NAT path established.");
                         return true;
                     }
@@ -207,6 +220,52 @@ namespace MajDHTNetwork.Node
                 _context.Log(LogLevel.Warning, "Direct NAT probe stopped: ", exception);
             }
             return session.Success.Task.IsCompletedSuccessfully;
+        }
+
+        /// <summary>
+        /// Sends one probe to the introduced endpoint, or to the source of a reverse connection once there is one, and records
+        /// the route when the introduced peer answers there.
+        /// </summary>
+        /// <param name="session">The active ticket and completion signal.</param>
+        /// <param name="cancellationToken">The probing lifetime.</param>
+        /// <returns>Completion after the route was recorded.</returns>
+        /// <exception cref="IOException">No accepting answer arrived, or a reverse connection superseded the probe.</exception>
+        /// <exception cref="InvalidDataException">The response is malformed.</exception>
+        /// <exception cref="System.Security.Cryptography.CryptographicException">Another node answered.</exception>
+        /// <exception cref="OperationCanceledException">The probing lifetime ended.</exception>
+        private async Task ProbeAsync(PunchSession session, CancellationToken cancellationToken)
+        {
+            var invitation = session.Invitation;
+            var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)Operation.Punch, invitation.Token);
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            IPEndPoint endpoint;
+            lock (_context.Gate)
+            {
+                endpoint = session.BeginAttemptLocked(attempt);
+            }
+            try
+            {
+                var encoded = await _transport.PunchAsync(invitation.Transport, endpoint, request.Seal(_context.Identity, invitation.Peer),
+                    attempt.Token).ConfigureAwait(false);
+                using var response = _exchange.AuthenticateResponse(encoded, invitation.Peer, request);
+                ResponseStatus.ReadResult(response.Packet.Body);
+                lock (_context.Gate)
+                {
+                    _routes.RememberDirectRouteLocked(invitation.Peer, invitation.Transport, endpoint);
+                    session.Success.TrySetResult(true);
+                }
+            }
+            catch (OperationCanceledException exception) when (attempt.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException("A reverse connection superseded the probe.", exception);
+            }
+            finally
+            {
+                lock (_context.Gate)
+                {
+                    session.EndAttemptLocked();
+                }
+            }
         }
     }
 }

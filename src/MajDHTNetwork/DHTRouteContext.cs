@@ -17,6 +17,8 @@ namespace MajDHTNetwork
         public DHTTransport PreferredTransport { get; }
         /// <summary>Gets whether the node may register with Traversal nodes and attempt hole punching.</summary>
         public bool NatTraversalEnabled { get; }
+        /// <summary>Gets whether the node's contact is public, so that a peer behind an endpoint-dependent mapping can connect to it in reverse.</summary>
+        public bool IsPubliclyReachable { get; }
         /// <summary>Gets the configured attempt budget for routed Traversal nodes, which is <see cref="DHTNodeOptions.BucketSize"/>.</summary>
         public int MaxPunchAttempts { get; }
 
@@ -26,9 +28,10 @@ namespace MajDHTNetwork
         /// <param name="registeredTraversalNodes">The identifiers of Traversal nodes with live registrations; they are copied.</param>
         /// <param name="maxPunchAttempts">The routed Traversal node attempt budget.</param>
         /// <param name="statistics">An optional lookup of per-peer statistics, normally <see cref="MajDHTNode.GetPeerStatistics"/>.</param>
+        /// <param name="publiclyReachable">Whether the node's contact is public.</param>
         /// <exception cref="ArgumentException">The transport or budget is invalid, or the collection is null.</exception>
         public DHTRouteContext(DHTTransport preferredTransport, bool natTraversalEnabled, IEnumerable<string> registeredTraversalNodes,
-            int maxPunchAttempts, Func<string, DHTPeerStatistics?>? statistics = null)
+            int maxPunchAttempts, Func<string, DHTPeerStatistics?>? statistics = null, bool publiclyReachable = false)
         {
             if ((preferredTransport != DHTTransport.Tcp && preferredTransport != DHTTransport.Udp) || maxPunchAttempts < 0
                 || registeredTraversalNodes == null)
@@ -37,6 +40,7 @@ namespace MajDHTNetwork
             }
             PreferredTransport = preferredTransport;
             NatTraversalEnabled = natTraversalEnabled;
+            IsPubliclyReachable = publiclyReachable;
             _registeredTraversalNodes = new HashSet<string>(registeredTraversalNodes, StringComparer.Ordinal);
             MaxPunchAttempts = maxPunchAttempts;
             _statistics = statistics;

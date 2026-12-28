@@ -233,8 +233,8 @@ ticket for TCP or UDP hole punching, and arranges the dial-backs that probe
 whether a node accepts unsolicited packets. Every Traversal request starts with
 an action byte and requires the server's Traversal flag. A Traversal node never
 carries traffic between its registrants: like the BitTorrent DHT, the network has
-no relay, so two peers that can neither dial nor punch each other cannot
-communicate.
+no relay, so two peers that can neither dial nor punch each other, in either
+direction, cannot communicate.
 
 Clients register and poll with action 0 and no further request fields. The
 response contains an endpoint (string canonical IP address, integer port), a
@@ -257,11 +257,41 @@ address families.
 Both peers send Punch directly and concurrently from their listening ports.
 Punch's body is exactly the raw 16-byte ticket, without an inner length prefix.
 The receiver requires an active matching ticket, authenticated sender identity,
-transport and exact observed source endpoint before accepting a direct route.
-Responses retain the ordinary encrypted status wrapper. A peer whose ticket
+transport and exact observed source endpoint before accepting a direct route; the
+only exception is a reverse connection, described below. Responses retain the ordinary encrypted status wrapper. A peer whose ticket
 arrives later may initially reject a probe; subsequent authenticated retries use
 fresh request IDs to avoid replaying that rejection. Registration polling is
 lifetime-owned and does not require inbound connectivity from the Traversal node.
+
+A **reverse connection** reaches a peer whose NAT mapping depends on the
+destination endpoint. The Traversal node observed another mapping of that peer
+than the one it uses towards the receiver, so the introduced endpoint is dead and
+only the peer's own Punch can open the path. It needs no message of its own: the
+receiver treats a Punch from a source other than the introduced endpoint as a
+reverse connection when all of the following hold, and rejects it otherwise:
+
+- the ticket is active and the sender identity and transport match it, as for
+  every Punch;
+- the receiver's own contact is Public, because only then can an unsolicited
+  packet from an unannounced port be honest;
+- the sender's signed contact sets the endpoint-dependent mapping bit;
+- the source address equals the introduced address, so that only the port differs.
+
+The receiver answers such a Punch with success but records no route. It abandons
+its outstanding probe and sends its own Punch, with the same ticket and a fresh
+request ID, to the observed source: over UDP from its listener, over TCP on the
+session the peer opened. Only a successful response authenticated by the
+introduced identity records the route to that source. The peer sees this Punch
+arrive from the introduced endpoint and applies the ordinary exact rule. A later
+valid Punch from another port replaces an unconfirmed source, and probing stays
+bounded by the ticket and the traversal budget.
+
+A reverse connection cannot reflect traffic, because the receiver sends only to a
+source that already returned a UDP cookie or completed a TCP handshake and that
+presented a Punch signed by the introduced identity. It cannot capture a route
+either: whoever replays or forwards a peer's Punch from another port still cannot
+answer the confirming Punch, which is sealed to that peer and which the peer
+rejects unless it arrives from the introduced endpoint.
 
 The registries, per-transport introduction queues, client session loops, active
 tickets and direct route cache all have explicit quotas and expiries. Default
@@ -346,7 +376,8 @@ the request over the first path that opens; a path that accepts probes but drops
 the request does not end the search. Punching needs a registration on the
 punched transport only: the requester registers right before asking for the
 introduction and need not keep a session with that Traversal node. A destination
-whose mapping is endpoint-dependent is not punched.
+whose mapping is endpoint-dependent is asked for a reverse connection the same
+way when the requester's own contact is Public, and is skipped otherwise.
 
 ## TCP
 

@@ -228,7 +228,7 @@ await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancella
 | `KademliaDHTRoutingTable` | `KademliaDHTRoutingTable(int maxPerNetworkInBucket = 2, int maxPerNetwork = 10)`；默认路由表，256 个 XOR 距离桶，带按网络限额 |
 | `IDHTRouteSelector` | `SelectDirectRoutes(DHTPeer, DHTRouteContext)`、`SelectTraversalNodes(DHTPeer, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext)` |
 | `DefaultDHTRouteSelector` | 默认路径选择，见[自定义选路](#自定义选路) |
-| `DHTRouteContext` | `PreferredTransport`、`AlternateTransport`、`NatTraversalEnabled`、`MaxPunchAttempts`、`IsRegisteredWith(string)`、`GetPeerStatistics(string)`、`PacketLossRate(string)`、`PacketLossRate(string, DHTDirectRoute)` |
+| `DHTRouteContext` | `PreferredTransport`、`AlternateTransport`、`NatTraversalEnabled`、`IsPubliclyReachable`、`MaxPunchAttempts`、`IsRegisteredWith(string)`、`GetPeerStatistics(string)`、`PacketLossRate(string)`、`PacketLossRate(string, DHTDirectRoute)` |
 | `DHTPeerStatistics` | `NodeId`、`SentPackets`、`LostPackets`、`PacketLossRate`、`LastUpdated`、`Routes`、`GetRoute(IPEndPoint, DHTTransport)` |
 | `DHTRouteStatistics` | `Endpoint`、`Transport`、`SentPackets`、`LostPackets`、`PacketLossRate`、`LastUpdated` |
 | `DHTDirectRoute` | `Endpoint`、`Transport` |
@@ -541,10 +541,16 @@ TCP 会话不会在两次传输之间过期。连续两次不响应保活的路�
 每个客户端最多保持四个 Traversal 节点、每个节点托管最多 256 个登记。
 引入队列以 `MaxConcurrentRequests` 为界，活跃票据数量上限为该值的四倍。
 
+位于端点相关映射（对称 NAT）之后的节点无法被打洞，因为它访问每个目的端点时使用不同的端口。若请求方的
+联系人为 `Public`，同样的引荐会让该节点**反向连接**：由它主动连接请求方。请求方只在身份、票据、传输与地址都
+与引荐一致，且对方签名的联系人声明了 `HasEndpointDependentMapping` 时，才接受意料之外的源端口；随后向该来源
+回发自己的探测，得到对方应答后才使用这条路径，因此重放的探测既不能引导流量，也不能劫持路由。下载过程与
+`TryPunchAsync` 都会自动采用这种方式。
+
 这是尽力而为的穿透：端点相关的 NAT 映射、被阻断的 UDP、拒绝同时打开的 TCP 协议栈或防火墙、
 以及路由器策略都可能阻止直连。若经某个 Traversal 节点打洞失败，或打洞成功但随后的请求
-失败，请求方会改用另一种传输，再尝试下一个 Traversal 节点。都无法打通可用路径时请求失败：**既无法
-直连也无法打洞的两个节点不能通信**，常见于对称 NAT 之后的节点。它们只能从自己可达的提供者获取内容，
+失败，请求方会改用另一种传输，再尝试下一个 Traversal 节点。都无法打通可用路径时请求失败：**在两个
+方向上都无法直连或打洞的两个节点不能通信**，常见于一方位于对称 NAT 之后、另一方也不是公网节点的情形。它们只能从自己可达的提供者获取内容，
 因此网络中应当有可公开访问的提供者。
 
 ### 家宽网络中的可达性
@@ -555,7 +561,7 @@ TCP 会话不会在两次传输之间过期。连续两次不响应保活的路�
 1. **外部地址。** 穿透登记与 Hello 响应会报告每个远端节点观测到的端点。若至少两个处于
    不同网络（IPv4 /24 或 IPv6 /32 前缀不同）的观测方报告同一地址，它就成为已确认的外部地址，可通过
    `ExternalAddresses` 读取。若观测方为该地址观测到不同端口，联系人会置位
-   `HasEndpointDependentMapping`，请求方随之跳过打洞。外部地址变化（例如 PPPoE 重拨）会开启
+   `HasEndpointDependentMapping`：公网请求方会请求该节点反向连接，其他请求方则跳过打洞。外部地址变化（例如 PPPoE 重拨）会开启
    新纪元，丢弃之前的验证结果并重新检查可达性。
 2. **回拨探测。** 每次新建穿透登记以及每隔 `ReachabilityCheckInterval`，节点都会请求其 Traversal
    节点安排一次回拨。Traversal 节点把回拨委托给另一网络中独立的公网 Traversal 节点，协助者只探测
@@ -590,12 +596,12 @@ await using var node = new MajDHTNode(options, identity, store,
   距离桶，每桶最多 `BucketSize` 个联系人，不会淘汰仍然有效的条目，会把新的观测合并进联系人的端点；
   同一公网网络在每个桶中最多两个、整张表最多十个。
 - **`IDHTRouteSelector`** 决定如何访问目标节点。它返回按顺序排列的直连尝试（端点与传输），
-  以及直连全部失败后依次经哪些 Traversal 节点打洞。`DHTRouteContext` 提供首选传输、是否启用 NAT 穿透，以及本节点已登记的 Traversal 节点。
+  以及直连全部失败后依次经哪些 Traversal 节点打洞。`DHTRouteContext` 提供首选传输、是否启用 NAT 穿透、本节点是否为公网节点，以及本节点已登记的 Traversal 节点。
   同一个路径选择实现可以在多个节点间共享。
 
 `DefaultDHTRouteSelector` 按从新到旧的观测顺序拨打目标被观测到的端点，私有目标的端点一律不拨打。
 随后先经目标提示的 Traversal 节点打洞，再经最多 `BucketSize` 个路由中的 Traversal 节点打洞；目标
-映射依赖目的端点时从不打洞。在上述每一层内，测得丢包率更低的路径与 Traversal 节点排在前面；未尝试过的路径按无丢包
+映射依赖目的端点时，仅当本节点为公网节点才选择它们，以便目标反向连接。在上述每一层内，测得丢包率更低的路径与 Traversal 节点排在前面；未尝试过的路径按无丢包
 计算，丢包率相同时保持首选传输与路由顺序在前。自定义的路径选择可以通过
 `DHTRouteContext.GetPeerStatistics` 与 `DHTRouteContext.PacketLossRate` 读取同样的测量结果。
 

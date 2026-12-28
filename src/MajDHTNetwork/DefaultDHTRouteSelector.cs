@@ -40,7 +40,8 @@ namespace MajDHTNetwork
         /// <summary>
         /// Lists the destination's hints, then at most <see cref="DHTRouteContext.MaxPunchAttempts"/> Traversal nodes drawn from
         /// the nearest twice that many routed ones in random order, each group ordered by measured packet loss. Nothing is
-        /// listed when NAT traversal is disabled or the destination reported an endpoint-dependent mapping, which cannot be punched.
+        /// listed when NAT traversal is disabled, or when the destination reported an endpoint-dependent mapping and the local
+        /// node is not public: such a mapping cannot be punched, so the destination has to connect to the local node in reverse.
         /// </summary>
         /// <param name="destination">The destination, whose contact carries its hints.</param>
         /// <param name="knownTraversalNodes">Routed Traversal nodes, nearest to the destination first.</param>
@@ -48,7 +49,8 @@ namespace MajDHTNetwork
         /// <returns>The Traversal nodes in order.</returns>
         public IReadOnlyList<DHTPeer> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext context)
         {
-            if (!context.NatTraversalEnabled || destination.HasEndpointDependentMapping)
+            var canOpenPath = !destination.HasEndpointDependentMapping || context.IsPubliclyReachable;
+            if (!context.NatTraversalEnabled || !canOpenPath)
             {
                 return Array.Empty<DHTPeer>();
             }

@@ -73,7 +73,7 @@ Any node, whatever its capabilities, answers `Ping`, `Hello`, `Find` and
 `Store`, because every node is part of the index. A node that does not want to
 serve an operation rejects it with status 1; a requester treats a rejection as
 a peer failure and moves on. No role relays traffic: two peers that can neither
-dial nor punch each other cannot communicate.
+dial nor punch each other, in either direction, cannot communicate.
 
 ### Objects
 
@@ -238,7 +238,15 @@ its registrants.
    whenever it has been idle for about `NatKeepAliveInterval`, so the NAT
    mappings and the TCP session stay open, and drops it after two consecutive
    keepalive failures that reached the network.
-4. **Fallback.** If punching fails, or the request over the punched path fails,
+4. **Reverse connection.** A target with an endpoint-dependent mapping sends its
+   `Punch` from a port the Traversal node never saw. A receiver whose own contact
+   is `Public` tolerates another source port, but not another address, when the
+   sender's signed contact sets the endpoint-dependent mapping bit and the ticket,
+   identity and transport match. It answers with success, cancels its outstanding
+   probe and sends its own `Punch` with the same ticket to that source, on the
+   accepted session for TCP. Cache the route only after that probe was answered by
+   the introduced identity; never cache the source of the inbound probe itself.
+5. **Fallback.** If punching fails, or the request over the punched path fails,
    the requester tries the other transport and then the next hinted or routed
    Traversal node, and fails when none opens a usable path.
 
@@ -247,7 +255,8 @@ its registrants.
 1. **Observation.** Every `Hello` and `Register` response reports the
    endpoint the responder observed. An address reported by observers in two
    distinct networks becomes the confirmed external address; differing ports mark
-   an endpoint-dependent mapping, which disables punching towards that node.
+   an endpoint-dependent mapping, which limits punching towards that node to
+   reverse connections requested by public nodes.
 2. **Dial-back.** The client sends action `DialBack` with up to two extra
    candidate ports. The Traversal node picks an independent public Traversal
    node in another network as helper, sends it action `DialBackAssist` (client
@@ -394,7 +403,7 @@ decisions, extend `MajDHTNode` through its constructor instead of replacing it:
 | `DHTIdentity` | The node ID and publisher namespace | Create once with `DHTIdentity.Create`, persist the seed, restore on start. |
 | `IDHTContentStore` | Where blocks live | Keyed by Merkle leaf hash; must be thread-safe, honour cancellation and copy retained input. The node re-verifies every read. |
 | `IDHTRoutingTable` | Which authenticated contacts are kept as hops, at which observed endpoints, and which are returned as nearest | The node calls `Initialize` once, passes only authenticated non-private contacts to `Observe` with the endpoint it exchanged a packet with, and discards unusable results of `Closest`. |
-| `IDHTRouteSelector` | The order of direct attempts and of the Traversal nodes to punch through for a destination | Receives a `DHTRouteContext` with transports, traversal registrations and loss statistics; may be shared between nodes. |
+| `IDHTRouteSelector` | The order of direct attempts and of the Traversal nodes to punch through for a destination | Receives a `DHTRouteContext` with transports, local reachability, traversal registrations and loss statistics; may be shared between nodes. |
 | `ILogger` | Diagnostics | Structured, with exception types but never message text, keys or addresses of users. |
 
 Everything that the protocol requires of a node (authentication, verification,

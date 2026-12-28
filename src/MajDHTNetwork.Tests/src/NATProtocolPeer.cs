@@ -29,11 +29,15 @@ namespace MajDHTNetwork.Tests
         /// <summary>Signals that an introduced real node attempted its outgoing authenticated probe.</summary>
         internal TaskCompletionSource<bool> PunchObserved { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Gets or sets whether incoming probes are accepted instead of declined.</summary>
+        internal bool AcceptsPunches { get; set; }
+
         /// <summary>Binds a test peer with valid content whose known endpoint deliberately names an address where nothing listens.</summary>
         /// <param name="transport">The only transport to bind.</param>
         /// <param name="identity">An existing identity to reuse at a different observed endpoint, if required.</param>
         /// <param name="content">The original peer's content to retain across endpoint substitution, if required.</param>
-        internal NATProtocolPeer(DHTTransport transport, DHTIdentity? identity = null, byte[]? content = null)
+        /// <param name="endpointDependentMapping">Whether the signed contact claims an endpoint-dependent NAT mapping.</param>
+        internal NATProtocolPeer(DHTTransport transport, DHTIdentity? identity = null, byte[]? content = null, bool endpointDependentMapping = false)
         {
             Identity = identity ?? new DHTIdentity();
             Content = content == null ? new byte[] { 2, 4, 6, 8 } : (byte[])content.Clone();
@@ -51,7 +55,9 @@ namespace MajDHTNetwork.Tests
             };
             _transport = new SocketTransport(options.Snapshot(), HandleAsync, NullLogger.Instance);
             _transport.Bind();
-            Peer = DHTPeer.Create(Identity, IPAddress.Parse("127.0.0.2"), _transport.TcpPort, _transport.UdpPort, DHTCapabilities.Provide);
+            var contact = DHTContact.Create(Identity, DHTCapabilities.Provide, DHTReachability.Unknown, endpointDependentMapping,
+                Array.Empty<DHTPeer>(), TimeSpan.FromHours(1));
+            Peer = new DHTPeer(contact, new[] { new DHTEndpoint(IPAddress.Parse("127.0.0.2"), _transport.TcpPort, _transport.UdpPort) });
             _transport.Run();
         }
 
@@ -76,7 +82,7 @@ namespace MajDHTNetwork.Tests
             return response.Body.ToArray();
         }
 
-        /// <summary>Answers valid block requests while declining every incoming probe.</summary>
+        /// <summary>Answers valid block requests and declines every incoming probe unless probes are accepted.</summary>
         /// <param name="encoded">The encrypted request from the real node under test.</param>
         /// <param name="token">The incoming transport request lifetime.</param>
         /// <returns>A correctly signed and encrypted success or rejection response.</returns>
@@ -99,8 +105,15 @@ namespace MajDHTNetwork.Tests
                 {
                     PunchObserved.TrySetResult(true);
                 }
-                response.PutByte(1);
-                response.PutText("This adversarial peer deliberately rejects direct probes.");
+                if (packet.Kind == (byte)Operation.Punch && AcceptsPunches)
+                {
+                    ResponseStatus.WriteSuccess(response, ReadOnlySpan<byte>.Empty);
+                }
+                else
+                {
+                    response.PutByte(1);
+                    response.PutText("This adversarial peer deliberately rejects direct probes.");
+                }
             }
             ReadOnlyMemory<byte> result = new Packet(Peer, packet.RequestId, (byte)(packet.Kind | 128), response.WrittenMemory).Seal(Identity, packet.Sender);
             return Task.FromResult(result);

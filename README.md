@@ -241,7 +241,7 @@ process.
 | `KademliaDHTRoutingTable` | `KademliaDHTRoutingTable(int maxPerNetworkInBucket = 2, int maxPerNetwork = 10)`; default table of 256 XOR buckets with per-network limits |
 | `IDHTRouteSelector` | `SelectDirectRoutes(DHTPeer, DHTRouteContext)`, `SelectTraversalNodes(DHTPeer, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext)` |
 | `DefaultDHTRouteSelector` | Default route selection described in [Custom routing](#custom-routing) |
-| `DHTRouteContext` | `PreferredTransport`, `AlternateTransport`, `NatTraversalEnabled`, `MaxPunchAttempts`, `IsRegisteredWith(string)`, `GetPeerStatistics(string)`, `PacketLossRate(string)`, `PacketLossRate(string, DHTDirectRoute)` |
+| `DHTRouteContext` | `PreferredTransport`, `AlternateTransport`, `NatTraversalEnabled`, `IsPubliclyReachable`, `MaxPunchAttempts`, `IsRegisteredWith(string)`, `GetPeerStatistics(string)`, `PacketLossRate(string)`, `PacketLossRate(string, DHTDirectRoute)` |
 | `DHTPeerStatistics` | `NodeId`, `SentPackets`, `LostPackets`, `PacketLossRate`, `LastUpdated`, `Routes`, `GetRoute(IPEndPoint, DHTTransport)` |
 | `DHTRouteStatistics` | `Endpoint`, `Transport`, `SentPackets`, `LostPackets`, `PacketLossRate`, `LastUpdated` |
 | `DHTDirectRoute` | `Endpoint`, `Transport` |
@@ -673,13 +673,24 @@ traversal budget, one-second polling interval, 30-second lease, at most four
 maintained Traversal nodes per client, and 256 registrations hosted per node. Introduction queues are bounded by
 `MaxConcurrentRequests`, and active tickets by four times that value.
 
+A peer behind an endpoint-dependent (symmetric) NAT mapping cannot be punched,
+because it reaches every destination from another port. When the requester's
+contact is `Public`, the same introduction makes that peer **connect in
+reverse**: it dials the requester, which accepts the unexpected source port only
+for the introduced identity, ticket, transport and address and only from a
+contact that signs `HasEndpointDependentMapping`. The requester then sends its own
+probe back to that source and uses the path once the peer has answered it, so a
+replayed probe can neither redirect traffic nor capture the route. This happens
+automatically during downloads and through `TryPunchAsync`.
+
 This is best-effort traversal: endpoint-dependent NAT mappings, blocked UDP, TCP
 stacks or firewalls that reject simultaneous open, and router policies can
 prevent a direct path. If punching through one Traversal node fails, or succeeds
 but the following request fails, the requester tries the other transport and then
 the next Traversal node. When none opens a usable path the request fails: **two
-peers that can neither dial nor punch each other cannot communicate**, which
-typically concerns peers behind symmetric NAT. Content stays available to them
+peers that can neither dial nor punch each other, in either direction, cannot
+communicate**, which typically concerns a peer behind symmetric NAT and another
+one that is not public either. Content stays available to them
 only from providers they can reach, so networks should include publicly reachable
 providers.
 
@@ -694,7 +705,8 @@ determines its reachability itself:
    by observers in at least two distinct networks (different IPv4 /24 or IPv6
    /32 prefixes) becomes a confirmed external address, exposed through
    `ExternalAddresses`. When observers report different ports for it, the contact
-   sets `HasEndpointDependentMapping` and requesters skip hole punching. A changed
+   sets `HasEndpointDependentMapping`: public requesters then ask the node to
+   connect in reverse, and other requesters skip hole punching. A changed
    external address, for example after a PPPoE redial, starts a new epoch that
    discards earlier verification and checks reachability again.
 2. **Dial-back.** After each new traversal registration and every
@@ -746,14 +758,15 @@ await using var node = new MajDHTNode(options, identity, store,
 - **`IDHTRouteSelector`** decides how a destination is reached. It returns the
   ordered direct attempts (endpoint and transport) and, after they all fail, the
   ordered Traversal nodes to punch through. The `DHTRouteContext` reports the
-  preferred transport, whether NAT traversal is enabled and the Traversal nodes
-  this node is registered with. A selector may be shared between nodes.
+  preferred transport, whether NAT traversal is enabled, whether this node is
+  public and the Traversal nodes it is registered with. A selector may be shared between nodes.
 
 `DefaultDHTRouteSelector` dials a destination's observed endpoints, most recently
 observed first, and no endpoint of a private destination. It then punches through
 the Traversal nodes the destination hints, followed by at most `BucketSize`
-routed Traversal nodes; destinations with an endpoint-dependent mapping are never
-punched.
+routed Traversal nodes; it selects them for a destination with an
+endpoint-dependent mapping only when this node is public, so that the destination
+can connect in reverse.
 Within each of these tiers, routes and Traversal nodes with a lower measured packet
 loss come first; untried routes count as lossless, and equal rates keep the
 preferred transport and routing order first. Custom selectors read the same

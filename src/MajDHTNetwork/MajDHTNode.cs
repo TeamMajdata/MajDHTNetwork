@@ -396,7 +396,7 @@ namespace MajDHTNetwork
             return _assistants.RegisterTraversalAsync(traversal, cancellationToken);
         }
 
-        /// <summary>Asks a Traversal node to introduce this node and a peer, probes simultaneously, and retains an authenticated direct route. This node registers for the introduction itself and needs no maintained registration.</summary>
+        /// <summary>Asks a Traversal node to introduce this node and a peer, probes simultaneously, and retains an authenticated direct route. While this node is public, a peer behind an endpoint-dependent mapping can instead connect to it in reverse. This node registers for the introduction itself and needs no maintained registration.</summary>
         /// <param name="peer">The final peer, which must hold a registration with the Traversal node.</param>
         /// <param name="traversal">The Traversal node that holds the peer's registration.</param>
         /// <param name="transport">The TCP or UDP transport to punch.</param>
