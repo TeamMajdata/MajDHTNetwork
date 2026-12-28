@@ -14,44 +14,34 @@ using MajDHTNetwork.Protocol;
 namespace MajDHTNetwork.Transport
 {
     /// <summary>Exchanges bounded envelopes through shared UDP sockets and reusable TCP sessions.</summary>
-    public sealed partial class SocketTransport : IAsyncDisposable
+    public sealed class SocketTransport : IAsyncDisposable
     {
-        /// <summary>The big-endian length prefix size of a TCP frame.</summary>
-        private const int FramePrefixLength = 4;
-        /// <summary>The largest UDP payload a socket can deliver, so oversized datagrams are received and dropped rather than failed.</summary>
-        private const int MaxUdpPayload = 65536;
         /// <summary>The interval between simultaneous-open attempts.</summary>
         private static readonly TimeSpan s_punchInterval = TimeSpan.FromMilliseconds(200);
         /// <summary>The immutable node options.</summary>
         private readonly DHTNodeOptions _options;
         /// <summary>The dispatcher receiving the transport and observed source.</summary>
         private readonly DHTEnvelopeHandler _handler;
-        /// <summary>An optional response-bit classifier for alternate envelope encodings.</summary>
-        private readonly Func<ReadOnlyMemory<byte>, bool>? _responseClassifier;
         /// <summary>The isolated diagnostic sink.</summary>
         private readonly ILogger _logger;
         /// <summary>The transport shutdown signal.</summary>
         private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
         /// <summary>The stable shutdown token, available after resource disposal.</summary>
         private readonly CancellationToken _shutdownToken;
+        /// <summary>The live handlers, exchanges and session loops.</summary>
+        private readonly TaskTracker _tasks;
         /// <summary>The stateless UDP source-address validation service.</summary>
         private readonly UdpCookies _cookies = new UdpCookies();
         /// <summary>The incoming concurrency limiter.</summary>
         private readonly SemaphoreSlim _slots;
         /// <summary>The outgoing exchange and pending-state limiter.</summary>
         private readonly SemaphoreSlim _outgoingSlots;
-        /// <summary>The live handlers, exchanges and session loops.</summary>
-        private readonly ConcurrentDictionary<long, Task> _requests = new ConcurrentDictionary<long, Task>();
         /// <summary>The bounded pending UDP exchanges indexed by pinned endpoint and request digest.</summary>
         private readonly ConcurrentDictionary<UdpExchangeKey, UdpPendingExchange> _udpPending = new ConcurrentDictionary<UdpExchangeKey, UdpPendingExchange>();
         /// <summary>Serializes listener startup and shutdown against new exchanges.</summary>
         private readonly object _lifecycleSync = new object();
-        /// <summary>Serializes TCP session cache updates.</summary>
-        private readonly object _sessionSync = new object();
-        /// <summary>All live TCP sessions, including accepted simultaneous connections.</summary>
-        private readonly Dictionary<long, TcpSession> _sessions = new Dictionary<long, TcpSession>();
-        /// <summary>The preferred live session for each exact remote endpoint.</summary>
-        private readonly Dictionary<IPEndPoint, TcpSession> _sessionsByEndpoint = new Dictionary<IPEndPoint, TcpSession>();
+        /// <summary>The bounded reusable TCP sessions.</summary>
+        private readonly TcpSessionCache _sessions;
         /// <summary>The TCP acceptors, at most one per address family.</summary>
         private readonly List<TcpListener> _tcpListeners = new List<TcpListener>();
         /// <summary>The immutable bound TCP endpoints indexed by address family.</summary>
@@ -62,8 +52,6 @@ namespace MajDHTNetwork.Transport
         private readonly List<Task> _tcpLoops = new List<Task>();
         /// <summary>The address family of the first configured listener.</summary>
         private readonly AddressFamily _primaryFamily;
-        /// <summary>The request and session sequence.</summary>
-        private long _sequence;
         /// <summary>Whether listener binding completed.</summary>
         private bool _bound;
         /// <summary>Whether new inbound UDP requests may be dispatched.</summary>
@@ -98,7 +86,9 @@ namespace MajDHTNetwork.Transport
             handler = handler ?? throw new ArgumentNullException(nameof(handler));
             _handler = handler;
             _logger = logger ?? options.Logger;
-            _responseClassifier = responseClassifier;
+            var context = new SocketTransportContext(_options, _logger, _shutdownToken);
+            _tasks = context.Tasks;
+            _sessions = new TcpSessionCache(context, DispatchTcp, responseClassifier);
             _slots = new SemaphoreSlim(options.MaxConcurrentRequests, options.MaxConcurrentRequests);
             _outgoingSlots = new SemaphoreSlim(options.MaxConcurrentRequests, options.MaxConcurrentRequests);
             _primaryFamily = options.ListenAddresses[0].AddressFamily;
@@ -158,8 +148,8 @@ namespace MajDHTNetwork.Transport
                     {
                         var listener = new TcpListener(address, _options.TcpPort.Value);
                         _tcpListeners.Add(listener);
-                        DisableDualMode(listener.Server);
-                        ConfigureReusableTcp(listener.Server);
+                        SocketSetup.DisableDualMode(listener.Server);
+                        SocketSetup.ConfigureReusableTcp(listener.Server);
                         listener.Start(_options.MaxConcurrentRequests);
                         _tcpEndpoints[address.AddressFamily] = CopyEndpoint((IPEndPoint)listener.LocalEndpoint);
                     }
@@ -210,8 +200,8 @@ namespace MajDHTNetwork.Transport
             var client = new UdpClient(endpoint.AddressFamily);
             try
             {
-                DisableDualMode(client.Client);
-                EnsureDatagramSendBuffer(client.Client);
+                SocketSetup.DisableDualMode(client.Client);
+                SocketSetup.EnsureDatagramSendBuffer(client.Client);
                 client.Client.Bind(endpoint);
                 return new UdpChannel(client, CopyEndpoint((IPEndPoint)client.Client.LocalEndPoint!), listening);
             }
@@ -219,30 +209,6 @@ namespace MajDHTNetwork.Transport
             {
                 client.Dispose();
                 throw;
-            }
-        }
-
-        /// <summary>Keeps IPv6 sockets IPv6-only so that separate IPv4 and IPv6 listeners can share a port number.</summary>
-        /// <param name="socket">The unbound socket.</param>
-        private static void DisableDualMode(Socket socket)
-        {
-            if (socket.AddressFamily == AddressFamily.InterNetworkV6)
-            {
-                socket.DualMode = false;
-            }
-        }
-
-        /// <summary>
-        /// Lets a UDP socket send the largest protocol datagram. Some systems, such as macOS with 9,216 bytes, reject datagrams
-        /// above a small default send buffer; larger defaults are kept.
-        /// </summary>
-        /// <param name="socket">The unbound UDP socket.</param>
-        /// <exception cref="SocketException">The send buffer cannot be read or enlarged.</exception>
-        private static void EnsureDatagramSendBuffer(Socket socket)
-        {
-            if (socket.SendBufferSize < UdpCookies.MaxDatagram)
-            {
-                socket.SendBufferSize = UdpCookies.MaxDatagram;
             }
         }
 
@@ -296,14 +262,9 @@ namespace MajDHTNetwork.Transport
                         client.Dispose();
                         continue;
                     }
-                    lock (_sessionSync)
+                    if (!_sessions.TryAccept(client, CopyEndpoint(endpoint)))
                     {
-                        if (_shutdown.IsCancellationRequested || !MakeSessionSpace())
-                        {
-                            client.Dispose();
-                            continue;
-                        }
-                        AddSession(client, CopyEndpoint(endpoint), true, _options.RequestTimeout);
+                        client.Dispose();
                     }
                 }
             }
@@ -353,7 +314,7 @@ namespace MajDHTNetwork.Transport
                     {
                         continue;
                     }
-                    Track(ServeUdpAsync(PooledBuffer.Copy(datagram.Span), source));
+                    _tasks.Track(ServeUdpAsync(PooledBuffer.Copy(datagram.Span), source));
                 }
             }
             catch (Exception exception) when (_shutdown.IsCancellationRequested || exception is SocketException || exception is ObjectDisposedException)
@@ -444,27 +405,6 @@ namespace MajDHTNetwork.Transport
             }
         }
 
-        /// <summary>Tracks work and observes faults without retaining completed tasks.</summary>
-        /// <param name="request">The self-contained task.</param>
-        /// <param name="reportFailure">Whether an unexpected fault should be logged as an error.</param>
-        private void Track(Task request, bool reportFailure = true)
-        {
-            var id = Interlocked.Increment(ref _sequence);
-            _requests[id] = request;
-            _ = request.ContinueWith(completed =>
-            {
-                _requests.TryRemove(id, out var ignored);
-                if (completed.IsFaulted)
-                {
-                    var error = completed.Exception!.GetBaseException();
-                    if (reportFailure)
-                    {
-                        DHTLog.Write(_logger, LogLevel.Error, "Transport task failed: ", error);
-                    }
-                }
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        }
-
         /// <summary>Schedules a TCP request without blocking the session reader or its response slot.</summary>
         /// <param name="session">The pinned connected session.</param>
         /// <param name="request">The received encrypted envelope, released by the dispatcher once its handler can no longer read it.</param>
@@ -477,7 +417,7 @@ namespace MajDHTNetwork.Transport
                 session.Stop();
                 return;
             }
-            Track(ServeTcpAsync(session, request));
+            _tasks.Track(ServeTcpAsync(session, request));
         }
 
         /// <summary>Serves one frame while the session independently receives other traffic.</summary>
@@ -501,7 +441,7 @@ namespace MajDHTNetwork.Transport
                 try
                 {
                     handling = StartHandler(request.Memory, DHTTransport.Tcp, session.Endpoint, cancellation.Token);
-                    response = await AwaitCancellableAsync(handling, cancellation.Token).ConfigureAwait(false);
+                    response = await TaskObserver.AwaitCancellableAsync(handling, cancellation.Token).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -550,7 +490,7 @@ namespace MajDHTNetwork.Transport
                 }
                 var digest = Crypto.Hash(request.Value.Span);
                 handling = StartHandler(request.Value, DHTTransport.Udp, source, cancellation.Token);
-                var reply = await AwaitCancellableAsync(handling, cancellation.Token).ConfigureAwait(false);
+                var reply = await TaskObserver.AwaitCancellableAsync(handling, cancellation.Token).ConfigureAwait(false);
                 using var owner = new PooledBuffer(reply.Length + UdpCookies.CorrelatedPrefixLength);
                 UdpCookies.WriteReply(reply.Span, digest, owner.Memory.Span);
                 await SendUdpAsync(owner.Memory, source, cancellation.Token).ConfigureAwait(false);
@@ -669,7 +609,7 @@ namespace MajDHTNetwork.Transport
             {
                 _shutdownToken.ThrowIfCancellationRequested();
                 var task = ExchangeCoreAsync(transport, CopyEndpoint(endpoint), packet, cancellationToken, punch, counter);
-                Track(task, false);
+                _tasks.Track(task, false);
                 return task;
             }
         }
@@ -723,7 +663,8 @@ namespace MajDHTNetwork.Transport
                 {
                     try
                     {
-                        var session = GetTcpSession(endpoint, punch ? s_punchInterval : _options.RequestTimeout);
+                        _tcpEndpoints.TryGetValue(endpoint.AddressFamily, out var local);
+                        var session = _sessions.GetOrConnect(endpoint, local, punch ? s_punchInterval : _options.RequestTimeout);
                         var response = await session.ExchangeAsync(packet, lifetime.Token).ConfigureAwait(false);
                         counter?.Delivered();
                         return new OwnedMemory(response);
@@ -790,7 +731,7 @@ namespace MajDHTNetwork.Transport
                         {
                             await SendUdpAsync(hello, endpoint, timeout.Token).ConfigureAwait(false);
                             // The challenge frame stays with the pending exchange, which releases it when the exchange ends.
-                            var challenge = await AwaitCancellableAsync(pending.Challenge.Task, timeout.Token).ConfigureAwait(false);
+                            var challenge = await TaskObserver.AwaitCancellableAsync(pending.Challenge.Task, timeout.Token).ConfigureAwait(false);
                             if (!UdpCookies.WriteRequest(challenge.Memory.Span, packet.Span, digest, request.Memory.Span))
                             {
                                 throw new InvalidDataException("Invalid UDP return-reachability challenge.");
@@ -799,7 +740,7 @@ namespace MajDHTNetwork.Transport
                         }
                         pending.MarkRequestSent();
                         await SendUdpAsync(request.Memory, endpoint, timeout.Token).ConfigureAwait(false);
-                        var response = await AwaitCancellableAsync(pending.Response.Task, timeout.Token).ConfigureAwait(false);
+                        var response = await TaskObserver.AwaitCancellableAsync(pending.Response.Task, timeout.Token).ConfigureAwait(false);
                         counter?.Delivered();
                         pending.MarkResponseDelivered();
                         return response;
@@ -820,44 +761,6 @@ namespace MajDHTNetwork.Transport
             }
         }
 
-        /// <summary>Waits for cooperative work while observing faults even if cancellation wins.</summary>
-        /// <typeparam name="T">The operation result.</typeparam>
-        /// <param name="task">The operation whose exceptions must remain observed.</param>
-        /// <param name="cancellationToken">Cancels the wait without waiting for an uncooperative handler.</param>
-        /// <returns>The completed result.</returns>
-        /// <exception cref="OperationCanceledException">Cancellation wins the race.</exception>
-        private static async Task<T> AwaitCancellableAsync<T>(Task<T> task, CancellationToken cancellationToken)
-        {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                ObserveFault(task);
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-            if (task.IsCompleted)
-            {
-                return await task.ConfigureAwait(false);
-            }
-            var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var registration = cancellationToken.Register(() => cancelled.TrySetResult(true));
-            if (await Task.WhenAny(task, cancelled.Task).ConfigureAwait(false) != task)
-            {
-                ObserveFault(task);
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-            return await task.ConfigureAwait(false);
-        }
-
-        /// <summary>Observes eventual errors when cancellation detaches an operation from its caller.</summary>
-        /// <param name="task">The operation that may outlive its cancelled wait.</param>
-        private static void ObserveFault(Task task)
-        {
-            _ = task.ContinueWith(completed =>
-            {
-                var ignored = completed.Exception;
-            }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
-
         /// <summary>Identifies failures that permit a transport fallback or punch retry.</summary>
         /// <param name="exception">The observed failure.</param>
         /// <returns>Whether the failure is a transport or lifetime failure.</returns>
@@ -873,78 +776,6 @@ namespace MajDHTNetwork.Transport
         private static IPEndPoint CopyEndpoint(IPEndPoint endpoint)
         {
             return NetworkScope.CopyEndpoint(endpoint);
-        }
-
-        /// <summary>Reads an exact byte count without accepting partial or truncated frames.</summary>
-        /// <param name="stream">The connected stream.</param>
-        /// <param name="bytes">The destination buffer.</param>
-        /// <param name="cancellationToken">Cancels the read.</param>
-        /// <returns>Completion after the buffer is filled.</returns>
-        /// <exception cref="EndOfStreamException">The connection ends during a frame.</exception>
-        private static async Task ReadExactlyAsync(Stream stream, Memory<byte> bytes, CancellationToken cancellationToken)
-        {
-            var offset = 0;
-            while (offset < bytes.Length)
-            {
-                var count = await stream.ReadAsync(bytes.Slice(offset), cancellationToken).ConfigureAwait(false);
-                if (count == 0)
-                {
-                    throw new EndOfStreamException("Truncated TCP frame.");
-                }
-                offset += count;
-            }
-        }
-
-        /// <summary>Reads a bounded big-endian length-prefixed envelope into an exclusively owned pooled buffer.</summary>
-        /// <param name="stream">The connected stream.</param>
-        /// <param name="prefix">The caller-owned four-byte prefix buffer, reused across frames of one reader.</param>
-        /// <param name="cancellationToken">Cancels the read.</param>
-        /// <returns>
-        /// The encrypted envelope in a pooled frame, decrypted in place when it is opened and released by whoever consumes it.
-        /// </returns>
-        /// <exception cref="InvalidDataException">The declared frame size is invalid.</exception>
-        /// <exception cref="EndOfStreamException">The frame is truncated.</exception>
-        private static async Task<PooledBuffer> ReadFrameAsync(Stream stream, byte[] prefix, CancellationToken cancellationToken)
-        {
-            await ReadExactlyAsync(stream, prefix, cancellationToken).ConfigureAwait(false);
-            var length = ((uint)prefix[0] << 24) | ((uint)prefix[1] << 16) | ((uint)prefix[2] << 8) | prefix[3];
-            if (length == 0 || length > Wire.MaxPacket)
-            {
-                throw new InvalidDataException("Invalid TCP frame size.");
-            }
-            var frame = new PooledBuffer((int)length);
-            try
-            {
-                await ReadExactlyAsync(stream, frame.Memory, cancellationToken).ConfigureAwait(false);
-                return frame;
-            }
-            catch
-            {
-                frame.Dispose();
-                throw;
-            }
-        }
-
-        /// <summary>Writes one big-endian length-prefixed encrypted envelope.</summary>
-        /// <param name="stream">The connected stream.</param>
-        /// <param name="prefix">The caller-owned four-byte prefix buffer, reused across frames of one serialized writer.</param>
-        /// <param name="packet">The encrypted envelope.</param>
-        /// <param name="cancellationToken">Cancels the write.</param>
-        /// <returns>Completion after the frame is written.</returns>
-        /// <exception cref="InvalidDataException">The frame size is invalid.</exception>
-        private static async Task WriteFrameAsync(Stream stream, byte[] prefix, ReadOnlyMemory<byte> packet, CancellationToken cancellationToken)
-        {
-            var length = packet.Length;
-            if (length == 0 || length > Wire.MaxPacket)
-            {
-                throw new InvalidDataException("Invalid TCP frame size.");
-            }
-            prefix[0] = (byte)(length >> 24);
-            prefix[1] = (byte)(length >> 16);
-            prefix[2] = (byte)(length >> 8);
-            prefix[3] = (byte)length;
-            await stream.WriteAsync(prefix, 0, FramePrefixLength, cancellationToken).ConfigureAwait(false);
-            await stream.WriteAsync(packet, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>Cancels all pending operations and closes every listener and TCP session.</summary>
@@ -965,13 +796,7 @@ namespace MajDHTNetwork.Transport
                 {
                     channel.Client.Dispose();
                 }
-                lock (_sessionSync)
-                {
-                    foreach (var session in new List<TcpSession>(_sessions.Values))
-                    {
-                        session.Stop();
-                    }
-                }
+                _sessions.StopAll();
             }
         }
 
@@ -986,17 +811,7 @@ namespace MajDHTNetwork.Transport
                 loops.Add(channel.Loop);
             }
             await Task.WhenAll(loops).ConfigureAwait(false);
-            while (!_requests.IsEmpty)
-            {
-                try
-                {
-                    await Task.WhenAll(_requests.Values).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    // Each tracked fault is observed by Track; cancellation is expected during shutdown.
-                }
-            }
+            await _tasks.DrainAsync().ConfigureAwait(false);
             _slots.Dispose();
             _outgoingSlots.Dispose();
             foreach (var channel in _udpChannels.Values)
@@ -1005,42 +820,6 @@ namespace MajDHTNetwork.Transport
             }
             _cookies.Dispose();
             _shutdown.Dispose();
-        }
-
-        /// <summary>Owns one bound UDP socket, its send serialization, its receive loop and the loop's reusable receive buffer.</summary>
-        private sealed class UdpChannel
-        {
-            /// <summary>Gets the owned bound socket.</summary>
-            internal UdpClient Client { get; }
-            /// <summary>Gets the immutable bound local endpoint.</summary>
-            internal IPEndPoint Endpoint { get; }
-            /// <summary>Gets whether the socket is a configured listener rather than an outbound-only fallback.</summary>
-            internal bool Listening { get; }
-            /// <summary>Gets the serialization of sends on this socket.</summary>
-            internal SemaphoreSlim Send { get; } = new SemaphoreSlim(1, 1);
-            /// <summary>Gets the receive buffer owned by the single receive loop, holding one datagram until the next receive.</summary>
-            internal byte[] ReceiveBuffer { get; } = new byte[MaxUdpPayload];
-            /// <summary>Gets the receive buffer as the segment that the socket fills.</summary>
-            internal ArraySegment<byte> ReceiveSegment { get; }
-            /// <summary>Gets the wildcard endpoint of the socket's address family that a receive accepts datagrams from.</summary>
-            internal EndPoint AnySource { get; }
-            /// <summary>Gets or sets whether the receive loop has started.</summary>
-            internal bool Running { get; set; }
-            /// <summary>Gets or sets the receive loop task.</summary>
-            internal Task Loop { get; set; } = Task.CompletedTask;
-
-            /// <summary>Takes ownership of a bound socket.</summary>
-            /// <param name="client">The bound socket.</param>
-            /// <param name="endpoint">The bound local endpoint.</param>
-            /// <param name="listening">Whether the socket accepts inbound requests.</param>
-            internal UdpChannel(UdpClient client, IPEndPoint endpoint, bool listening)
-            {
-                Client = client;
-                Endpoint = endpoint;
-                Listening = listening;
-                ReceiveSegment = new ArraySegment<byte>(ReceiveBuffer);
-                AnySource = new IPEndPoint(endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
-            }
         }
     }
 }
