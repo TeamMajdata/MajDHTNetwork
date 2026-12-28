@@ -166,7 +166,7 @@ namespace MajDHTNetwork.Tests
                 BlockMessage.WriteRequest(body, manifest.InfoHash, index);
                 var result = await RequestAsync(provider, Operation.Block, body.WrittenMemory, token);
                 using var reader = new Wire(result);
-                var block = BlockMessage.ReadResponse(reader, manifest, index);
+                var block = BlockMessage.ReadResponse(reader, manifest, index).Block;
                 destination.Write(block.Span);
             }
             return destination.ToArray();

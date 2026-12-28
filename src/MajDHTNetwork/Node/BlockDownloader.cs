@@ -54,7 +54,7 @@ namespace MajDHTNetwork.Node
                 throw new ArgumentOutOfRangeException(nameof(index));
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            using var block = await ReadBlockCoreAsync(manifest, provider, index, cancellation.Token).ConfigureAwait(false);
+            using var block = await ReceiveBlockAsync(manifest, provider, index, cancellation.Token).ConfigureAwait(false);
             // A pooled frame never escapes as a public result: a remote block is copied before its frame is released.
             return block.Preserve();
         }
@@ -65,15 +65,15 @@ namespace MajDHTNetwork.Node
         /// <param name="index">The validated block index.</param>
         /// <param name="cancellationToken">The transfer lifetime, already linked to the node lifetime.</param>
         /// <returns>
-        /// The raw block after exact length, position and Merkle authentication: a stable store view for a local block, or a
-        /// view inside the provider's response frame that the caller releases by disposing it.
+        /// The block after exact length, position and Merkle authentication: a stable store view for a local block, or a view
+        /// inside the provider's response frame that the caller releases by disposing it.
         /// </returns>
-        internal async Task<OwnedMemory> ReadBlockCoreAsync(DHTManifest manifest, DHTPeer provider, int index, CancellationToken cancellationToken)
+        internal async Task<ReceivedBlock> ReceiveBlockAsync(DHTManifest manifest, DHTPeer provider, int index, CancellationToken cancellationToken)
         {
             if (provider.NodeId == _context.NodeId)
             {
                 var content = _contents.Find(manifest.InfoHash) ?? throw new IOException("The content is not served locally.");
-                return new OwnedMemory(await _blocks.ReadBlockAsync(content, index, cancellationToken).ConfigureAwait(false));
+                return new ReceivedBlock(await _blocks.ReadBlockAsync(content, index, cancellationToken).ConfigureAwait(false));
             }
             using var body = new Wire();
             BlockMessage.WriteRequest(body, manifest.InfoHash, index);
@@ -81,7 +81,7 @@ namespace MajDHTNetwork.Node
             try
             {
                 using var reader = new Wire(response.Bytes);
-                return response.Narrow(BlockMessage.ReadResponse(reader, manifest, index));
+                return new ReceivedBlock(response, BlockMessage.ReadResponse(reader, manifest, index));
             }
             catch
             {
@@ -98,16 +98,23 @@ namespace MajDHTNetwork.Node
             return _statistics.PacketLossRate(nodeId);
         }
 
-        /// <summary>Stores a verified block.</summary>
-        /// <param name="leafId">The block's leaf identifier.</param>
+        /// <summary>Adds a verified block to local content, which serves it from then on.</summary>
+        /// <param name="content">The content being downloaded.</param>
+        /// <param name="index">The block index.</param>
         /// <param name="block">The verified block, which the store copies if it keeps it.</param>
         /// <param name="cancellationToken">Cancels storing.</param>
         /// <returns>Completion after the block was stored.</returns>
         /// <exception cref="IOException">The store failed.</exception>
         /// <exception cref="OperationCanceledException">Storing was cancelled.</exception>
-        internal ValueTask StoreBlockAsync(string leafId, ReadOnlyMemory<byte> block, CancellationToken cancellationToken)
+        internal async Task KeepBlockAsync(LocalContent content, int index, ReceivedBlock block, CancellationToken cancellationToken)
         {
-            return _store.PutAsync(leafId, block, cancellationToken);
+            if (block.IsStored)
+            {
+                return;
+            }
+            var leafId = content.Learn(index, block.Bytes.Span, block.Proof.Span);
+            await _store.PutAsync(leafId, block.Bytes, cancellationToken).ConfigureAwait(false);
+            content.MarkHeld(index);
         }
     }
 }

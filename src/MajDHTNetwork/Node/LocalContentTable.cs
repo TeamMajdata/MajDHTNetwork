@@ -36,7 +36,7 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Starts serving content; content that is already served stays as it is.</summary>
+        /// <summary>Starts serving complete content; content that is already served is complete again afterwards.</summary>
         /// <param name="manifest">The manifest.</param>
         /// <param name="tree">The verified tree of all content leaves.</param>
         /// <exception cref="IOException">The Merkle leaf quota is exhausted.</exception>
@@ -49,16 +49,57 @@ namespace MajDHTNetwork.Node
             }
             lock (_context.Gate)
             {
-                if (_contents.ContainsKey(manifest.InfoHash))
+                if (_contents.TryGetValue(manifest.InfoHash, out var existing))
                 {
+                    existing.Complete(tree);
+                    existing.IsPartial = false;
                     return;
                 }
-                if (_leaves + tree.Count > _context.Options.MaxLocalLeaves)
+                AddLocked(new LocalContent(manifest, tree));
+            }
+        }
+
+        /// <summary>
+        /// Starts a download: content that is not served yet is served from now on with the blocks downloaded so far, and
+        /// content that is already served keeps its blocks.
+        /// </summary>
+        /// <param name="manifest">The manifest.</param>
+        /// <returns>The content, which the caller hands back to <see cref="EndDownload"/>.</returns>
+        /// <exception cref="InvalidOperationException">The content is already being downloaded.</exception>
+        /// <exception cref="IOException">The Merkle leaf quota is exhausted.</exception>
+        internal LocalContent StartDownload(DHTManifest manifest)
+        {
+            lock (_context.Gate)
+            {
+                if (!_contents.TryGetValue(manifest.InfoHash, out var content))
                 {
-                    throw new IOException("The local Merkle metadata quota is full.");
+                    content = new LocalContent(manifest) { IsPartial = true };
+                    AddLocked(content);
                 }
-                _contents.Add(manifest.InfoHash, new LocalContent(manifest, tree));
-                _leaves += tree.Count;
+                else if (content.IsDownloading)
+                {
+                    throw new InvalidOperationException("The content is already being downloaded.");
+                }
+                content.IsDownloading = true;
+                return content;
+            }
+        }
+
+        /// <summary>Ends a download; content that only existed through a failed download is no longer served.</summary>
+        /// <param name="content">The content returned by <see cref="StartDownload"/>.</param>
+        /// <param name="succeeded">Whether every block was downloaded.</param>
+        internal void EndDownload(LocalContent content, bool succeeded)
+        {
+            lock (_context.Gate)
+            {
+                content.IsDownloading = false;
+                // The caller may have stopped providing the content meanwhile, and something else may have taken its place.
+                var isServed = _contents.TryGetValue(content.Manifest.InfoHash, out var current) && ReferenceEquals(current, content);
+                if (!succeeded && content.IsPartial && isServed)
+                {
+                    RemoveLocked(content);
+                }
+                content.IsPartial = false;
             }
         }
 
@@ -73,10 +114,32 @@ namespace MajDHTNetwork.Node
                 {
                     return false;
                 }
-                _contents.Remove(infoHash);
-                _leaves -= content.Tree.Count;
+                RemoveLocked(content);
                 return true;
             }
+        }
+
+        /// <summary>Adds content within the leaf quota.</summary>
+        /// <param name="content">The content, which must not be served yet.</param>
+        /// <exception cref="IOException">The Merkle leaf quota is exhausted.</exception>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        private void AddLocked(LocalContent content)
+        {
+            if (_leaves + content.Manifest.BlockCount > _context.Options.MaxLocalLeaves)
+            {
+                throw new IOException("The local Merkle metadata quota is full.");
+            }
+            _contents.Add(content.Manifest.InfoHash, content);
+            _leaves += content.Manifest.BlockCount;
+        }
+
+        /// <summary>Removes served content and returns its leaves to the quota.</summary>
+        /// <param name="content">The content, which must be served.</param>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        private void RemoveLocked(LocalContent content)
+        {
+            _contents.Remove(content.Manifest.InfoHash);
+            _leaves -= content.Manifest.BlockCount;
         }
 
         /// <summary>Records that a remote node just accepted an announcement.</summary>

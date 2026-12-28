@@ -499,15 +499,15 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Downloads content from its swarm to a caller-owned stream, verifying every block against the infohash, and then
-        /// serves it to others.
+        /// Downloads content from its swarm to a caller-owned stream, verifying every block against the infohash. This node
+        /// serves every block to others as soon as it is verified, and stops doing so if the download fails.
         /// </summary>
         /// <param name="infoHash">The lowercase infohash obtained through a trusted application channel.</param>
         /// <param name="destination">A writable stream; remains open and may contain partial bytes on failure.</param>
         /// <param name="cancellationToken">Cancels discovery, downloading and storage.</param>
         /// <returns>The manifest after all blocks were verified and written.</returns>
         /// <exception cref="ArgumentException">The infohash is invalid or the destination is not writable.</exception>
-        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running, or it is already downloading the content.</exception>
         /// <exception cref="InvalidDataException">The content exceeds the configured limits.</exception>
         /// <exception cref="IOException">No peer supplied a valid manifest or block, or the stream or store failed.</exception>
         /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
@@ -557,6 +557,12 @@ namespace MajDHTNetwork
         internal List<(string InfoHash, long Deadline)> ContentToReannounce(bool scheduled)
         {
             return _contents.ContentToReannounce(scheduled);
+        }
+
+        /// <inheritdoc cref="SwarmClient.HaveAsync" />
+        internal Task<HaveResponse> HaveAsync(DHTPeer peer, string infoHash, CancellationToken cancellationToken)
+        {
+            return _swarm.HaveAsync(peer, infoHash, cancellationToken);
         }
 
         /// <inheritdoc cref="ContentReannouncer.ReannounceAsync" />

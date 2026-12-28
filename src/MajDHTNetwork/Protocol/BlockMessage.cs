@@ -44,7 +44,7 @@ namespace MajDHTNetwork.Protocol
         /// <summary>Writes a successful Block result: the raw block and its authentication path.</summary>
         /// <param name="writer">The result encoder.</param>
         /// <param name="block">The raw block, which the server has already reauthenticated against its tree.</param>
-        /// <param name="tree">The Merkle tree of the content.</param>
+        /// <param name="tree">The Merkle tree of the content, which must have learned the block.</param>
         /// <param name="index">The block index.</param>
         public static void WriteResponse(Wire writer, ReadOnlySpan<byte> block, MerkleTree tree, int index)
         {
@@ -56,15 +56,15 @@ namespace MajDHTNetwork.Protocol
         /// <param name="reader">The result decoder.</param>
         /// <param name="manifest">The requester's own manifest; server-supplied metadata is never trusted.</param>
         /// <param name="index">The requested block index.</param>
-        /// <returns>The verified raw block, borrowing the result memory.</returns>
+        /// <returns>The verified raw block and its proof, borrowing the result memory.</returns>
         /// <exception cref="InvalidDataException">The block length, position, proof or content does not match the manifest.</exception>
-        public static ReadOnlyMemory<byte> ReadResponse(Wire reader, DHTManifest manifest, int index)
+        public static BlockResponse ReadResponse(Wire reader, DHTManifest manifest, int index)
         {
             var block = reader.Bytes(manifest.BlockSize);
             var proof = reader.Bytes(MaxProofDepth * Crypto.DigestLength);
             reader.End();
             MerkleTree.Verify(manifest, index, block.Span, proof.Span);
-            return block;
+            return new BlockResponse(block, proof);
         }
     }
 }

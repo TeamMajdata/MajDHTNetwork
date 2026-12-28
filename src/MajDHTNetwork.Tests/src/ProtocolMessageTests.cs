@@ -156,7 +156,7 @@ namespace MajDHTNetwork.Tests
             using var response = new Wire();
             BlockMessage.WriteResponse(response, last, tree, 2);
             using var responseReader = new Wire(response.WrittenMemory);
-            Assert.True(BytesEqual(BlockMessage.ReadResponse(responseReader, manifest, 2), last), "A verified block must round trip.");
+            Assert.True(BytesEqual(BlockMessage.ReadResponse(responseReader, manifest, 2).Block, last), "A verified block must round trip.");
             using var wrongIndex = new Wire(response.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(wrongIndex, manifest, 1));
             var changed = (byte[])last.Clone();

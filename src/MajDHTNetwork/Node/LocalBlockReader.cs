@@ -58,26 +58,37 @@ namespace MajDHTNetwork.Node
             return content ?? throw new IOException("The requested content is not served locally.");
         }
 
-        /// <summary>Reads and reauthenticates a stored block before serving it.</summary>
+        /// <summary>
+        /// Reads and reauthenticates a stored block before serving it. A block the store lost or altered is no longer offered to
+        /// other nodes.
+        /// </summary>
         /// <param name="content">The served content.</param>
         /// <param name="index">The requested block index.</param>
         /// <param name="cancellationToken">The storage lifetime.</param>
         /// <returns>The raw block.</returns>
-        /// <exception cref="IOException">The store no longer holds the block.</exception>
+        /// <exception cref="IOException">The block is not held yet, or the store no longer holds it.</exception>
         /// <exception cref="InvalidDataException">The index is outside the content, or the stored block no longer matches its leaf.</exception>
         /// <exception cref="OperationCanceledException">The storage lifetime ended.</exception>
         internal async Task<ReadOnlyMemory<byte>> ReadBlockAsync(LocalContent content, int index, CancellationToken cancellationToken)
         {
-            if (index < 0 || index >= content.Manifest.BlockCount)
-            {
-                throw new InvalidDataException("The requested block is outside the content.");
-            }
-            var stored = await _store.GetAsync(content.Tree.LeafId(index), cancellationToken).ConfigureAwait(false);
+            var leafId = content.FindHeld(index) ?? throw new IOException("The content block is not held locally.");
+            var stored = await _store.GetAsync(leafId, cancellationToken).ConfigureAwait(false);
             if (!stored.HasValue)
             {
+                content.MarkMissing(index);
+                _context.Log(LogLevel.Debug, "The content store no longer holds a served block.");
                 throw new IOException("The content block is no longer available in storage.");
             }
-            content.Tree.VerifyLocal(content.Manifest, index, stored.Value.Span);
+            try
+            {
+                content.VerifyStored(index, stored.Value.Span);
+            }
+            catch (InvalidDataException exception)
+            {
+                content.MarkMissing(index);
+                _context.Log(LogLevel.Warning, "The content store returned an altered block: ", exception);
+                throw;
+            }
             return stored.Value;
         }
     }

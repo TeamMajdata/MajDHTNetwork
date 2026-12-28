@@ -75,12 +75,18 @@ namespace MajDHTNetwork.Node
             {
                 throw new InvalidDataException("The content exceeds configured resource limits.");
             }
-            using var leaves = new Wire();
-            using (var download = new BlockDownload(_downloads, manifest, peers, destination, leaves, cancellation.Token))
+            var content = _contents.StartDownload(manifest);
+            var succeeded = false;
+            try
             {
+                using var download = new BlockDownload(_downloads, content, peers, destination, cancellation.Token);
                 await download.RunAsync().ConfigureAwait(false);
+                succeeded = true;
             }
-            _contents.Register(manifest, new MerkleTree(leaves.WrittenSpan));
+            finally
+            {
+                _contents.EndDownload(content, succeeded);
+            }
             await _announcer.AnnounceAsync(infoHash, publication: true, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Content download and full verification completed.");
             return manifest;
