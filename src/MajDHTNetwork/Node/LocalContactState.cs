@@ -205,7 +205,7 @@ namespace MajDHTNetwork.Node
             {
                 reachability = DHTReachability.Public;
             }
-            else if (_dialBackFailures.Count >= PrivateFailureThreshold && HasForwarder(hints))
+            else if (_dialBackFailures.Count >= PrivateFailureThreshold && hints.Count != 0)
             {
                 reachability = DHTReachability.Private;
             }
@@ -236,21 +236,6 @@ namespace MajDHTNetwork.Node
             foreach (var verified in _verifiedEndpoints.Values)
             {
                 if (_externalAddresses.TryGetValue(verified.Address.AddressFamily, out var external) && external.Equals(verified.Address))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /// <summary>Checks whether a hint list contains a Forwarder, which a private contact needs to stay reachable.</summary>
-        /// <param name="hints">The hints.</param>
-        /// <returns>Whether a Forwarder is hinted.</returns>
-        private static bool HasForwarder(List<DHTPeer> hints)
-        {
-            foreach (var hint in hints)
-            {
-                if ((hint.Capabilities & DHTCapabilities.Forwarder) != 0)
                 {
                     return true;
                 }

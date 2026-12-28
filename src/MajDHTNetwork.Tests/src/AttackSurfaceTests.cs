@@ -250,6 +250,59 @@ namespace MajDHTNetwork.Tests
             Assert.Null(node.GetPeerStatistics(originContact.NodeId));
         }
 
+        /// <summary>
+        /// The Traversal nodes in a peer's hints are chosen by that peer, so punching through them must not let them vote on this
+        /// node's external address, even when they answer from distinct networks.
+        /// </summary>
+        /// <returns>Completion after both hinted nodes reported a foreign address.</returns>
+        [Fact]
+        public async Task HintedTraversalNodesCannotVoteOnTheExternalAddress()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = deadline.Token;
+            await using var client = new MajDHTNode(NodeOptions("127.0.0.1", DHTCapabilities.Download, advertise: false));
+            await client.StartAsync(token);
+            await using var first = new ScriptedPeer(IPAddress.Parse("127.0.0.6"), DHTCapabilities.Traversal);
+            await using var second = new ScriptedPeer(IPAddress.Parse("127.0.0.7"), DHTCapabilities.Traversal);
+            foreach (var hinted in new[] { first, second })
+            {
+                hinted.Script((packet, source) =>
+                {
+                    if (IsRegistration(packet))
+                    {
+                        return (0, ForeignObservation());
+                    }
+                    return (1, Array.Empty<byte>());
+                });
+            }
+            var provider = new DHTIdentity();
+            var hidden = new DHTPeer(DHTContact.Create(provider, DHTCapabilities.Provide, DHTReachability.Private, false, new[] { first.Peer, second.Peer },
+                TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
+            var content = new byte[] { 1, 2, 3 };
+            var record = DHTRecord.Create(provider, "hidden", Crypto.Hex(Crypto.Hash(content)), Crypto.Hex(MerkleTree.Leaf(content)),
+                content.Length, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
+            await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(record, hidden, 0, cancellationToken: token));
+            Assert.True(first.Received(Operation.Traversal) >= 2 && second.Received(Operation.Traversal) >= 2,
+                "Both hinted Traversal nodes must have been asked to register and to introduce.");
+            Assert.Empty(client.ExternalAddresses);
+            // The same reports do count once the application itself registers with both nodes.
+            await client.RegisterTraversalAsync(first.Peer, token);
+            await client.RegisterTraversalAsync(second.Peer, token);
+            Assert.Equal(IPAddress.Parse("203.0.113.66"), Assert.Single(client.ExternalAddresses));
+
+            static bool IsRegistration(Packet packet)
+            {
+                return packet.Kind == (byte)Operation.Traversal && packet.Body.Span[0] == (byte)TraversalAction.Register;
+            }
+
+            static byte[] ForeignObservation()
+            {
+                using var body = new Wire();
+                TraversalMessage.WritePollResponse(body, new IPEndPoint(IPAddress.Parse("203.0.113.66"), 40000), null);
+                return body.ToArray();
+            }
+        }
+
         /// <summary>A concurrent download fails over from a provider that went offline and records its losses.</summary>
         /// <returns>Completion after the verified download.</returns>
         [Fact]

@@ -39,7 +39,7 @@ namespace MajDHTNetwork.Tests
             Assert.Empty(new DefaultDHTRouteSelector().SelectDirectRoutes(hidden, Context(DHTTransport.Tcp, true)));
         }
 
-        /// <summary>Lists hints before bounded routed assistants and punches only through Traversal nodes this node is registered with.</summary>
+        /// <summary>Lists hints before bounded routed assistants and punches only through those that coordinate traversal.</summary>
         [Fact]
         public void DefaultSelectorPrefersHintsAndBoundsRoutedAssistants()
         {
@@ -62,7 +62,7 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(registered.NodeId, routes[1].Assistant.NodeId);
             Assert.True(routes[1].AttemptPunch);
             Assert.Equal(unregistered.NodeId, routes[2].Assistant.NodeId);
-            Assert.False(routes[2].AttemptPunch, "Punching through an unregistered hint would consume a registration slot.");
+            Assert.True(routes[2].AttemptPunch, "Punching through a hint must not require a registration with it.");
             // Routed assistants are drawn in random order from the nearest candidates, so only membership is fixed.
             var routedIds = new HashSet<string> { routed[0].NodeId, routed[2].NodeId, routed[3].NodeId };
             Assert.Contains(routes[3].Assistant.NodeId, routedIds);

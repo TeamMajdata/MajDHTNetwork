@@ -40,11 +40,11 @@ namespace MajDHTNetwork.Tests
             var forwarder = PublicAssistant(IPAddress.Parse("203.0.113.10"), DHTCapabilities.Forwarder, TimeSpan.FromHours(2));
             var traversal = PublicAssistant(IPAddress.Parse("203.0.113.11"), DHTCapabilities.Traversal, TimeSpan.FromHours(2));
             var none = Array.Empty<DHTPeer>();
-            // A private node is reached through a Forwarder; a Traversal node alone cannot carry its traffic.
+            // A private node is reached only with the help of an assistant, so it must name at least one.
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, none,
                 TimeSpan.FromHours(1)));
-            Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false,
-                new[] { traversal }, TimeSpan.FromHours(1)));
+            Assert.Single(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { traversal },
+                TimeSpan.FromHours(1)).Hints);
             var mixed = DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { traversal, forwarder },
                 TimeSpan.FromHours(1));
             Assert.Equal(2, mixed.Hints.Count);

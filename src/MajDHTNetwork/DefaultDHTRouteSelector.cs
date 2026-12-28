@@ -40,8 +40,7 @@ namespace MajDHTNetwork
         /// <summary>
         /// Lists the destination's hints, then at most <see cref="DHTRouteContext.MaxAssistedAttempts"/> assistants drawn from
         /// the nearest twice that many routed assistants in random order, each group ordered by the assistants' measured packet
-        /// loss. Punching is requested from Traversal nodes unless the destination reported an endpoint-dependent mapping, and
-        /// through a hinted Traversal node only when this node is already registered with it.
+        /// loss. Punching is requested from Traversal nodes unless the destination reported an endpoint-dependent mapping.
         /// </summary>
         /// <param name="destination">The destination, whose contact carries its hints.</param>
         /// <param name="knownAssistants">Routed Traversal or Forwarder nodes, nearest to the destination first.</param>
@@ -62,8 +61,7 @@ namespace MajDHTNetwork
             }
             foreach (var hint in OrderByLoss(hints, assistant => context.PacketLossRate(assistant.NodeId)))
             {
-                // Registering with a hinted Traversal node only to punch would consume a registration slot, so forward instead.
-                result.Add(new DHTAssistedRoute(hint, punchable && IsTraversal(hint) && context.IsRegisteredWith(hint.NodeId)));
+                result.Add(new DHTAssistedRoute(hint, punchable && IsTraversal(hint)));
             }
             var routed = new List<DHTPeer>();
             foreach (var assistant in knownAssistants)

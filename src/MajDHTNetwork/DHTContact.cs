@@ -233,7 +233,6 @@ namespace MajDHTNetwork
         /// <returns>Whether the advertisement is consistent.</returns>
         private bool HasValidAdvertisement()
         {
-            var forwarder = false;
             for (var index = 0; index < _hints.Length; index++)
             {
                 var hint = _hints[index];
@@ -252,9 +251,8 @@ namespace MajDHTNetwork
                         return false;
                     }
                 }
-                forwarder |= (hint.Capabilities & DHTCapabilities.Forwarder) != 0;
             }
-            return Reachability != DHTReachability.Private || forwarder;
+            return Reachability != DHTReachability.Private || _hints.Length != 0;
         }
     }
 }

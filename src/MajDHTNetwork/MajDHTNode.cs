@@ -413,9 +413,9 @@ namespace MajDHTNetwork
             return _assistants.RegisterForwarderAsync(forwarder, cancellationToken);
         }
 
-        /// <summary>Asks a Traversal node to introduce two registered peers, probes simultaneously, and retains an authenticated direct route.</summary>
-        /// <param name="peer">The final peer, which must also have registered with the Traversal node.</param>
-        /// <param name="traversal">The common Traversal node.</param>
+        /// <summary>Asks a Traversal node to introduce this node and a peer, probes simultaneously, and retains an authenticated direct route. This node registers for the introduction itself and needs no maintained registration.</summary>
+        /// <param name="peer">The final peer, which must hold a registration with the Traversal node.</param>
+        /// <param name="traversal">The Traversal node that holds the peer's registration.</param>
         /// <param name="transport">The TCP or UDP transport to punch.</param>
         /// <param name="cancellationToken">Cancels negotiation and the local probe.</param>
         /// <returns>True when a direct probe or incoming peer probe was authenticated; otherwise false when negotiation or probing timed out.</returns>

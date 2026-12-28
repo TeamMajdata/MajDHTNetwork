@@ -59,9 +59,9 @@ namespace MajDHTNetwork.Node
             timeout.CancelAfter(_context.Options.NatTraversalTimeout);
             try
             {
-                await _assistants.RegisterTraversalAsync(traversal, timeout.Token).ConfigureAwait(false);
-                // Refresh this exact mapping before asking the Traversal node to distribute it.
-                await _assistants.RegisterTraversalTransportAsync(traversal, transport, timeout.Token).ConfigureAwait(false);
+                // The introduction needs only this mapping's current lease, so punching through a Traversal node this node keeps
+                // no session with takes none of the bounded session slots.
+                await _assistants.RegisterTraversalTransportAsync(traversal, transport, false, timeout.Token).ConfigureAwait(false);
                 using var body = new Wire();
                 TraversalMessage.WriteIntroduceRequest(body, peer.NodeId);
                 var response = await _requester.RequestAssistantAsync(traversal, Operation.Traversal, transport, body.WrittenMemory, timeout.Token).ConfigureAwait(false);

@@ -64,6 +64,40 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(leftBytes, rightFile);
         }
 
+        /// <summary>
+        /// Reaches a private provider through a Traversal node known only from the provider's hints while every session slot of
+        /// the client is taken and no Forwarder is available.
+        /// </summary>
+        /// <param name="transport">The only transport enabled on every node.</param>
+        /// <returns>Completion after the verified block arrived over the punched path.</returns>
+        [Theory]
+        [InlineData(DHTTransport.Tcp)]
+        [InlineData(DHTTransport.Udp)]
+        public async Task PrivateProvidersAreReachedThroughUnregisteredHintsWithoutASessionSlot(DHTTransport transport)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var token = deadline.Token;
+            var hintedOptions = NatOptions(transport, DHTCapabilities.Traversal);
+            hintedOptions.PubliclyReachable = true;
+            var clientOptions = NatOptions(transport, DHTCapabilities.Download);
+            clientOptions.MaxTraversalNodes = 1;
+            var identity = new DHTIdentity();
+            await using var hinted = new MajDHTNode(hintedOptions);
+            await using var occupying = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
+            await using var provider = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download | DHTCapabilities.Provide), identity);
+            await using var client = new MajDHTNode(clientOptions);
+            await Task.WhenAll(hinted.StartAsync(token), occupying.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
+            var content = Crypto.Random(4000);
+            using var source = new MemoryStream(content);
+            var record = await provider.PublishAsync("nat/private", source, cancellationToken: token);
+            await provider.RegisterTraversalAsync(hinted.LocalPeer, token);
+            await client.RegisterTraversalAsync(occupying.LocalPeer, token);
+            var hidden = new DHTPeer(DHTContact.Create(identity, DHTCapabilities.Provide, DHTReachability.Private, false, new[] { hinted.LocalPeer },
+                TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
+            var block = await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token);
+            Assert.Equal(content, block.ToArray());
+        }
+
         /// <summary>Pairs a node's contact with an address where nothing listens, so only punched or hosted routes can reach it.</summary>
         /// <param name="node">The running node.</param>
         /// <returns>The node's contact at an unreachable endpoint with the node's real ports.</returns>

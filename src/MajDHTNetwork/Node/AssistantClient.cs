@@ -68,7 +68,7 @@ namespace MajDHTNetwork.Node
                 }
                 try
                 {
-                    traversal = await RegisterTraversalTransportAsync(traversal, transport, cancellation.Token).ConfigureAwait(false);
+                    traversal = await RegisterTraversalTransportAsync(traversal, transport, true, cancellation.Token).ConfigureAwait(false);
                     registrations++;
                 }
                 catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
@@ -181,18 +181,26 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Refreshes an observed mapping, records it for the external-address vote and starts a queued introduction.</summary>
+        /// <summary>Registers or refreshes an observed mapping with a Traversal node and starts a queued introduction.</summary>
         /// <param name="traversal">The Traversal node.</param>
         /// <param name="transport">The mapping to register.</param>
+        /// <param name="recordObservation">
+        /// Whether the observed endpoint counts towards the external-address vote. It must not for a Traversal node taken from
+        /// another peer's hints, because that peer would then choose who votes.
+        /// </param>
         /// <param name="cancellationToken">The bounded registration lifetime.</param>
         /// <returns>The Traversal node with its freshly authenticated contact.</returns>
-        internal async Task<DHTPeer> RegisterTraversalTransportAsync(DHTPeer traversal, DHTTransport transport, CancellationToken cancellationToken)
+        internal async Task<DHTPeer> RegisterTraversalTransportAsync(DHTPeer traversal, DHTTransport transport, bool recordObservation,
+            CancellationToken cancellationToken)
         {
             var response = await _requester.RequestAssistantAsync(traversal, Operation.Traversal, transport, s_traversalRegistration, cancellationToken).ConfigureAwait(false);
             using var body = response.Body;
             using var reader = new Wire(body.Bytes);
             var poll = TraversalMessage.ReadPollResponse(reader);
-            _contact.RecordObservation(response.Peer, response.Endpoint.Address, transport, poll.Observed);
+            if (recordObservation)
+            {
+                _contact.RecordObservation(response.Peer, response.Endpoint.Address, transport, poll.Observed);
+            }
             PunchInvitation? invitation = poll.Introduction.HasValue ? _punches.ToPunchInvitation(poll.Introduction.Value, transport) : null;
             if (invitation.HasValue)
             {
@@ -220,7 +228,8 @@ namespace MajDHTNetwork.Node
         /// <returns>Completion after node shutdown.</returns>
         private Task PollTraversalNodeAsync(AssistantSession session)
         {
-            return MaintainAssistantSessionAsync(session, "Traversal lease refresh failed: ", RegisterTraversalTransportAsync);
+            return MaintainAssistantSessionAsync(session, "Traversal lease refresh failed: ",
+                (peer, transport, cancellationToken) => RegisterTraversalTransportAsync(peer, transport, true, cancellationToken));
         }
 
         /// <summary>Refreshes a session with an assistant on every poll interval and tracks whether its lease is live.</summary>
