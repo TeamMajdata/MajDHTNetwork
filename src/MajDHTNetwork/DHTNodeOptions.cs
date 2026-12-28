@@ -155,31 +155,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">An address, endpoint, port, limit or timeout is invalid.</exception>
         public DHTNodeOptions Snapshot()
         {
-            if ((TcpPort == null && UdpPort == null)
-                || TcpPort < 0 || TcpPort > 65535 || UdpPort < 0 || UdpPort > 65535
-                || BucketSize < 1 || BucketSize > 16 || LookupParallelism < 1 || LookupParallelism > 16
-                || MaxLookupQueries < BucketSize || MaxLookupQueries > 1024
-                || MaxConcurrentRequests < 1 || MaxConcurrentRequests > 1024
-                || MaxRecords < 1 || MaxRecords > 65536 || MaxFileSize < 0 || MaxFileSize > 1024L * 1024 * 1024
-                || BlockSize < 1024 || BlockSize > 32768 || MaxLocalLeaves < 1 || MaxLocalLeaves > 16777216
-                || UdpAttempts < 1 || UdpAttempts > 5
-                || IdentityWorkBits < 0 || IdentityWorkBits > 20 || DisjointLookupPaths < 1 || DisjointLookupPaths > 8
-                || MaxConcurrentBlockRequests < 1 || MaxConcurrentBlockRequests > 64
-                || MaxBlockRequestsPerPeer < 1 || MaxBlockRequestsPerPeer > 16
-                || RequestTimeout < TimeSpan.FromMilliseconds(50) || RequestTimeout > TimeSpan.FromMinutes(2)
-                || RecordLifetime < TimeSpan.FromSeconds(1) || RecordLifetime > TimeSpan.FromDays(7)
-                || MaintenanceInterval < TimeSpan.FromSeconds(1) || MaintenanceInterval > TimeSpan.FromHours(1)
-                || RepublishInterval < TimeSpan.FromSeconds(1) || RepublishInterval > MaxRepublishInterval
-                || NatTraversalTimeout < TimeSpan.FromMilliseconds(50) || NatTraversalTimeout > TimeSpan.FromMinutes(2)
-                || NatPollInterval < TimeSpan.FromMilliseconds(50) || NatPollInterval > TimeSpan.FromMinutes(1)
-                || NatRegistrationLifetime < TimeSpan.FromSeconds(1) || NatRegistrationLifetime > TimeSpan.FromMinutes(5)
-                || NatRegistrationLifetime.Ticks / 3 < NatPollInterval.Ticks
-                || NatKeepAliveInterval < TimeSpan.FromMilliseconds(50) || NatKeepAliveInterval > TimeSpan.FromSeconds(25)
-                || ReachabilityCheckInterval < TimeSpan.FromMinutes(1) || ReachabilityCheckInterval > TimeSpan.FromDays(1)
-                || MaxNatRegistrations < 1 || MaxNatRegistrations > 65536 || MaxTraversalNodes < 1 || MaxTraversalNodes > 16
-                || MaxForwarders < 1 || MaxForwarders > 16
-                || (PreferredTransport != DHTTransport.Tcp && PreferredTransport != DHTTransport.Udp)
-                || (Capabilities & ~(DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal | DHTCapabilities.Forwarder)) != 0)
+            var hasInvalidLimits = HasInvalidLookupLimits() || HasInvalidStorageLimits() || HasInvalidRequestLimits();
+            var hasInvalidTraversal = HasInvalidTraversalTimes() || HasInvalidTraversalLimits();
+            if (HasInvalidEndpointsOrRoles() || hasInvalidLimits || HasInvalidRecordTimes() || hasInvalidTraversal)
             {
                 throw new ArgumentException("Invalid DHT node port, capability, limit or timeout.");
             }
@@ -188,6 +166,111 @@ namespace MajDHTNetwork
             copy.ListenAddresses = CopyListenAddresses(ListenAddresses);
             copy.BootstrapEndpoints = CopyBootstrapEndpoints(BootstrapEndpoints);
             return copy;
+        }
+
+        /// <summary>Checks the ports, the preferred transport and the capabilities.</summary>
+        /// <returns>Whether no port is configured, a port is out of range, or the transport or a capability is unknown.</returns>
+        private bool HasInvalidEndpointsOrRoles()
+        {
+            var hasNoPort = TcpPort == null && UdpPort == null;
+            var hasInvalidPort = TcpPort < 0 || TcpPort > 65535 || UdpPort < 0 || UdpPort > 65535;
+            var hasInvalidTransport = PreferredTransport != DHTTransport.Tcp && PreferredTransport != DHTTransport.Udp;
+            var knownCapabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
+            var hasUnknownCapabilities = (Capabilities & ~knownCapabilities) != 0;
+            return hasNoPort || hasInvalidPort || hasInvalidTransport || hasUnknownCapabilities;
+        }
+
+        /// <summary>Checks the routing, lookup and identity work limits.</summary>
+        /// <returns>Whether any of these limits is out of range.</returns>
+        private bool HasInvalidLookupLimits()
+        {
+            var hasInvalidBuckets = IsOutside(BucketSize, 1, 16);
+            var hasInvalidQueries = IsOutside(LookupParallelism, 1, 16) || IsOutside(MaxLookupQueries, BucketSize, 1024);
+            var hasInvalidPaths = IsOutside(DisjointLookupPaths, 1, 8);
+            var hasInvalidWork = IsOutside(IdentityWorkBits, 0, 20);
+            return hasInvalidBuckets || hasInvalidQueries || hasInvalidPaths || hasInvalidWork;
+        }
+
+        /// <summary>Checks the record, file, block and Merkle leaf limits.</summary>
+        /// <returns>Whether any of these limits is out of range.</returns>
+        private bool HasInvalidStorageLimits()
+        {
+            var hasInvalidRecords = IsOutside(MaxRecords, 1, 65536);
+            var hasInvalidGeometry = IsOutside(MaxFileSize, 0, 1024L * 1024 * 1024) || IsOutside(BlockSize, 1024, 32768);
+            var hasInvalidLeaves = IsOutside(MaxLocalLeaves, 1, 16777216);
+            return hasInvalidRecords || hasInvalidGeometry || hasInvalidLeaves;
+        }
+
+        /// <summary>Checks the request concurrency, retry and timeout limits.</summary>
+        /// <returns>Whether any of these limits is out of range.</returns>
+        private bool HasInvalidRequestLimits()
+        {
+            var hasInvalidRequests = IsOutside(MaxConcurrentRequests, 1, 1024) || IsOutside(UdpAttempts, 1, 5);
+            var hasInvalidBlockRequests = IsOutside(MaxConcurrentBlockRequests, 1, 64) || IsOutside(MaxBlockRequestsPerPeer, 1, 16);
+            var hasInvalidTimeout = IsOutside(RequestTimeout, TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(2));
+            return hasInvalidRequests || hasInvalidBlockRequests || hasInvalidTimeout;
+        }
+
+        /// <summary>Checks the record lifetime and the maintenance intervals.</summary>
+        /// <returns>Whether any of these times is out of range.</returns>
+        private bool HasInvalidRecordTimes()
+        {
+            var hasInvalidLifetime = IsOutside(RecordLifetime, TimeSpan.FromSeconds(1), TimeSpan.FromDays(7));
+            var hasInvalidMaintenance = IsOutside(MaintenanceInterval, TimeSpan.FromSeconds(1), TimeSpan.FromHours(1));
+            var hasInvalidRepublish = IsOutside(RepublishInterval, TimeSpan.FromSeconds(1), MaxRepublishInterval);
+            return hasInvalidLifetime || hasInvalidMaintenance || hasInvalidRepublish;
+        }
+
+        /// <summary>Checks the NAT traversal, registration, keepalive and reachability times.</summary>
+        /// <returns>Whether any of these times is out of range or a registration lasts less than three poll intervals.</returns>
+        private bool HasInvalidTraversalTimes()
+        {
+            var hasInvalidTimeout = IsOutside(NatTraversalTimeout, TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(2));
+            var hasInvalidPoll = IsOutside(NatPollInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(1));
+            var hasInvalidRegistration = IsOutside(NatRegistrationLifetime, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(5))
+                || NatRegistrationLifetime.Ticks / 3 < NatPollInterval.Ticks;
+            var hasInvalidUpkeep = IsOutside(NatKeepAliveInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromSeconds(25))
+                || IsOutside(ReachabilityCheckInterval, TimeSpan.FromMinutes(1), TimeSpan.FromDays(1));
+            return hasInvalidTimeout || hasInvalidPoll || hasInvalidRegistration || hasInvalidUpkeep;
+        }
+
+        /// <summary>Checks the hosted registration, Traversal node and Forwarder limits.</summary>
+        /// <returns>Whether any of these limits is out of range.</returns>
+        private bool HasInvalidTraversalLimits()
+        {
+            var hasInvalidRegistrations = IsOutside(MaxNatRegistrations, 1, 65536);
+            var hasInvalidAssistants = IsOutside(MaxTraversalNodes, 1, 16) || IsOutside(MaxForwarders, 1, 16);
+            return hasInvalidRegistrations || hasInvalidAssistants;
+        }
+
+        /// <summary>Checks whether a number lies outside an inclusive range.</summary>
+        /// <param name="value">The number to check.</param>
+        /// <param name="minimum">The smallest accepted number.</param>
+        /// <param name="maximum">The largest accepted number.</param>
+        /// <returns>Whether the number is below the minimum or above the maximum.</returns>
+        private static bool IsOutside(long value, long minimum, long maximum)
+        {
+            return value < minimum || value > maximum;
+        }
+
+        /// <summary>Checks whether a duration lies outside an inclusive range.</summary>
+        /// <param name="value">The duration to check.</param>
+        /// <param name="minimum">The shortest accepted duration.</param>
+        /// <param name="maximum">The longest accepted duration.</param>
+        /// <returns>Whether the duration is below the minimum or above the maximum.</returns>
+        private static bool IsOutside(TimeSpan value, TimeSpan minimum, TimeSpan maximum)
+        {
+            return value < minimum || value > maximum;
+        }
+
+        /// <summary>Checks whether a node can listen on an address.</summary>
+        /// <param name="address">The configured address.</param>
+        /// <returns>Whether the address is an IPv4 or IPv6 unicast or wildcard address.</returns>
+        private static bool IsListenable(IPAddress address)
+        {
+            var isAcceptedScope = NetworkScope.IsWildcard(address) || NetworkScope.IsUnicast(address);
+            var isInternetFamily = address.AddressFamily == AddressFamily.InterNetwork || address.AddressFamily == AddressFamily.InterNetworkV6;
+            return isAcceptedScope && isInternetFamily;
         }
 
         /// <summary>Validates and copies the listener addresses.</summary>
@@ -203,8 +286,7 @@ namespace MajDHTNetwork
             var result = new List<IPAddress>(addresses.Count);
             foreach (var address in addresses)
             {
-                if (address == null || (!NetworkScope.IsWildcard(address) && !NetworkScope.IsUnicast(address))
-                    || (address.AddressFamily != AddressFamily.InterNetwork && address.AddressFamily != AddressFamily.InterNetworkV6))
+                if (address == null || !IsListenable(address))
                 {
                     throw new ArgumentException("Listen addresses must be IPv4 or IPv6 unicast or wildcard addresses.");
                 }

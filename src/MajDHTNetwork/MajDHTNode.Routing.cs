@@ -46,8 +46,12 @@ namespace MajDHTNetwork
                 {
                     break;
                 }
-                if (peer == null || peer.IsExpired || peer.NodeId == NodeId || peer.Reachability == DHTReachability.Private
-                    || !seen.Add(peer.NodeId))
+                if (peer == null)
+                {
+                    continue;
+                }
+                var isUnusable = peer.IsExpired || peer.NodeId == NodeId || peer.Reachability == DHTReachability.Private;
+                if (isUnusable || !seen.Add(peer.NodeId))
                 {
                     continue;
                 }
@@ -140,8 +144,11 @@ namespace MajDHTNetwork
             var source = candidate.Endpoints[0].NetworkAddress;
             lock (_gate)
             {
-                if (!_started || _stopped || _lifetime.IsCancellationRequested || _verifying.Count >= MaxPendingVerifications
-                    || _verifying.Contains(candidate.NodeId)
+                var isInactive = !_started || _stopped || _lifetime.IsCancellationRequested;
+                var isQueueFull = _verifying.Count >= MaxPendingVerifications;
+                var isAlreadyPending = _verifying.Contains(candidate.NodeId);
+                // The quota is consumed when it is checked, so it is taken only for a verification that can start.
+                if (isInactive || isQueueFull || isAlreadyPending
                     || !TakeProbeQuotaLocked("verify:" + NetworkScope.NetworkKey(source), VerificationsPerNetwork))
                 {
                     return;
@@ -238,8 +245,13 @@ namespace MajDHTNetwork
                     break;
                 }
                 var assistant = route?.Assistant;
-                if (assistant == null || assistant.IsExpired || assistant.NodeId == NodeId || assistant.NodeId == destination.NodeId
-                    || (assistant.Capabilities & assisting) == 0 || !HasRequiredWork(assistant.Contact) || !seen.Add(assistant.NodeId))
+                if (assistant == null)
+                {
+                    continue;
+                }
+                var isThirdParty = !assistant.IsExpired && assistant.NodeId != NodeId && assistant.NodeId != destination.NodeId;
+                var canAssist = isThirdParty && (assistant.Capabilities & assisting) != 0 && HasRequiredWork(assistant.Contact);
+                if (!canAssist || !seen.Add(assistant.NodeId))
                 {
                     continue;
                 }

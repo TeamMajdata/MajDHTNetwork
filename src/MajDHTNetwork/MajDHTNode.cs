@@ -305,9 +305,11 @@ namespace MajDHTNetwork
                 {
                     continue;
                 }
-                var local = NetworkScope.IsWildcard(address)
-                    ? address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback
-                    : address;
+                var local = address;
+                if (NetworkScope.IsWildcard(address))
+                {
+                    local = address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
+                }
                 result.Add(new DHTEndpoint(local, tcp, udp));
             }
             return result;

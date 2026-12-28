@@ -49,8 +49,9 @@ namespace MajDHTNetwork.Protocol
             {
                 return false;
             }
-            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.None)
-                || address.Equals(IPAddress.Broadcast) || address.IsIPv6Multicast)
+            var isUnspecified = address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
+            var isBroadcast = address.Equals(IPAddress.None) || address.Equals(IPAddress.Broadcast);
+            if (isUnspecified || isBroadcast || address.IsIPv6Multicast)
             {
                 return false;
             }
@@ -90,8 +91,11 @@ namespace MajDHTNetwork.Protocol
                 {
                     return Scope.LinkLocal;
                 }
-                if (bytes[0] == 10 || (bytes[0] == 172 && (bytes[1] & 0xf0) == 16) || (bytes[0] == 192 && bytes[1] == 168)
-                    || (bytes[0] == 100 && (bytes[1] & 0xc0) == 64))
+                var isPrivate10 = bytes[0] == 10;
+                var isPrivate172 = bytes[0] == 172 && (bytes[1] & 0xf0) == 16;
+                var isPrivate192 = bytes[0] == 192 && bytes[1] == 168;
+                var isCarrierGradeNat = bytes[0] == 100 && (bytes[1] & 0xc0) == 64;
+                if (isPrivate10 || isPrivate172 || isPrivate192 || isCarrierGradeNat)
                 {
                     return Scope.Private;
                 }

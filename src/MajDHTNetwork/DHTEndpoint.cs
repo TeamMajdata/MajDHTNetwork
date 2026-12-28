@@ -35,8 +35,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The address is not unicast, a port is out of range or both ports are zero.</exception>
         public DHTEndpoint(IPAddress address, int tcpPort, int udpPort)
         {
-            if (address == null || !NetworkScope.IsUnicast(address)
-                || tcpPort < 0 || tcpPort > 65535 || udpPort < 0 || udpPort > 65535 || (tcpPort == 0 && udpPort == 0))
+            var hasInvalidPort = tcpPort < 0 || tcpPort > 65535 || udpPort < 0 || udpPort > 65535;
+            var hasNoPort = tcpPort == 0 && udpPort == 0;
+            if (address == null || !NetworkScope.IsUnicast(address) || hasInvalidPort || hasNoPort)
             {
                 throw new ArgumentException("Invalid observed endpoint address or port.");
             }
@@ -115,8 +116,10 @@ namespace MajDHTNetwork
             var text = reader.Text(MaxAddressLength);
             var tcp = reader.Long();
             var udp = reader.Long();
-            if (!IPAddress.TryParse(text, out var address) || address.ToString() != text || !NetworkScope.IsUnicast(address)
-                || tcp < 0 || tcp > 65535 || udp < 0 || udp > 65535 || (tcp == 0 && udp == 0))
+            var isCanonicalUnicast = IPAddress.TryParse(text, out var address) && address.ToString() == text && NetworkScope.IsUnicast(address);
+            var hasInvalidPort = tcp < 0 || tcp > 65535 || udp < 0 || udp > 65535;
+            var hasNoPort = tcp == 0 && udp == 0;
+            if (!isCanonicalUnicast || hasInvalidPort || hasNoPort)
             {
                 throw new InvalidDataException("Invalid observed endpoint.");
             }

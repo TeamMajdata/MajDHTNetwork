@@ -308,8 +308,10 @@ namespace MajDHTNetwork.Tests
             using var assistReader = new Wire(assist.WrittenMemory);
             Assert.Equal(TraversalAction.DialBackAssist, TraversalMessage.ReadAction(assistReader));
             var delegation = TraversalMessage.ReadDialBackAssistRequest(assistReader);
-            Assert.True(delegation.Owner.NodeId == peer.NodeId && delegation.Transport == DHTTransport.Udp && delegation.TargetAddress.Equals(observed.Address)
-                && delegation.ExpiresAt == expiry && BytesEqual(delegation.Nonce, nonce), "A delegation must round trip.");
+            var hasSameTarget = delegation.Owner.NodeId == peer.NodeId && delegation.Transport == DHTTransport.Udp
+                && delegation.TargetAddress.Equals(observed.Address);
+            var hasSameLease = delegation.ExpiresAt == expiry && BytesEqual(delegation.Nonce, nonce);
+            Assert.True(hasSameTarget && hasSameLease, "A delegation must round trip.");
             Assert.Equal(ports, new List<int>(delegation.Ports));
             using var arranged = new Wire();
             TraversalMessage.WriteDialBackResponse(arranged, new DialBackArrangement(observed, peer.NodeId, nonce, expiry, ports));

@@ -149,13 +149,14 @@ namespace MajDHTNetwork
             HasEndpointDependentMapping = (reachability & EndpointDependentBit) != 0;
             Sequence = sequence;
             ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(expiry);
-            if (_signingKey.Length != 32 || _agreementKey.Length != 32 || sequence < 0
-                || (capabilities & ~KnownCapabilities) != 0
-                || (reachability & ~(ReachabilityMask | EndpointDependentBit)) != 0 || (reachability & ReachabilityMask) == ReachabilityMask
-                || expiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                || expiry > DateTimeOffset.UtcNow.AddDays(2).ToUnixTimeSeconds()
-                || !HasValidAdvertisement()
-                || !Crypto.Verify(_signingKey, payload, signature))
+            var hasInvalidKeys = _signingKey.Length != 32 || _agreementKey.Length != 32;
+            var hasUnknownCapabilities = (capabilities & ~KnownCapabilities) != 0;
+            var hasInvalidReachability = (reachability & ~(ReachabilityMask | EndpointDependentBit)) != 0
+                || (reachability & ReachabilityMask) == ReachabilityMask;
+            var hasInvalidFields = hasInvalidKeys || sequence < 0 || hasUnknownCapabilities || hasInvalidReachability;
+            var hasInvalidLifetime = expiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                || expiry > DateTimeOffset.UtcNow.AddDays(2).ToUnixTimeSeconds();
+            if (hasInvalidFields || hasInvalidLifetime || !HasValidAdvertisement() || !Crypto.Verify(_signingKey, payload, signature))
             {
                 throw new InvalidDataException("Invalid, expired or forged node contact.");
             }
@@ -236,8 +237,11 @@ namespace MajDHTNetwork
             for (var index = 0; index < _hints.Length; index++)
             {
                 var hint = _hints[index];
-                if ((hint.Capabilities & AssistingCapabilities) == 0 || hint.Reachability != DHTReachability.Public
-                    || hint.Endpoints.Count == 0 || hint.NodeId == NodeId || hint.ExpiresAt < ExpiresAt)
+                var isReachableAssistant = (hint.Capabilities & AssistingCapabilities) != 0 && hint.Reachability == DHTReachability.Public
+                    && hint.Endpoints.Count != 0;
+                var isSelfReference = hint.NodeId == NodeId;
+                var expiresBeforeContact = hint.ExpiresAt < ExpiresAt;
+                if (!isReachableAssistant || isSelfReference || expiresBeforeContact)
                 {
                     return false;
                 }

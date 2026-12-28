@@ -42,9 +42,10 @@ namespace MajDHTNetwork.Transport
         /// <inheritdoc />
         public bool Equals(UdpExchangeKey other)
         {
-            return _port == other._port && object.Equals(_address, other._address)
-                && _first == other._first && _second == other._second
+            var hasSameEndpoint = _port == other._port && object.Equals(_address, other._address);
+            var hasSameDigest = _first == other._first && _second == other._second
                 && _third == other._third && _fourth == other._fourth;
+            return hasSameEndpoint && hasSameDigest;
         }
 
         /// <inheritdoc />

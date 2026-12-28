@@ -510,8 +510,10 @@ namespace MajDHTNetwork.Tests
             var checksum = 0;
             for (var i = 0; i < iterations; i++)
             {
-                if (!first.Equals(second) || !(first == second) || first != second || !comparer.Equals(first, second)
-                    || !empty.Equals(anotherEmpty) || !(empty == anotherEmpty) || empty != anotherEmpty || !comparer.Equals(empty, anotherEmpty))
+                var areKeysEqual = first.Equals(second) && first == second && !(first != second) && comparer.Equals(first, second);
+                var areEmptyKeysEqual = empty.Equals(anotherEmpty) && empty == anotherEmpty && !(empty != anotherEmpty)
+                    && comparer.Equals(empty, anotherEmpty);
+                if (!areKeysEqual || !areEmptyKeysEqual)
                 {
                     throw new InvalidOperationException("Equivalent keys must compare equally without boxing.");
                 }

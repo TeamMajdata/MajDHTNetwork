@@ -672,8 +672,9 @@ namespace MajDHTNetwork.Transport
         private async Task<OwnedMemory> ExchangeCoreAsync(DHTTransport transport,
             IPEndPoint endpoint, ReadOnlyMemory<byte> packet, CancellationToken cancellationToken, bool punch, TransmissionCounter? counter)
         {
-            if (packet.Length == 0 || packet.Length > Wire.MaxPacket || endpoint.Port == 0
-                || (transport != DHTTransport.Tcp && transport != DHTTransport.Udp))
+            var hasInvalidLength = packet.Length == 0 || packet.Length > Wire.MaxPacket;
+            var hasInvalidTransport = transport != DHTTransport.Tcp && transport != DHTTransport.Udp;
+            if (hasInvalidLength || endpoint.Port == 0 || hasInvalidTransport)
             {
                 throw new IOException("Invalid destination or invalid encrypted packet size.");
             }

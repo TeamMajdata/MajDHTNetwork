@@ -206,9 +206,11 @@ namespace MajDHTNetwork
                 .ConfigureAwait(false);
             // The contact and endpoint read below are copies, so the frame is released when this method ends.
             var response = Packet.Open(_identity, encoded.Bytes);
-            if (response.Sender.NodeId == NodeId || !HasRequiredWork(response.Sender) || response.Kind != (request.Kind | 128)
-                || !CryptographicOperations.FixedTimeEquals(response.RequestId.Span, request.RequestId.Span)
-                || (expectedNodeId != null && response.Sender.NodeId != expectedNodeId))
+            var isAcceptedSender = response.Sender.NodeId != NodeId && HasRequiredWork(response.Sender);
+            var isCorrelated = isAcceptedSender && response.Kind == (request.Kind | 128)
+                && CryptographicOperations.FixedTimeEquals(response.RequestId.Span, request.RequestId.Span);
+            var isExpectedNode = expectedNodeId == null || response.Sender.NodeId == expectedNodeId;
+            if (!isCorrelated || !isExpectedNode)
             {
                 throw new CryptographicException("Hello response sender, operation or correlation mismatch.");
             }
@@ -434,9 +436,11 @@ namespace MajDHTNetwork
                     responsive.Add(queried[replyIndex].NodeId);
                     foreach (var peer in reply.Peers)
                     {
-                        if (peer.NodeId != NodeId && peer.Reachability != DHTReachability.Private
-                            && (!budget.IsClaimed(peer.NodeId) || responsive.Contains(peer.NodeId))
-                            && (candidates.Count < _options.MaxLookupQueries * 16 || candidates.ContainsKey(peer.NodeId)))
+                        var isReachableRemote = peer.NodeId != NodeId && peer.Reachability != DHTReachability.Private;
+                        var isOwnedByPath = isReachableRemote && (!budget.IsClaimed(peer.NodeId) || responsive.Contains(peer.NodeId));
+                        var fitsCandidates = isOwnedByPath
+                            && (candidates.Count < _options.MaxLookupQueries * 16 || candidates.ContainsKey(peer.NodeId));
+                        if (fitsCandidates)
                         {
                             if (!candidates.TryGetValue(peer.NodeId, out var existing) || peer.Sequence > existing.Sequence)
                             {
@@ -1044,8 +1048,16 @@ namespace MajDHTNetwork
         /// <remarks>The caller must hold the index lock.</remarks>
         private bool IsReannouncementDueLocked(string key, DHTRecord record, bool scheduled, long now)
         {
-            if (!(record.IsWithdrawn ? record.Key.PublisherId == NodeId
-                : (_options.Capabilities & DHTCapabilities.Provide) != 0 && _contents.ContainsKey(ContentId(record))))
+            bool isAnnouncedHere;
+            if (record.IsWithdrawn)
+            {
+                isAnnouncedHere = record.Key.PublisherId == NodeId;
+            }
+            else
+            {
+                isAnnouncedHere = (_options.Capabilities & DHTCapabilities.Provide) != 0 && _contents.ContainsKey(ContentId(record));
+            }
+            if (!isAnnouncedHere)
             {
                 return false;
             }

@@ -179,8 +179,19 @@ namespace MajDHTNetwork
                             record = found;
                         }
                     }
-                    IReadOnlyList<DHTPeer> providers = find.Mode == FindMode.Providers ? LocalProviders(target)
-                        : record == null || record.IsWithdrawn ? Array.Empty<DHTPeer>() : LocalProviders(record.FileHash);
+                    IReadOnlyList<DHTPeer> providers;
+                    if (find.Mode == FindMode.Providers)
+                    {
+                        providers = LocalProviders(target);
+                    }
+                    else if (record == null || record.IsWithdrawn)
+                    {
+                        providers = Array.Empty<DHTPeer>();
+                    }
+                    else
+                    {
+                        providers = LocalProviders(record.FileHash);
+                    }
                     FindMessage.WriteResponse(response, record, RoutedPeers(routingId, _options.BucketSize), providers);
                     return;
                 }
@@ -193,9 +204,19 @@ namespace MajDHTNetwork
                         throw new InvalidDataException("A provider capability is required to announce content.");
                     }
                     // A forwarded announcement reveals no endpoint of the provider; its forwarder's network counts towards the limit.
-                    var provider = record.IsWithdrawn ? null
-                        : origin.IsDirect ? DHTPeer.Observed(packet.Sender, origin.Transport, origin.Endpoint)
-                        : new DHTPeer(packet.Sender, Array.Empty<DHTEndpoint>());
+                    DHTPeer? provider;
+                    if (record.IsWithdrawn)
+                    {
+                        provider = null;
+                    }
+                    else if (origin.IsDirect)
+                    {
+                        provider = DHTPeer.Observed(packet.Sender, origin.Transport, origin.Endpoint);
+                    }
+                    else
+                    {
+                        provider = new DHTPeer(packet.Sender, Array.Empty<DHTEndpoint>());
+                    }
                     CacheRecord(record, provider, origin.Endpoint.Address);
                     return;
                 }
@@ -414,8 +435,9 @@ namespace MajDHTNetwork
         /// <returns>Whether another peer may be attempted.</returns>
         private static bool IsPeerFailure(Exception exception)
         {
-            return exception is IOException || exception is InvalidDataException || exception is CryptographicException || exception is ArgumentException
-                || exception is System.Net.Sockets.SocketException;
+            var isTransportFailure = exception is IOException || exception is System.Net.Sockets.SocketException;
+            var isProtocolFailure = exception is InvalidDataException || exception is CryptographicException || exception is ArgumentException;
+            return isTransportFailure || isProtocolFailure;
         }
 
         /// <summary>Describes where an incoming request came from: its socket source and, for a forwarded request, the Forwarder.</summary>

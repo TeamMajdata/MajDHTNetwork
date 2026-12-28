@@ -66,8 +66,9 @@ namespace MajDHTNetwork.Tests.PackageConsumer
             ResponseStatus.WriteSuccess(response, result.WrittenSpan);
             using var resultReader = new Wire(ResponseStatus.ReadResult(response.WrittenMemory));
             var found = FindMessage.ReadResponse(resultReader);
-            if (find.Mode != FindMode.Record || opened.Sender.NodeId != identity.NodeId || found.Record == null
-                || !found.Record.Key.Equals(record.Key) || found.Peers.Count != 1)
+            var isExpectedRequest = find.Mode == FindMode.Record && opened.Sender.NodeId == identity.NodeId;
+            var isExpectedResult = found.Record != null && found.Record.Key.Equals(record.Key) && found.Peers.Count == 1;
+            if (!isExpectedRequest || !isExpectedResult)
             {
                 throw new InvalidOperationException("Packaged protocol API mismatch.");
             }

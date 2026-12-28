@@ -31,8 +31,9 @@ namespace MajDHTNetwork.Protocol
         {
             var text = reader.Text(MaxAddressLength);
             var port = reader.Long();
-            if (!IPAddress.TryParse(text, out var address) || address.ToString() != text || !NetworkScope.IsUnicast(address)
-                || port < 1 || port > 65535)
+            var isCanonicalUnicast = IPAddress.TryParse(text, out var address) && address.ToString() == text && NetworkScope.IsUnicast(address);
+            var hasValidPort = port >= 1 && port <= 65535;
+            if (!isCanonicalUnicast || !hasValidPort)
             {
                 throw new InvalidDataException("Invalid observed endpoint.");
             }

@@ -96,8 +96,10 @@ namespace MajDHTNetwork
                     throw new InvalidDataException("Invalid publication geometry.");
                 }
             }
-            if ((flags & ~WithdrawnFlag) != 0 || Revision <= 0 || expiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                || expiry > DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds()
+            var hasInvalidFields = (flags & ~WithdrawnFlag) != 0 || Revision <= 0;
+            var hasInvalidLifetime = expiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                || expiry > DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds();
+            if (hasInvalidFields || hasInvalidLifetime
                 || Crypto.Hex(Crypto.Hash(publicKey.Span)) != Key.PublisherId
                 || !Crypto.Verify(publicKey, payload, signature))
             {
@@ -218,8 +220,9 @@ namespace MajDHTNetwork
         /// <returns>Whether complete content metadata matches.</returns>
         public bool SameContent(DHTRecord other)
         {
-            return IsWithdrawn == other.IsWithdrawn && FileHash == other.FileHash && MerkleRoot == other.MerkleRoot
-                && Length == other.Length && BlockSize == other.BlockSize;
+            var hasSameHashes = FileHash == other.FileHash && MerkleRoot == other.MerkleRoot;
+            var hasSameGeometry = Length == other.Length && BlockSize == other.BlockSize;
+            return IsWithdrawn == other.IsWithdrawn && hasSameHashes && hasSameGeometry;
         }
     }
 }

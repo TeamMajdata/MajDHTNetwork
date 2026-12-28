@@ -161,9 +161,12 @@ namespace MajDHTNetwork
                 foreach (var session in sessions)
                 {
                     var peer = session.Peer;
-                    if (peer.IsExpired || peer.ExpiresAt <= now.AddMinutes(1) || peer.Reachability != DHTReachability.Public
-                        || peer.Hints.Count != 0 || peer.Endpoints.Count == 0 || peer.Contact.Encoded.Length > DHTContact.MaxHintLength
-                        || session.LastSuccess + _options.NatRegistrationLifetime <= now || !seen.Add(peer.NodeId))
+                    var isExpiring = peer.IsExpired || peer.ExpiresAt <= now.AddMinutes(1);
+                    var isReachableAssistant = peer.Reachability == DHTReachability.Public && peer.Hints.Count == 0 && peer.Endpoints.Count != 0;
+                    var fitsHint = peer.Contact.Encoded.Length <= DHTContact.MaxHintLength;
+                    var isSessionStale = session.LastSuccess + _options.NatRegistrationLifetime <= now;
+                    var isEligible = !isExpiring && isReachableAssistant && fitsHint && !isSessionStale;
+                    if (!isEligible || !seen.Add(peer.NodeId))
                     {
                         continue;
                     }
@@ -327,7 +330,9 @@ namespace MajDHTNetwork
         {
             lock (_gate)
             {
-                if (!_options.EnableNatTraversal || _options.PubliclyReachable || !_started || _stopped || _lifetime.IsCancellationRequested)
+                var isCheckUnneeded = !_options.EnableNatTraversal || _options.PubliclyReachable;
+                var isInactive = !_started || _stopped || _lifetime.IsCancellationRequested;
+                if (isCheckUnneeded || isInactive)
                 {
                     return;
                 }
@@ -643,8 +648,9 @@ namespace MajDHTNetwork
             var owner = delegation.Owner;
             var target = delegation.TargetAddress;
             var expiresAt = delegation.ExpiresAt;
-            if (owner.NodeId == NodeId || !HasRequiredWork(owner) || owner.NodeId == packet.Sender.NodeId
-                || expiresAt <= DateTimeOffset.UtcNow || expiresAt > DateTimeOffset.UtcNow.AddMinutes(2))
+            var isIndependentOwner = owner.NodeId != NodeId && HasRequiredWork(owner) && owner.NodeId != packet.Sender.NodeId;
+            var hasValidLifetime = expiresAt > DateTimeOffset.UtcNow && expiresAt <= DateTimeOffset.UtcNow.AddMinutes(2);
+            if (!isIndependentOwner || !hasValidLifetime)
             {
                 throw new InvalidDataException("Invalid dial-back delegation.");
             }
@@ -827,9 +833,10 @@ namespace MajDHTNetwork
             var probe = ProbeMessage.ReadRequest(reader);
             lock (_gate)
             {
-                if (!_dialBacks.TryGetValue(Crypto.Hex(probe.Nonce.Span), out var job)
-                    || job.HelperId != packet.Sender.NodeId || job.Transport != transport
-                    || probe.PortIndex >= job.Ports.Count || job.ExpiresAt <= DateTimeOffset.UtcNow)
+                var isKnownJob = _dialBacks.TryGetValue(Crypto.Hex(probe.Nonce.Span), out var job);
+                var isFromHelper = isKnownJob && job.HelperId == packet.Sender.NodeId && job.Transport == transport;
+                var isPendingProbe = isFromHelper && probe.PortIndex < job.Ports.Count && job.ExpiresAt > DateTimeOffset.UtcNow;
+                if (!isPendingProbe)
                 {
                     throw new InvalidDataException("The probe does not match a pending dial-back.");
                 }

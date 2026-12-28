@@ -157,11 +157,21 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The peer is absent, expired, local, lacks the capability or has no observed endpoint.</exception>
         private void ValidateAssistant(DHTPeer assistant, DHTCapabilities capability)
         {
-            if (assistant == null || assistant.IsExpired || assistant.NodeId == NodeId || (assistant.Capabilities & capability) == 0
-                || assistant.Endpoints.Count == 0)
+            if (assistant == null || !IsUsableAssistant(assistant, capability))
             {
                 throw new ArgumentException("An unexpired remote " + capability + " node with an observed endpoint is required.", nameof(assistant));
             }
+        }
+
+        /// <summary>Checks whether a peer can assist this node with one capability.</summary>
+        /// <param name="assistant">The assisting peer.</param>
+        /// <param name="capability">The capability the assistant must advertise.</param>
+        /// <returns>Whether the peer is unexpired, remote, advertises the capability and has an observed endpoint.</returns>
+        private bool IsUsableAssistant(DHTPeer assistant, DHTCapabilities capability)
+        {
+            var isLiveRemote = !assistant.IsExpired && assistant.NodeId != NodeId;
+            var hasCapability = (assistant.Capabilities & capability) != 0;
+            return isLiveRemote && hasCapability && assistant.Endpoints.Count != 0;
         }
 
         /// <summary>
@@ -545,9 +555,12 @@ namespace MajDHTNetwork
             var ticket = PunchMessage.ReadRequest(packet.Body);
             lock (_gate)
             {
-                if (!_punchSessions.TryGetValue(Crypto.Hex(ticket.Span), out var session)
-                    || session.Invitation.ExpiresAt <= DateTimeOffset.UtcNow || session.Invitation.Peer.NodeId != packet.Sender.NodeId
-                    || session.Invitation.Transport != transport || !session.Invitation.Endpoint.Equals(source))
+                var isKnownTicket = _punchSessions.TryGetValue(Crypto.Hex(ticket.Span), out var session);
+                var isFromIntroducedPeer = isKnownTicket && session.Invitation.ExpiresAt > DateTimeOffset.UtcNow
+                    && session.Invitation.Peer.NodeId == packet.Sender.NodeId;
+                var isIntroducedRoute = isFromIntroducedPeer && session.Invitation.Transport == transport
+                    && session.Invitation.Endpoint.Equals(source);
+                if (!isIntroducedRoute)
                 {
                     throw new InvalidDataException("The direct probe does not match an active introduction.");
                 }
@@ -912,9 +925,11 @@ namespace MajDHTNetwork
         {
             var peer = introduction.Peer;
             var expiresAt = introduction.ExpiresAt;
-            if (peer.NodeId == NodeId || !HasRequiredWork(peer) || _transport.PortFor(transport, introduction.Endpoint.AddressFamily) == 0
-                || expiresAt <= DateTimeOffset.UtcNow || expiresAt > DateTimeOffset.UtcNow.AddMinutes(2)
-                || expiresAt > peer.ExpiresAt)
+            var isAcceptedPeer = peer.NodeId != NodeId && HasRequiredWork(peer);
+            var isReachableFamily = isAcceptedPeer && _transport.PortFor(transport, introduction.Endpoint.AddressFamily) != 0;
+            var hasValidLifetime = expiresAt > DateTimeOffset.UtcNow && expiresAt <= DateTimeOffset.UtcNow.AddMinutes(2)
+                && expiresAt <= peer.ExpiresAt;
+            if (!isReachableFamily || !hasValidLifetime)
             {
                 throw new InvalidDataException("Invalid or expired traversal introduction.");
             }

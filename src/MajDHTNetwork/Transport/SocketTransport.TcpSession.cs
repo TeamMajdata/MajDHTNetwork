@@ -154,8 +154,9 @@ namespace MajDHTNetwork.Transport
                 var key = reader.Bytes(Crypto.AgreementKeyLength);
                 var nonce = reader.Bytes(Crypto.NonceLength);
                 reader.End();
-                if ((kind & 0x7f) == 0 || !Crypto.IsHash(recipient.Span) || key.Length != Crypto.AgreementKeyLength
-                    || nonce.Length != Crypto.NonceLength || cipher.Length < Crypto.TagLength)
+                var hasValidLengths = key.Length == Crypto.AgreementKeyLength && nonce.Length == Crypto.NonceLength
+                    && cipher.Length >= Crypto.TagLength;
+                if ((kind & 0x7f) == 0 || !Crypto.IsHash(recipient.Span) || !hasValidLengths)
                 {
                     return null;
                 }
@@ -282,10 +283,20 @@ namespace MajDHTNetwork.Transport
                             bool response;
                             lock (_responseSync)
                             {
-                                response = _owner._responseClassifier != null
-                                    ? _owner._responseClassifier(frame.Memory)
-                                    : kind.HasValue ? (kind.Value & 0x80) != 0 : _response != null;
-                                if (response && _response != null && (!_expectedKind.HasValue || !kind.HasValue || kind == _expectedKind))
+                                if (_owner._responseClassifier != null)
+                                {
+                                    response = _owner._responseClassifier(frame.Memory);
+                                }
+                                else if (kind.HasValue)
+                                {
+                                    response = (kind.Value & 0x80) != 0;
+                                }
+                                else
+                                {
+                                    response = _response != null;
+                                }
+                                var isExpectedKind = !_expectedKind.HasValue || !kind.HasValue || kind == _expectedKind;
+                                if (response && _response != null && isExpectedKind)
                                 {
                                     taken = _response.TrySetResult(frame);
                                 }

@@ -40,7 +40,8 @@ namespace MajDHTNetwork
         public DHTPeerStatistics(string nodeId, long sentPackets, long lostPackets, DateTimeOffset lastUpdated,
             IEnumerable<DHTRouteStatistics> routes)
         {
-            if (string.IsNullOrEmpty(nodeId) || sentPackets < 0 || lostPackets < 0 || lostPackets > sentPackets || routes == null)
+            var hasInvalidCounters = sentPackets < 0 || lostPackets < 0 || lostPackets > sentPackets;
+            if (string.IsNullOrEmpty(nodeId) || hasInvalidCounters || routes == null)
             {
                 throw new ArgumentException("Invalid peer statistics.");
             }

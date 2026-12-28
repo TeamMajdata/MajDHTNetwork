@@ -26,14 +26,23 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The endpoint or transport is invalid.</exception>
         public DHTDirectRoute(IPEndPoint endpoint, DHTTransport transport)
         {
-            if (endpoint == null || endpoint.Port < 1 || endpoint.Port > 65535 || !NetworkScope.IsUnicast(endpoint.Address)
-                || (endpoint.AddressFamily != AddressFamily.InterNetwork && endpoint.AddressFamily != AddressFamily.InterNetworkV6)
-                || (transport != DHTTransport.Tcp && transport != DHTTransport.Udp))
+            var isSupportedTransport = transport == DHTTransport.Tcp || transport == DHTTransport.Udp;
+            if (endpoint == null || !IsRoutable(endpoint) || !isSupportedTransport)
             {
                 throw new ArgumentException("A direct route needs a unicast endpoint, a non-zero port and a TCP or UDP transport.");
             }
             _endpoint = NetworkScope.CopyEndpoint(endpoint);
             Transport = transport;
+        }
+
+        /// <summary>Checks whether an endpoint can be the target of a direct attempt.</summary>
+        /// <param name="endpoint">The remote endpoint.</param>
+        /// <returns>Whether the endpoint has a non-zero port and a unicast IPv4 or IPv6 address.</returns>
+        private static bool IsRoutable(IPEndPoint endpoint)
+        {
+            var hasValidPort = endpoint.Port >= 1 && endpoint.Port <= 65535;
+            var isInternetFamily = endpoint.AddressFamily == AddressFamily.InterNetwork || endpoint.AddressFamily == AddressFamily.InterNetworkV6;
+            return hasValidPort && NetworkScope.IsUnicast(endpoint.Address) && isInternetFamily;
         }
     }
 

@@ -43,8 +43,9 @@ namespace MajDHTNetwork.Transport
         /// <returns>Whether the frame header is valid.</returns>
         internal static bool IsFrame(ReadOnlySpan<byte> bytes, byte kind)
         {
-            return bytes.Length >= PrefixLength && bytes.Length <= MaxDatagram
-                && bytes[0] == 0x4d && bytes[1] == 0x44 && bytes[2] == 0x55 && bytes[3] == 1 && bytes[4] == kind;
+            var hasValidLength = bytes.Length >= PrefixLength && bytes.Length <= MaxDatagram;
+            var hasMagic = hasValidLength && bytes[0] == 0x4d && bytes[1] == 0x44 && bytes[2] == 0x55;
+            return hasMagic && bytes[3] == 1 && bytes[4] == kind;
         }
 
         /// <summary>Creates a padded address-validation hello.</summary>

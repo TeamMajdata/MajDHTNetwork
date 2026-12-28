@@ -308,7 +308,8 @@ namespace MajDHTNetwork.Protocol
             var nonce = reader.Bytes(NonceLength);
             var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.Long());
             reader.End();
-            if (transport > (byte)DHTTransport.Udp || nonce.Length != NonceLength || !IPAddress.TryParse(targetText, out var target)
+            var hasInvalidFields = transport > (byte)DHTTransport.Udp || nonce.Length != NonceLength;
+            if (hasInvalidFields || !IPAddress.TryParse(targetText, out var target)
                 || target.ToString() != targetText || !NetworkScope.IsUnicast(target))
             {
                 throw new InvalidDataException("Invalid dial-back delegation.");

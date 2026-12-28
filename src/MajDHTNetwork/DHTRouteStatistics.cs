@@ -33,8 +33,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The endpoint, transport or counters are invalid.</exception>
         public DHTRouteStatistics(IPEndPoint endpoint, DHTTransport transport, long sentPackets, long lostPackets, DateTimeOffset lastUpdated)
         {
-            if (endpoint == null || (transport != DHTTransport.Tcp && transport != DHTTransport.Udp)
-                || sentPackets < 0 || lostPackets < 0 || lostPackets > sentPackets)
+            var hasInvalidTransport = transport != DHTTransport.Tcp && transport != DHTTransport.Udp;
+            var hasInvalidCounters = sentPackets < 0 || lostPackets < 0 || lostPackets > sentPackets;
+            if (endpoint == null || hasInvalidTransport || hasInvalidCounters)
             {
                 throw new ArgumentException("Invalid route statistics.");
             }
