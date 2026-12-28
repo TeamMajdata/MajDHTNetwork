@@ -38,16 +38,22 @@ namespace MajDHTNetwork
         private readonly ContentIndex _index;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
-        /// <summary>The bounded route selection.</summary>
-        private readonly RoutePlanner _planner;
         /// <summary>The keepalive of punched routes.</summary>
         private readonly RouteKeepAlive _keepAlive;
         /// <summary>The active direct introductions.</summary>
         private readonly PunchSessions _punches;
+        /// <summary>The reader of locally stored blocks.</summary>
+        private readonly LocalBlockReader _blocks;
+        /// <summary>The dial-back checks of this node's public reachability.</summary>
+        private readonly ReachabilityChecker _reachability;
+        /// <summary>The registrations with Traversal nodes and Forwarders.</summary>
+        private readonly AssistantClient _assistants;
+        /// <summary>The negotiation of direct paths through a Traversal node.</summary>
+        private readonly PunchCoordinator _punching;
+        /// <summary>The authenticated requests to peers.</summary>
+        private readonly RequestClient _requests;
         /// <summary>The caller-owned content store.</summary>
         private readonly IDHTContentStore _store;
-        /// <summary>The optional caller-supplied source of content that is requested but not served locally.</summary>
-        private readonly IDHTContentFallback? _contentFallback;
         /// <summary>Serializes start and stop operations.</summary>
         private readonly SemaphoreSlim _lifecycle = new SemaphoreSlim(1, 1);
         /// <summary>Serializes local publication revisions and tree registration.</summary>
@@ -140,18 +146,25 @@ namespace MajDHTNetwork
             _sessions = new AssistantSessionTable(_context);
             _routes = new DirectRouteTable(_context);
             _transport = new SocketTransport(settings, HandleAsync, settings.Logger);
-            _contact = new LocalContactState(_context, _sessions, ScheduleContactAnnouncementLocked, TriggerReachabilityCheck);
+            _contact = new LocalContactState(_context, _sessions, ScheduleContactAnnouncementLocked,
+                () => _reachability!.TriggerReachabilityCheck());
             _exchange = new PeerExchange(_context, _transport, _statistics);
             _store = contentStore ?? new MemoryDHTContentStore();
-            _contentFallback = contentFallback;
             _index = new ContentIndex(_context, _contact);
             var link = new PeerLink(_context, _transport, _contact, _exchange, _statistics);
             var routing = routingTable ?? new KademliaDHTRoutingTable();
             routing.Initialize(NodeId, settings.BucketSize);
             _peers = new PeerDirectory(link, _hosted, _quota, routing);
-            _planner = new RoutePlanner(link, _sessions, _peers, routeSelector ?? new DefaultDHTRouteSelector());
+            var planner = new RoutePlanner(link, _sessions, _peers, routeSelector ?? new DefaultDHTRouteSelector());
             _keepAlive = new RouteKeepAlive(link, _routes);
             _punches = new PunchSessions(link, _hosted, _routes);
+            _blocks = new LocalBlockReader(_context, _index, _store, contentFallback);
+            var requester = new AssistantRequester(link, _peers);
+            _reachability = new ReachabilityChecker(link, _sessions, requester);
+            _assistants = new AssistantClient(link, _sessions, requester, _punches, _reachability);
+            _punching = new PunchCoordinator(_context, requester, _assistants, _punches);
+            var direct = new DirectExchanger(link, _hosted, _routes, planner);
+            _requests = new RequestClient(link, _peers, planner, direct, _punching);
             _replications = new ReplicationGate(MaxConcurrentReplications, PublicationQuietPeriod);
         }
 

@@ -27,16 +27,8 @@ namespace MajDHTNetwork
         internal const int MaxProbeRounds = 5;
         /// <summary>The number of helpers a Traversal node asks before rejecting a dial-back request.</summary>
         private const int DialBackHelperAttempts = 3;
-        /// <summary>The pending local dial-back jobs keyed by their hexadecimal nonce.</summary>
-        private readonly Dictionary<string, DialBackJob> _dialBacks = new Dictionary<string, DialBackJob>();
         /// <summary>The helper-side probes still running.</summary>
         private readonly List<Task> _probeWork = new List<Task>();
-        /// <summary>The running reachability check.</summary>
-        private Task _reachabilityWork = Task.CompletedTask;
-        /// <summary>Whether another reachability check was requested while one was running.</summary>
-        private bool _reachabilityRerun;
-        /// <summary>The start of the most recent reachability check.</summary>
-        private DateTimeOffset _lastReachabilityCheck = DateTimeOffset.MinValue;
         /// <summary>The pending announcement of a changed local contact.</summary>
         private Task _contactAnnouncement = Task.CompletedTask;
 
@@ -52,159 +44,6 @@ namespace MajDHTNetwork
 
         /// <summary>Gets the delay that coalesces several contact changes into one announcement.</summary>
         internal static TimeSpan ContactAnnouncementDelay { get; } = TimeSpan.FromSeconds(5);
-
-        /// <summary>Starts a reachability check, or schedules another pass when one is already running.</summary>
-        private void TriggerReachabilityCheck()
-        {
-            lock (_context.Gate)
-            {
-                var isCheckUnneeded = !_context.Options.EnableNatTraversal || _context.Options.PubliclyReachable;
-                var isInactive = !_context.IsRunning;
-                if (isCheckUnneeded || isInactive)
-                {
-                    return;
-                }
-                if (!_reachabilityWork.IsCompleted)
-                {
-                    _reachabilityRerun = true;
-                    return;
-                }
-                _reachabilityWork = RunReachabilityChecksAsync();
-            }
-        }
-
-        /// <summary>Asks the registered Traversal nodes to arrange dial-backs until each transport is verified or every node was tried.</summary>
-        /// <returns>Completion after the requested passes.</returns>
-        private async Task RunReachabilityChecksAsync()
-        {
-            await Task.Yield();
-            try
-            {
-                while (true)
-                {
-                    List<DHTPeer> traversalNodes;
-                    lock (_context.Gate)
-                    {
-                        _reachabilityRerun = false;
-                        _lastReachabilityCheck = DateTimeOffset.UtcNow;
-                        traversalNodes = _sessions.TraversalNodesLocked();
-                    }
-                    for (var index = 0; index < 2; index++)
-                    {
-                        var transport = index == 0 ? _context.Options.PreferredTransport : NodeContext.OtherTransport(_context.Options.PreferredTransport);
-                        foreach (var traversal in traversalNodes)
-                        {
-                            if (!SupportsAssistantTransport(traversal, transport))
-                            {
-                                continue;
-                            }
-                            try
-                            {
-                                if (await DialBackAsync(traversal, transport, _context.Lifetime).ConfigureAwait(false))
-                                {
-                                    break;
-                                }
-                            }
-                            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-                            {
-                                _context.Lifetime.ThrowIfCancellationRequested();
-                                _context.Log(LogLevel.Debug, "Dial-back request was inconclusive: ", exception);
-                            }
-                        }
-                    }
-                    lock (_context.Gate)
-                    {
-                        if (!_reachabilityRerun || _context.Lifetime.IsCancellationRequested)
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
-            {
-            }
-            catch (Exception exception)
-            {
-                _context.Log(LogLevel.Warning, "Reachability check stopped: ", exception);
-            }
-        }
-
-        /// <summary>Asks one Traversal node to have an independent helper dial this node back.</summary>
-        /// <param name="traversal">The registered Traversal node.</param>
-        /// <param name="transport">The transport to verify.</param>
-        /// <param name="cancellationToken">The node lifetime.</param>
-        /// <returns>True when the helper reached this node; false when the dial-back timed out.</returns>
-        /// <exception cref="IOException">The Traversal node could not arrange a dial-back; the result is inconclusive.</exception>
-        /// <exception cref="InvalidDataException">The response is malformed.</exception>
-        private async Task<bool> DialBackAsync(DHTPeer traversal, DHTTransport transport, CancellationToken cancellationToken)
-        {
-            var endpoint = AssistantEndpoint(traversal, transport) ?? throw new IOException("The Traversal node has no endpoint for this transport.");
-            var localPort = _transport.PortFor(transport, endpoint.AddressFamily);
-            if (localPort == 0)
-            {
-                throw new IOException("This node has no listener for the transport being verified.");
-            }
-            using var body = new Wire();
-            TraversalMessage.WriteDialBackRequest(body, new[] { localPort });
-            var response = await RequestAssistantAsync(traversal, Operation.Traversal, transport, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
-            DialBackJob job;
-            string id;
-            using (var arrangementBody = response.Body)
-            using (var reader = new Wire(arrangementBody.Bytes))
-            {
-                var arrangement = TraversalMessage.ReadDialBackResponse(reader);
-                var helper = arrangement.HelperId;
-                var expiresAt = arrangement.ExpiresAt;
-                if (helper == NodeId || helper == traversal.NodeId || expiresAt > DateTimeOffset.UtcNow.AddMinutes(2))
-                {
-                    throw new InvalidDataException("Invalid dial-back arrangement.");
-                }
-                _contact.RecordObservation(response.Peer, response.Endpoint.Address, transport, arrangement.Observed);
-                id = Crypto.Hex(arrangement.Nonce.Span);
-                job = new DialBackJob(helper, transport, arrangement.Observed.Address, arrangement.Ports, expiresAt);
-                lock (_context.Gate)
-                {
-                    if (_dialBacks.Count >= _context.Options.MaxConcurrentRequests || _dialBacks.ContainsKey(id))
-                    {
-                        throw new IOException("The local dial-back limit was reached.");
-                    }
-                    _dialBacks.Add(id, job);
-                }
-            }
-            try
-            {
-                var remaining = job.ExpiresAt - DateTimeOffset.UtcNow;
-                if (remaining > _context.Options.NatTraversalTimeout)
-                {
-                    remaining = _context.Options.NatTraversalTimeout;
-                }
-                if (remaining > TimeSpan.Zero)
-                {
-                    await Task.WhenAny(job.Success.Task, Task.Delay(remaining, cancellationToken)).ConfigureAwait(false);
-                }
-                cancellationToken.ThrowIfCancellationRequested();
-                lock (_context.Gate)
-                {
-                    if (job.Success.Task.IsCompleted)
-                    {
-                        _contact.RecordVerifiedLocked(job.Address, transport, job.Ports[job.Success.Task.Result]);
-                        _context.Log(LogLevel.Information, "Independent dial-back verified public reachability.");
-                        return true;
-                    }
-                    _contact.RecordDialBackFailureLocked(response.Endpoint.Address);
-                }
-                _context.Log(LogLevel.Information, "Independent dial-back did not reach this node.");
-                return false;
-            }
-            finally
-            {
-                lock (_context.Gate)
-                {
-                    _dialBacks.Remove(id);
-                }
-            }
-        }
 
         /// <summary>Arranges a dial-back by an independent helper on behalf of a registered client.</summary>
         /// <param name="packet">The authenticated client request.</param>
@@ -248,7 +87,7 @@ namespace MajDHTNetwork
                 }
                 try
                 {
-                    using var acceptance = await RequestAsync(helper, Operation.Traversal, assist.WrittenMemory, cancellationToken, allowAssisted: false)
+                    using var acceptance = await _requests.RequestAsync(helper, Operation.Traversal, assist.WrittenMemory, cancellationToken, allowAssisted: false)
                         .ConfigureAwait(false);
                 }
                 catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
@@ -471,27 +310,6 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Accepts a helper's dial-back probe for a pending local job; the response body stays empty.</summary>
-        /// <param name="packet">The authenticated probe.</param>
-        /// <param name="transport">The receiving transport.</param>
-        /// <exception cref="InvalidDataException">The probe does not match a pending job.</exception>
-        private void DispatchProbe(Packet packet, DHTTransport transport)
-        {
-            using var reader = new Wire(packet.Body);
-            var probe = ProbeMessage.ReadRequest(reader);
-            lock (_context.Gate)
-            {
-                var isKnownJob = _dialBacks.TryGetValue(Crypto.Hex(probe.Nonce.Span), out var job);
-                var isFromHelper = isKnownJob && job.HelperId == packet.Sender.NodeId && job.Transport == transport;
-                var isPendingProbe = isFromHelper && probe.PortIndex < job.Ports.Count && job.ExpiresAt > DateTimeOffset.UtcNow;
-                if (!isPendingProbe)
-                {
-                    throw new InvalidDataException("The probe does not match a pending dial-back.");
-                }
-                job.Success.TrySetResult(probe.PortIndex);
-            }
-        }
-
         /// <summary>Announces local publications soon after the local contact changed, so provider indexes hold the new contact.</summary>
         /// <returns>Completion after the announcement.</returns>
         private async Task AnnounceContactAsync()
@@ -515,41 +333,9 @@ namespace MajDHTNetwork
         /// <remarks>The caller must hold the state lock.</remarks>
         private List<Task> ReachabilityWorkLocked()
         {
-            var work = new List<Task>(_probeWork) { _reachabilityWork, _contactAnnouncement };
+            var work = new List<Task>(_probeWork) { _reachability.WorkLocked, _contactAnnouncement };
             work.AddRange(_peers.VerificationWorkLocked());
             return work;
-        }
-
-        /// <summary>Tracks one pending dial-back requested by this node.</summary>
-        private sealed class DialBackJob
-        {
-            /// <summary>Gets the helper expected to send the probe.</summary>
-            internal string HelperId { get; }
-            /// <summary>Gets the transport being verified.</summary>
-            internal DHTTransport Transport { get; }
-            /// <summary>Gets the observed address being verified.</summary>
-            internal IPAddress Address { get; }
-            /// <summary>Gets the candidate ports.</summary>
-            internal IReadOnlyList<int> Ports { get; }
-            /// <summary>Gets the job expiry.</summary>
-            internal DateTimeOffset ExpiresAt { get; }
-            /// <summary>Gets the signal carrying the index of the first port that a probe reached.</summary>
-            internal TaskCompletionSource<int> Success { get; } = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            /// <summary>Creates a pending job.</summary>
-            /// <param name="helperId">The expected helper.</param>
-            /// <param name="transport">The transport.</param>
-            /// <param name="address">The observed address.</param>
-            /// <param name="ports">The candidate ports.</param>
-            /// <param name="expiresAt">The expiry.</param>
-            internal DialBackJob(string helperId, DHTTransport transport, IPAddress address, IReadOnlyList<int> ports, DateTimeOffset expiresAt)
-            {
-                HelperId = helperId;
-                Transport = transport;
-                Address = address;
-                Ports = ports;
-                ExpiresAt = expiresAt;
-            }
         }
     }
 }

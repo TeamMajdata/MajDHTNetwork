@@ -128,7 +128,7 @@ namespace MajDHTNetwork
                     {
                         var peer = await HelloAtAsync(transport, new IPEndPoint(endpoint.NetworkAddress, port), contact.NodeId, cancellationToken)
                             .ConfigureAwait(false);
-                        await RegisterBootstrapAssistantsAsync(peer, cancellationToken).ConfigureAwait(false);
+                        await _assistants.RegisterBootstrapAssistantsAsync(peer, cancellationToken).ConfigureAwait(false);
                         return true;
                     }
                     catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is OperationCanceledException)

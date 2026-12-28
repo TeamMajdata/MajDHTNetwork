@@ -5,7 +5,6 @@ using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -150,7 +149,7 @@ namespace MajDHTNetwork
                     {
                         throw new InvalidDataException("The requested file exceeds the node's file limit.");
                     }
-                    var result = await ReadServedBlockAsync(block.Record, block.Index, cancellationToken).ConfigureAwait(false);
+                    var result = await _blocks.ReadServedBlockAsync(block.Record, block.Index, cancellationToken).ConfigureAwait(false);
                     BlockMessage.WriteResponse(response, result.Bytes.Span, result.Tree, block.Index);
                     return;
                 }
@@ -172,7 +171,7 @@ namespace MajDHTNetwork
                     return;
                 case Operation.Probe:
                     RequireDirect(origin);
-                    DispatchProbe(packet, origin.Transport);
+                    _reachability.DispatchProbe(packet, origin.Transport);
                     return;
                 default:
                     throw new InvalidDataException("Unsupported operation.");
@@ -188,118 +187,6 @@ namespace MajDHTNetwork
             {
                 throw new InvalidDataException("Endpoint-observing operations cannot be forwarded.");
             }
-        }
-
-        /// <summary>Performs an authenticated RPC, directly or with explicit or automatic assistance.</summary>
-        /// <param name="peer">The final recipient at its observed endpoints.</param>
-        /// <param name="operation">The operation.</param>
-        /// <param name="body">The encoded operation arguments.</param>
-        /// <param name="cancellationToken">The operation lifetime.</param>
-        /// <param name="forwarder">An explicit Forwarder, or null to try direct access first.</param>
-        /// <param name="allowAssisted">Whether direct failure may fall back to hinted and routed Traversal and Forwarder nodes.</param>
-        /// <returns>The authenticated response body, which the caller releases by disposing it after copying whatever it keeps.</returns>
-        /// <exception cref="IOException">All permitted routes failed or a peer rejected the request.</exception>
-        private async Task<OwnedMemory> RequestAsync(DHTPeer peer, Operation operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
-            DHTPeer? forwarder = null, bool allowAssisted = true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)operation, body);
-            var envelope = request.Seal(_context.Identity, peer.Contact);
-            OwnedPacket response;
-            DHTEndpoint? observed = null;
-            if (forwarder != null)
-            {
-                response = _exchange.AuthenticateResponse(await RelayThroughAsync(forwarder, peer, envelope, cancellationToken).ConfigureAwait(false), peer.Contact, request);
-            }
-            else
-            {
-                try
-                {
-                    var direct = await ExchangeDirectAsync(peer, envelope, cancellationToken).ConfigureAwait(false);
-                    response = _exchange.AuthenticateResponse(direct.Response, peer.Contact, request);
-                    observed = direct.Observed;
-                }
-                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && allowAssisted && operation != Operation.Forward)
-                {
-                    response = await FindAssistedAsync(peer, envelope, request, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            try
-            {
-                _peers.ObservePeer(response.Packet.Sender, observed);
-            }
-            catch
-            {
-                response.Dispose();
-                throw;
-            }
-            return PeerExchange.TakeResponseBody(response);
-        }
-
-        /// <summary>Tries the assisted routes chosen by the route selector after every direct route failed.</summary>
-        /// <param name="destination">The unreachable final recipient.</param>
-        /// <param name="envelope">The final recipient's ciphertext.</param>
-        /// <param name="request">The request whose response must be authenticated.</param>
-        /// <param name="cancellationToken">The operation lifetime.</param>
-        /// <returns>The authenticated response from the first successful route, released by disposing it.</returns>
-        /// <exception cref="IOException">No selected Traversal or Forwarder node could reach the destination.</exception>
-        private async Task<OwnedPacket> FindAssistedAsync(DHTPeer destination, ReadOnlyMemory<byte> envelope, Packet request, CancellationToken cancellationToken)
-        {
-            foreach (var route in _planner.SelectAssistedRoutes(destination))
-            {
-                try
-                {
-                    return await AssistedRouteAsync(route.Assistant, destination, envelope, request, route.AttemptPunch && _context.Options.EnableNatTraversal,
-                        cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _context.Log(LogLevel.Debug, "Assisted route failed: ", exception);
-                }
-            }
-            throw new IOException("No known Traversal or Forwarder node could reach the destination.");
-        }
-
-        /// <summary>
-        /// Tries an introduced direct path through an assistant that coordinates traversal, then forwarding through the same
-        /// assistant when it is a Forwarder.
-        /// </summary>
-        /// <param name="assistant">The assisting Traversal or Forwarder node.</param>
-        /// <param name="destination">The final recipient.</param>
-        /// <param name="envelope">The final recipient's ciphertext.</param>
-        /// <param name="request">The request whose response must be authenticated.</param>
-        /// <param name="punch">Whether to attempt hole punching first.</param>
-        /// <param name="cancellationToken">The operation lifetime.</param>
-        /// <returns>The authenticated response, released by disposing it.</returns>
-        /// <exception cref="IOException">The assistant could not reach the destination.</exception>
-        private async Task<OwnedPacket> AssistedRouteAsync(DHTPeer assistant, DHTPeer destination, ReadOnlyMemory<byte> envelope, Packet request,
-            bool punch, CancellationToken cancellationToken)
-        {
-            if (punch && (assistant.Capabilities & DHTCapabilities.Traversal) != 0)
-            {
-                var preferred = _context.Options.PreferredTransport;
-                if (await TryPunchAsync(destination, assistant, preferred, cancellationToken).ConfigureAwait(false)
-                    || await TryPunchAsync(destination, assistant, NodeContext.OtherTransport(preferred), cancellationToken).ConfigureAwait(false))
-                {
-                    try
-                    {
-                        var direct = (await ExchangeDirectAsync(destination, envelope, cancellationToken).ConfigureAwait(false)).Response;
-                        return _exchange.AuthenticateResponse(direct, destination.Contact, request);
-                    }
-                    catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        _context.Log(LogLevel.Debug, "Introduced path failed; trying the assistant as forwarder: ", exception);
-                    }
-                }
-            }
-            if ((assistant.Capabilities & DHTCapabilities.Forwarder) == 0)
-            {
-                throw new IOException("The assistant does not forward traffic.");
-            }
-            var result = await RelayThroughAsync(assistant, destination, envelope, cancellationToken).ConfigureAwait(false);
-            return _exchange.AuthenticateResponse(result, destination.Contact, request);
         }
 
         /// <summary>Describes where an incoming request came from: its socket source and, for a forwarded request, the Forwarder.</summary>

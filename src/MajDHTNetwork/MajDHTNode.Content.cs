@@ -433,11 +433,11 @@ namespace MajDHTNetwork
         {
             if (provider.NodeId == NodeId && forwarder == null)
             {
-                return new OwnedMemory((await ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false)).Bytes);
+                return new OwnedMemory((await _blocks.ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false)).Bytes);
             }
             using var body = new Wire();
             BlockMessage.WriteRequest(body, record, index);
-            var response = await RequestAsync(provider, Operation.Block, body.WrittenMemory, cancellationToken, forwarder).ConfigureAwait(false);
+            var response = await _requests.RequestAsync(provider, Operation.Block, body.WrittenMemory, cancellationToken, forwarder).ConfigureAwait(false);
             try
             {
                 using var reader = new Wire(response.Bytes);
@@ -448,61 +448,6 @@ namespace MajDHTNetwork
                 response.Dispose();
                 throw;
             }
-        }
-
-        /// <summary>
-        /// Reads a block requested by a peer, first asking the content fallback once when the requested geometry is not
-        /// registered locally.
-        /// </summary>
-        /// <param name="record">The requested signed geometry.</param>
-        /// <param name="index">The requested block index.</param>
-        /// <param name="cancellationToken">The bounded request lifetime.</param>
-        /// <returns>The raw block and its authentication path.</returns>
-        /// <exception cref="IOException">The content is not available locally, even after the fallback.</exception>
-        /// <exception cref="InvalidDataException">The stored block no longer matches its signed geometry.</exception>
-        /// <exception cref="OperationCanceledException">The request lifetime ended.</exception>
-        private async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadServedBlockAsync(DHTRecord record, int index,
-            CancellationToken cancellationToken)
-        {
-            if (_contentFallback != null && !_index.IsContentRegistered(record))
-            {
-                try
-                {
-                    var acquired = await _contentFallback.TryAcquireAsync(record, cancellationToken).ConfigureAwait(false);
-                    _context.Log(LogLevel.Debug, acquired ? "Content fallback made requested content available." : "Content fallback declined a request.");
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    _context.Log(LogLevel.Warning, "Content fallback failed: ", exception);
-                }
-            }
-            return await ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>Reads and reauthenticates a stored block before serving it.</summary>
-        /// <param name="record">The requested signed geometry.</param>
-        /// <param name="index">The requested block index.</param>
-        /// <param name="cancellationToken">The storage lifetime.</param>
-        /// <returns>The raw block and its authentication path.</returns>
-        private async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadLocalBlockAsync(DHTRecord record, int index, CancellationToken cancellationToken)
-        {
-            var tree = _index.FindLocalTree(record);
-            if (tree == null)
-            {
-                throw new IOException("The requested content geometry is not available locally.");
-            }
-            var stored = await _store.GetAsync(tree.LeafId(index), cancellationToken).ConfigureAwait(false);
-            if (!stored.HasValue)
-            {
-                throw new IOException("The content block is no longer available in storage.");
-            }
-            if (stored.Value.Length > record.BlockSize)
-            {
-                throw new InvalidDataException("The stored block exceeds its signed geometry.");
-            }
-            var bytes = stored.Value;
-            tree.VerifyLocal(record, index, bytes.Span);
-            return (bytes, tree);
         }
 
         /// <summary>Replicates a signed publication near both its key and complete-file hash.</summary>
@@ -627,7 +572,7 @@ namespace MajDHTNetwork
         {
             try
             {
-                using var acceptance = await RequestAsync(peer, Operation.Store, request, cancellationToken).ConfigureAwait(false);
+                using var acceptance = await _requests.RequestAsync(peer, Operation.Store, request, cancellationToken).ConfigureAwait(false);
                 return true;
             }
             catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))

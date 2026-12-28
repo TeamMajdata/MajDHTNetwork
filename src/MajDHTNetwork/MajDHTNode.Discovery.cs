@@ -40,7 +40,7 @@ namespace MajDHTNetwork
                 try
                 {
                     var peer = await HelloAsync(endpoint, _context.Options.PreferredTransport, cancellation.Token).ConfigureAwait(false);
-                    await RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
+                    await _assistants.RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
                     joined++;
                 }
                 catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
@@ -94,7 +94,7 @@ namespace MajDHTNetwork
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
             var peer = await HelloAsync(NetworkScope.CopyEndpoint(endpoint), first, cancellation.Token).ConfigureAwait(false);
-            await RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
+            await _assistants.RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
             await LookupAsync(0, NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Peer added and neighbor discovery completed.");
             return peer;
@@ -114,46 +114,10 @@ namespace MajDHTNetwork
                 throw new ArgumentException("A remote bootstrap contact is required.", nameof(bootstrap));
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            using var pong = await RequestAsync(bootstrap, Operation.Ping, Array.Empty<byte>(), cancellation.Token).ConfigureAwait(false);
-            await RegisterBootstrapAssistantsAsync(bootstrap, cancellation.Token).ConfigureAwait(false);
+            using var pong = await _requests.RequestAsync(bootstrap, Operation.Ping, Array.Empty<byte>(), cancellation.Token).ConfigureAwait(false);
+            await _assistants.RegisterBootstrapAssistantsAsync(bootstrap, cancellation.Token).ConfigureAwait(false);
             await LookupAsync(0, NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Bootstrap authentication and neighbor discovery completed.");
-        }
-
-        /// <summary>
-        /// Registers with a bootstrap node that coordinates traversal and opens a forwarding session when it forwards traffic,
-        /// while the respective limits leave room, logging rather than failing on errors.
-        /// </summary>
-        /// <param name="bootstrap">The authenticated bootstrap peer.</param>
-        /// <param name="cancellationToken">Cancels registration.</param>
-        /// <returns>Completion after the registration attempts.</returns>
-        /// <exception cref="OperationCanceledException">Registration was cancelled.</exception>
-        private async Task RegisterBootstrapAssistantsAsync(DHTPeer bootstrap, CancellationToken cancellationToken)
-        {
-            if ((bootstrap.Capabilities & DHTCapabilities.Traversal) != 0 && _sessions.HasTraversalRoom())
-            {
-                try
-                {
-                    await RegisterTraversalAsync(bootstrap, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _context.Log(LogLevel.Warning, "Bootstrap traversal registration failed: ", exception);
-                }
-            }
-            if ((bootstrap.Capabilities & DHTCapabilities.Forwarder) != 0 && _sessions.HasForwarderRoom())
-            {
-                try
-                {
-                    await RegisterForwarderAsync(bootstrap, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _context.Log(LogLevel.Warning, "Bootstrap forwarding session failed: ", exception);
-                }
-            }
         }
 
         /// <summary>Learns the signed contact listening at an endpoint and the endpoint it observed for this node.</summary>
@@ -542,7 +506,7 @@ namespace MajDHTNetwork
             FindMessage.WriteRequest(body, (FindMode)mode, target);
             try
             {
-                using var response = await RequestAsync(peer, Operation.Find, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                using var response = await _requests.RequestAsync(peer, Operation.Find, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
                 using var reader = new Wire(response.Bytes);
                 var found = FindMessage.ReadResponse(reader);
                 var record = found.Record;
@@ -602,7 +566,7 @@ namespace MajDHTNetwork
                     {
                         _contact.RefreshLocalContactLocked();
                         _index.PruneLocked();
-                        checkReachability = _lastReachabilityCheck + _context.Options.ReachabilityCheckInterval <= DateTimeOffset.UtcNow;
+                        checkReachability = _reachability.IsCheckDueLocked();
                     }
                     if (_context.Options.BootstrapEndpoints.Count != 0 && _peers.RoutedPeers(NodeId, 1).Count == 0)
                     {
@@ -610,7 +574,7 @@ namespace MajDHTNetwork
                     }
                     if (checkReachability)
                     {
-                        TriggerReachabilityCheck();
+                        _reachability.TriggerReachabilityCheck();
                     }
                     await LookupAsync(0, NodeId, _context.Lifetime).ConfigureAwait(false);
                     // A pass can yield to publications for a long time, so it runs apart from this loop, which keeps renewing
