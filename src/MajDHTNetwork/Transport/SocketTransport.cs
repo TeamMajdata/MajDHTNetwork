@@ -204,13 +204,14 @@ namespace MajDHTNetwork.Transport
         /// <param name="endpoint">The local endpoint.</param>
         /// <param name="listening">Whether the socket is a configured listener.</param>
         /// <returns>The bound socket state.</returns>
-        /// <exception cref="SocketException">The socket cannot bind.</exception>
+        /// <exception cref="SocketException">The socket cannot be configured or cannot bind.</exception>
         private static UdpChannel CreateUdpChannel(IPEndPoint endpoint, bool listening)
         {
             var client = new UdpClient(endpoint.AddressFamily);
             try
             {
                 DisableDualMode(client.Client);
+                EnsureDatagramSendBuffer(client.Client);
                 client.Client.Bind(endpoint);
                 return new UdpChannel(client, CopyEndpoint((IPEndPoint)client.Client.LocalEndPoint!), listening);
             }
@@ -228,6 +229,20 @@ namespace MajDHTNetwork.Transport
             if (socket.AddressFamily == AddressFamily.InterNetworkV6)
             {
                 socket.DualMode = false;
+            }
+        }
+
+        /// <summary>
+        /// Lets a UDP socket send the largest protocol datagram. Some systems, such as macOS with 9,216 bytes, reject datagrams
+        /// above a small default send buffer; larger defaults are kept.
+        /// </summary>
+        /// <param name="socket">The unbound UDP socket.</param>
+        /// <exception cref="SocketException">The send buffer cannot be read or enlarged.</exception>
+        private static void EnsureDatagramSendBuffer(Socket socket)
+        {
+            if (socket.SendBufferSize < UdpCookies.MaxDatagram)
+            {
+                socket.SendBufferSize = UdpCookies.MaxDatagram;
             }
         }
 
