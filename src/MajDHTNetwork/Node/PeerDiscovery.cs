@@ -28,7 +28,7 @@ namespace MajDHTNetwork.Node
         private readonly PeerDirectory _peers;
         /// <summary>The signed records, provider claims and local content trees.</summary>
         private readonly ContentIndex _index;
-        /// <summary>The registrations with Traversal nodes and Forwarders.</summary>
+        /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The authenticated requests to peers.</summary>
         private readonly RequestClient _requests;
@@ -37,7 +37,7 @@ namespace MajDHTNetwork.Node
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
         /// <param name="index">The signed records, provider claims and local content trees.</param>
-        /// <param name="assistants">The registrations with Traversal nodes and Forwarders.</param>
+        /// <param name="assistants">The registrations with Traversal nodes.</param>
         /// <param name="requests">The authenticated requests to peers.</param>
         internal PeerDiscovery(PeerLink link, PeerDirectory peers, ContentIndex index, AssistantClient assistants, RequestClient requests)
         {
@@ -66,7 +66,7 @@ namespace MajDHTNetwork.Node
                 try
                 {
                     var peer = await HelloAsync(endpoint, _context.Options.PreferredTransport, cancellation.Token).ConfigureAwait(false);
-                    await _assistants.RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
+                    await _assistants.RegisterBootstrapAssistantAsync(peer, cancellation.Token).ConfigureAwait(false);
                     joined++;
                 }
                 catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
@@ -99,7 +99,7 @@ namespace MajDHTNetwork.Node
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
             var peer = await HelloAsync(NetworkScope.CopyEndpoint(endpoint), first, cancellation.Token).ConfigureAwait(false);
-            await _assistants.RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
+            await _assistants.RegisterBootstrapAssistantAsync(peer, cancellation.Token).ConfigureAwait(false);
             await LookupAsync(0, _context.NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Peer added and neighbor discovery completed.");
             return peer;
@@ -120,7 +120,7 @@ namespace MajDHTNetwork.Node
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
             using var pong = await _requests.RequestAsync(bootstrap, Operation.Ping, Array.Empty<byte>(), cancellation.Token).ConfigureAwait(false);
-            await _assistants.RegisterBootstrapAssistantsAsync(bootstrap, cancellation.Token).ConfigureAwait(false);
+            await _assistants.RegisterBootstrapAssistantAsync(bootstrap, cancellation.Token).ConfigureAwait(false);
             await LookupAsync(0, _context.NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Bootstrap authentication and neighbor discovery completed.");
         }

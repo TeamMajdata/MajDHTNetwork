@@ -17,20 +17,20 @@ namespace MajDHTNetwork
         public DHTTransport PreferredTransport { get; }
         /// <summary>Gets whether the node may register with Traversal nodes and attempt hole punching.</summary>
         public bool NatTraversalEnabled { get; }
-        /// <summary>Gets the configured attempt budget for routed assistants, which is <see cref="DHTNodeOptions.BucketSize"/>.</summary>
-        public int MaxAssistedAttempts { get; }
+        /// <summary>Gets the configured attempt budget for routed Traversal nodes, which is <see cref="DHTNodeOptions.BucketSize"/>.</summary>
+        public int MaxPunchAttempts { get; }
 
         /// <summary>Creates a routing state snapshot.</summary>
         /// <param name="preferredTransport">The preferred outgoing transport.</param>
         /// <param name="natTraversalEnabled">Whether hole punching is permitted.</param>
         /// <param name="registeredTraversalNodes">The identifiers of Traversal nodes with live registrations; they are copied.</param>
-        /// <param name="maxAssistedAttempts">The routed assistant attempt budget.</param>
+        /// <param name="maxPunchAttempts">The routed Traversal node attempt budget.</param>
         /// <param name="statistics">An optional lookup of per-peer statistics, normally <see cref="MajDHTNode.GetPeerStatistics"/>.</param>
         /// <exception cref="ArgumentException">The transport or budget is invalid, or the collection is null.</exception>
         public DHTRouteContext(DHTTransport preferredTransport, bool natTraversalEnabled, IEnumerable<string> registeredTraversalNodes,
-            int maxAssistedAttempts, Func<string, DHTPeerStatistics?>? statistics = null)
+            int maxPunchAttempts, Func<string, DHTPeerStatistics?>? statistics = null)
         {
-            if ((preferredTransport != DHTTransport.Tcp && preferredTransport != DHTTransport.Udp) || maxAssistedAttempts < 0
+            if ((preferredTransport != DHTTransport.Tcp && preferredTransport != DHTTransport.Udp) || maxPunchAttempts < 0
                 || registeredTraversalNodes == null)
             {
                 throw new ArgumentException("Invalid route selection context.");
@@ -38,7 +38,7 @@ namespace MajDHTNetwork
             PreferredTransport = preferredTransport;
             NatTraversalEnabled = natTraversalEnabled;
             _registeredTraversalNodes = new HashSet<string>(registeredTraversalNodes, StringComparer.Ordinal);
-            MaxAssistedAttempts = maxAssistedAttempts;
+            MaxPunchAttempts = maxPunchAttempts;
             _statistics = statistics;
         }
 
@@ -70,7 +70,7 @@ namespace MajDHTNetwork
         /// <summary>Gets the transport tried after the preferred transport.</summary>
         public DHTTransport AlternateTransport => PreferredTransport == DHTTransport.Tcp ? DHTTransport.Udp : DHTTransport.Tcp;
 
-        /// <summary>Checks whether this node holds a live registration with a Traversal node, which hole punching through it requires.</summary>
+        /// <summary>Checks whether this node holds a live registration with a Traversal node; punching through any other registers temporarily.</summary>
         /// <param name="traversalNodeId">The Traversal node identifier.</param>
         /// <returns>Whether a registration exists.</returns>
         public bool IsRegisteredWith(string traversalNodeId)

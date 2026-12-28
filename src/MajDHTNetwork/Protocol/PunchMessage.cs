@@ -16,7 +16,7 @@ namespace MajDHTNetwork.Protocol
 
         /// <summary>Writes a Punch request body.</summary>
         /// <param name="writer">The request body encoder, which must be empty.</param>
-        /// <param name="ticket">The 16-byte ticket from the relay's introduction.</param>
+        /// <param name="ticket">The 16-byte ticket from the Traversal node's introduction.</param>
         /// <exception cref="ArgumentException">The ticket is not 16 bytes long.</exception>
         public static void WriteRequest(Wire writer, ReadOnlySpan<byte> ticket)
         {

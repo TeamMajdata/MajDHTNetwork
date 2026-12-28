@@ -12,7 +12,7 @@ namespace MajDHTNetwork.Node
         private readonly NodeContext _context;
         /// <summary>The transmission statistics of contacted peers.</summary>
         private readonly PeerStatisticsStore _statistics;
-        /// <summary>The sessions this node keeps with Traversal nodes and Forwarders.</summary>
+        /// <summary>The sessions this node keeps with Traversal nodes.</summary>
         private readonly AssistantSessionTable _sessions;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
@@ -20,12 +20,12 @@ namespace MajDHTNetwork.Node
         private readonly IDHTRouteSelector _routeSelector;
         /// <summary>The maximum direct routes attempted for one request.</summary>
         private const int MaxDirectRoutes = 16;
-        /// <summary>The maximum assisted routes attempted for one request.</summary>
-        private const int MaxAssistedRoutes = 32;
+        /// <summary>The maximum Traversal nodes punched through for one request.</summary>
+        private const int MaxTraversalAttempts = 32;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
-        /// <param name="sessions">The sessions this node keeps with Traversal nodes and Forwarders.</param>
+        /// <param name="sessions">The sessions this node keeps with Traversal nodes.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
         /// <param name="routeSelector">The caller-supplied or default route selection.</param>
         internal RoutePlanner(PeerLink link, AssistantSessionTable sessions, PeerDirectory peers, IDHTRouteSelector routeSelector)
@@ -57,40 +57,39 @@ namespace MajDHTNetwork.Node
             return result;
         }
 
-        /// <summary>Asks the route selector for assisted attempts and discards assistants that cannot serve the destination.</summary>
+        /// <summary>Asks the route selector for Traversal nodes to punch through and discards those that cannot serve the destination.</summary>
         /// <param name="destination">The destination.</param>
-        /// <returns>At most thirty-two distinct usable assisted routes.</returns>
-        internal List<DHTAssistedRoute> SelectAssistedRoutes(DHTPeer destination)
+        /// <returns>At most thirty-two distinct usable Traversal nodes.</returns>
+        internal List<DHTPeer> SelectTraversalNodes(DHTPeer destination)
         {
-            const DHTCapabilities assisting = DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
             var known = new List<DHTPeer>();
             foreach (var peer in _peers.RoutedPeers(destination.NodeId, 256))
             {
-                if (peer.NodeId != destination.NodeId && (peer.Capabilities & assisting) != 0)
+                if (peer.NodeId != destination.NodeId && (peer.Capabilities & DHTCapabilities.Traversal) != 0)
                 {
                     known.Add(peer);
                 }
             }
-            var result = new List<DHTAssistedRoute>();
+            var result = new List<DHTPeer>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var route in _routeSelector.SelectAssistedRoutes(destination, known.AsReadOnly(), RouteContext()) ?? Array.Empty<DHTAssistedRoute>())
+            foreach (var traversal in _routeSelector.SelectTraversalNodes(destination, known.AsReadOnly(), RouteContext()) ?? Array.Empty<DHTPeer>())
             {
-                if (result.Count >= MaxAssistedRoutes)
+                if (result.Count >= MaxTraversalAttempts)
                 {
                     break;
                 }
-                var assistant = route?.Assistant;
-                if (assistant == null)
+                if (traversal == null)
                 {
                     continue;
                 }
-                var isThirdParty = !assistant.IsExpired && assistant.NodeId != _context.NodeId && assistant.NodeId != destination.NodeId;
-                var canAssist = isThirdParty && (assistant.Capabilities & assisting) != 0 && _context.HasRequiredWork(assistant.Contact);
-                if (!canAssist || !seen.Add(assistant.NodeId))
+                var isThirdParty = !traversal.IsExpired && traversal.NodeId != _context.NodeId && traversal.NodeId != destination.NodeId;
+                var canIntroduce = isThirdParty && (traversal.Capabilities & DHTCapabilities.Traversal) != 0
+                    && _context.HasRequiredWork(traversal.Contact);
+                if (!canIntroduce || !seen.Add(traversal.NodeId))
                 {
                     continue;
                 }
-                result.Add(route!);
+                result.Add(traversal);
             }
             return result;
         }

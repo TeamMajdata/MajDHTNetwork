@@ -14,7 +14,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The registrations and forwarding sessions other nodes hold with this node.</summary>
+        /// <summary>The registrations other nodes hold with this node.</summary>
         private readonly HostedRegistry _hosted;
         /// <summary>The active direct introductions.</summary>
         private readonly PunchSessions _punches;
@@ -25,7 +25,7 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
-        /// <param name="hosted">The registrations and forwarding sessions other nodes hold with this node.</param>
+        /// <param name="hosted">The registrations other nodes hold with this node.</param>
         /// <param name="punches">The active direct introductions.</param>
         /// <param name="dialBackService">The dial-backs arranged and sent for other nodes.</param>
         /// <param name="reachability">The dial-back checks of this node's public reachability.</param>

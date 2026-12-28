@@ -38,9 +38,8 @@ namespace MajDHTNetwork.Node
             _store = store;
         }
 
-        /// <inheritdoc cref="MajDHTNode.ReadBlockAsync(DHTRecord, DHTPeer, int, DHTPeer, CancellationToken)" />
-        internal async Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTRecord record, DHTPeer provider, int index, DHTPeer? forwarder,
-            CancellationToken cancellationToken)
+        /// <inheritdoc cref="MajDHTNode.ReadBlockAsync(DHTRecord, DHTPeer, int, CancellationToken)" />
+        internal async Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTRecord record, DHTPeer provider, int index, CancellationToken cancellationToken)
         {
             if (record == null || provider == null)
             {
@@ -63,7 +62,7 @@ namespace MajDHTNetwork.Node
                 RequireDownloader();
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            using var block = await ReadBlockCoreAsync(record, provider, index, forwarder, cancellation.Token).ConfigureAwait(false);
+            using var block = await ReadBlockCoreAsync(record, provider, index, cancellation.Token).ConfigureAwait(false);
             // A pooled frame never escapes as a public result: a remote block is copied before its frame is released.
             return block.Preserve();
         }
@@ -72,22 +71,20 @@ namespace MajDHTNetwork.Node
         /// <param name="record">The validated signed manifest.</param>
         /// <param name="provider">The final content provider.</param>
         /// <param name="index">The validated block index.</param>
-        /// <param name="forwarder">An optional Forwarder; null permits direct access with automatic assisted fallback.</param>
         /// <param name="cancellationToken">The transfer lifetime, already linked to the node lifetime.</param>
         /// <returns>
         /// The raw block after exact length, position and Merkle authentication: a stable store view for a local block, or a
         /// view inside the provider's response frame that the caller releases by disposing it.
         /// </returns>
-        internal async Task<OwnedMemory> ReadBlockCoreAsync(DHTRecord record, DHTPeer provider, int index, DHTPeer? forwarder,
-            CancellationToken cancellationToken)
+        internal async Task<OwnedMemory> ReadBlockCoreAsync(DHTRecord record, DHTPeer provider, int index, CancellationToken cancellationToken)
         {
-            if (provider.NodeId == _context.NodeId && forwarder == null)
+            if (provider.NodeId == _context.NodeId)
             {
                 return new OwnedMemory((await _blocks.ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false)).Bytes);
             }
             using var body = new Wire();
             BlockMessage.WriteRequest(body, record, index);
-            var response = await _requests.RequestAsync(provider, Operation.Block, body.WrittenMemory, cancellationToken, forwarder).ConfigureAwait(false);
+            var response = await _requests.RequestAsync(provider, Operation.Block, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
             try
             {
                 using var reader = new Wire(response.Bytes);

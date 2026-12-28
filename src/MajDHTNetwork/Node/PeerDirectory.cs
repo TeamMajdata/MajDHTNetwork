@@ -18,7 +18,7 @@ namespace MajDHTNetwork.Node
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;
-        /// <summary>The registrations and forwarding sessions other nodes hold with this node.</summary>
+        /// <summary>The registrations other nodes hold with this node.</summary>
         private readonly HostedRegistry _hosted;
         /// <summary>The sliding-window quotas of work done on behalf of peers.</summary>
         private readonly ProbeQuota _quota;
@@ -35,7 +35,7 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Creates a directory over a routing table that is already bound to the node.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
-        /// <param name="hosted">The registrations and forwarding sessions other nodes hold with this node.</param>
+        /// <param name="hosted">The registrations other nodes hold with this node.</param>
         /// <param name="quota">The sliding-window quotas of work done on behalf of peers.</param>
         /// <param name="routing">The caller-supplied or default routing table.</param>
         internal PeerDirectory(PeerLink link, HostedRegistry hosted, ProbeQuota quota, IDHTRoutingTable routing)
@@ -76,11 +76,11 @@ namespace MajDHTNetwork.Node
             return result;
         }
 
-        /// <summary>Offers an authenticated contact to the routing table unless it can only be reached through forwarders.</summary>
+        /// <summary>Offers an authenticated contact to the routing table unless it can only be reached by hole punching.</summary>
         /// <param name="contact">The authenticated contact.</param>
         /// <param name="observed">
         /// The endpoint this node exchanged an authenticated packet with, or null to refresh a known contact only, such as after a
-        /// response over a punched route, a hosted registration or a Forwarder.
+        /// response over a punched route or a hosted registration.
         /// </param>
         /// <remarks>
         /// Private nodes participate as clients: they are never returned as lookup hops, and a node that becomes private
@@ -110,8 +110,7 @@ namespace MajDHTNetwork.Node
         /// Nodes send from their listening ports, so an honest directly reachable node answers a Ping at the endpoint its
         /// request came from, and a known node that restarted on another port or behind a new NAT mapping is learned at its
         /// new source as soon as it sends a request. A sender with unknown reachability that holds a traversal registration
-        /// or forwarding session with this node asked for NAT assistance, so its source stays unverified until a dial-back
-        /// makes its contact public.
+        /// with this node asked for NAT assistance, so its source stays unverified until a dial-back makes its contact public.
         /// </remarks>
         internal void AdmitInbound(DHTContact sender, DHTTransport transport, IPEndPoint source)
         {
@@ -121,7 +120,7 @@ namespace MajDHTNetwork.Node
                 return;
             }
             _routing.Observe(sender, null);
-            if (sender.Reachability == DHTReachability.Unknown && _hosted.HoldsHostedSession(sender.NodeId))
+            if (sender.Reachability == DHTReachability.Unknown && _hosted.HoldsRegistration(sender.NodeId))
             {
                 return;
             }

@@ -103,7 +103,7 @@ namespace MajDHTNetwork.Node
                 }
                 try
                 {
-                    using var acceptance = await _requests.RequestAsync(helper, Operation.Traversal, assist.WrittenMemory, cancellationToken, allowAssisted: false)
+                    using var acceptance = await _requests.RequestAsync(helper, Operation.Traversal, assist.WrittenMemory, cancellationToken, allowPunching: false)
                         .ConfigureAwait(false);
                 }
                 catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))

@@ -14,7 +14,7 @@ namespace MajDHTNetwork.Tests
 {
     /// <summary>
     /// A protocol-level test peer on a real loopback TCP listener whose replies are scripted by the test, for playing a
-    /// malicious Traversal node, Forwarder, helper or client.
+    /// malicious Traversal node, helper or client.
     /// </summary>
     internal sealed class ScriptedPeer : IAsyncDisposable
     {

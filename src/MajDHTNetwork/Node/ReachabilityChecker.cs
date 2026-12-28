@@ -20,9 +20,9 @@ namespace MajDHTNetwork.Node
         private readonly SocketTransport _transport;
         /// <summary>The signed local contact and the evidence it is built from.</summary>
         private readonly LocalContactState _contact;
-        /// <summary>The sessions this node keeps with Traversal nodes and Forwarders.</summary>
+        /// <summary>The sessions this node keeps with Traversal nodes.</summary>
         private readonly AssistantSessionTable _sessions;
-        /// <summary>The pinned requests to Traversal nodes and Forwarders.</summary>
+        /// <summary>The pinned requests to Traversal nodes.</summary>
         private readonly AssistantRequester _requester;
         /// <summary>The pending local dial-back jobs keyed by their hexadecimal nonce.</summary>
         private readonly Dictionary<string, DialBackJob> _dialBacks = new Dictionary<string, DialBackJob>();
@@ -38,8 +38,8 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
-        /// <param name="sessions">The sessions this node keeps with Traversal nodes and Forwarders.</param>
-        /// <param name="requester">The pinned requests to Traversal nodes and Forwarders.</param>
+        /// <param name="sessions">The sessions this node keeps with Traversal nodes.</param>
+        /// <param name="requester">The pinned requests to Traversal nodes.</param>
         internal ReachabilityChecker(PeerLink link, AssistantSessionTable sessions, AssistantRequester requester)
         {
             _context = link.Context;
@@ -172,7 +172,7 @@ namespace MajDHTNetwork.Node
             }
             using var body = new Wire();
             TraversalMessage.WriteDialBackRequest(body, new[] { localPort });
-            var response = await _requester.RequestAssistantAsync(traversal, Operation.Traversal, transport, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
+            var response = await _requester.RequestAssistantAsync(traversal, transport, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
             DialBackJob job;
             string id;
             using (var arrangementBody = response.Body)

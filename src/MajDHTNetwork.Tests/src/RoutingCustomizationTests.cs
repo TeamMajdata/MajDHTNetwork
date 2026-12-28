@@ -35,46 +35,46 @@ namespace MajDHTNetwork.Tests
                 route => AssertRoute(route, "192.168.1.2", 1001, DHTTransport.Tcp));
             // A private node's observed endpoints are NAT mappings that failed a dial-back, so they are never dialed.
             var hidden = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Private, false,
-                new[] { PublicAssistant("203.0.113.10", DHTCapabilities.Forwarder) }, TimeSpan.FromHours(1)), endpoints);
+                new[] { PublicPeer("203.0.113.10", DHTCapabilities.Traversal) }, TimeSpan.FromHours(1)), endpoints);
             Assert.Empty(new DefaultDHTRouteSelector().SelectDirectRoutes(hidden, Context(DHTTransport.Tcp, true)));
         }
 
-        /// <summary>Lists hints before bounded routed assistants and punches only through those that coordinate traversal.</summary>
+        /// <summary>Lists hints, registered or not, before a bounded number of routed Traversal nodes and skips peers without the capability.</summary>
         [Fact]
-        public void DefaultSelectorPrefersHintsAndBoundsRoutedAssistants()
+        public void DefaultSelectorPrefersHintsAndBoundsRoutedTraversalNodes()
         {
-            var hintedForwarder = PublicAssistant("203.0.113.10", DHTCapabilities.Forwarder);
-            var registered = PublicAssistant("203.0.113.11", DHTCapabilities.Traversal | DHTCapabilities.Forwarder);
-            var unregistered = PublicAssistant("203.0.113.12", DHTCapabilities.Traversal | DHTCapabilities.Forwarder);
-            var destination = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Private, false,
-                new[] { hintedForwarder, registered, unregistered }, TimeSpan.FromHours(1)), Array.Empty<DHTEndpoint>());
+            var registered = PublicPeer("203.0.113.11", DHTCapabilities.Traversal);
+            var unregistered = PublicPeer("203.0.113.12", DHTCapabilities.Traversal);
+            var destination = PrivatePeer(false, registered, unregistered);
             var routed = new List<DHTPeer>
             {
-                PublicAssistant("203.0.113.20", DHTCapabilities.Traversal), registered, PublicAssistant("203.0.113.21", DHTCapabilities.Forwarder),
-                PublicAssistant("203.0.113.22", DHTCapabilities.Traversal | DHTCapabilities.Forwarder)
+                PublicPeer("203.0.113.20", DHTCapabilities.Traversal), registered, PublicPeer("203.0.113.21", DHTCapabilities.Download),
+                PublicPeer("203.0.113.22", DHTCapabilities.Traversal), PublicPeer("203.0.113.23", DHTCapabilities.Traversal)
             };
             var context = new DHTRouteContext(DHTTransport.Tcp, true, new[] { registered.NodeId }, 2);
             var selector = new DefaultDHTRouteSelector();
-            var routes = selector.SelectAssistedRoutes(destination, routed, context);
-            Assert.Equal(5, routes.Count);
-            Assert.Equal(hintedForwarder.NodeId, routes[0].Assistant.NodeId);
-            Assert.False(routes[0].AttemptPunch, "A Forwarder that does not coordinate traversal cannot punch.");
-            Assert.Equal(registered.NodeId, routes[1].Assistant.NodeId);
-            Assert.True(routes[1].AttemptPunch);
-            Assert.Equal(unregistered.NodeId, routes[2].Assistant.NodeId);
-            Assert.True(routes[2].AttemptPunch, "Punching through a hint must not require a registration with it.");
-            // Routed assistants are drawn in random order from the nearest candidates, so only membership is fixed.
-            var routedIds = new HashSet<string> { routed[0].NodeId, routed[2].NodeId, routed[3].NodeId };
-            Assert.Contains(routes[3].Assistant.NodeId, routedIds);
-            Assert.Contains(routes[4].Assistant.NodeId, routedIds);
-            Assert.NotEqual(routes[3].Assistant.NodeId, routes[4].Assistant.NodeId);
-            for (var index = 3; index < routes.Count; index++)
-            {
-                Assert.Equal((routes[index].Assistant.Capabilities & DHTCapabilities.Traversal) != 0, routes[index].AttemptPunch);
-            }
+            var selected = selector.SelectTraversalNodes(destination, routed, context);
+            Assert.Equal(4, selected.Count);
+            Assert.Equal(registered.NodeId, selected[0].NodeId);
+            Assert.Equal(unregistered.NodeId, selected[1].NodeId);
+            // Routed Traversal nodes are drawn in random order from the nearest candidates, so only membership is fixed.
+            var routedIds = new HashSet<string> { routed[0].NodeId, routed[3].NodeId, routed[4].NodeId };
+            Assert.Contains(selected[2].NodeId, routedIds);
+            Assert.Contains(selected[3].NodeId, routedIds);
+            Assert.NotEqual(selected[2].NodeId, selected[3].NodeId);
             Assert.Empty(selector.SelectDirectRoutes(destination, context));
-            var withoutTraversal = new DHTRouteContext(DHTTransport.Tcp, false, new[] { registered.NodeId }, 2);
-            Assert.All(selector.SelectAssistedRoutes(destination, routed, withoutTraversal), route => Assert.False(route.AttemptPunch));
+        }
+
+        /// <summary>Selects no Traversal node when punching is disabled or the destination's mapping cannot be punched.</summary>
+        [Fact]
+        public void DefaultSelectorSkipsDestinationsThatCannotBePunched()
+        {
+            var hint = PublicPeer("203.0.113.11", DHTCapabilities.Traversal);
+            var routed = new[] { PublicPeer("203.0.113.20", DHTCapabilities.Traversal) };
+            var selector = new DefaultDHTRouteSelector();
+            Assert.NotEmpty(selector.SelectTraversalNodes(PrivatePeer(false, hint), routed, Context(DHTTransport.Tcp, true)));
+            Assert.Empty(selector.SelectTraversalNodes(PrivatePeer(false, hint), routed, Context(DHTTransport.Tcp, false)));
+            Assert.Empty(selector.SelectTraversalNodes(PrivatePeer(true, hint), routed, Context(DHTTransport.Tcp, true)));
         }
 
         /// <summary>Initializes a custom routing table once and filters private peers it returns.</summary>
@@ -85,7 +85,7 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             var injected = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Private, false,
-                new[] { PublicAssistant("203.0.113.30", DHTCapabilities.Forwarder) }, TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
+                new[] { PublicPeer("203.0.113.30", DHTCapabilities.Traversal) }, TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
             var table = new RecordingRoutingTable(injected);
             await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download), routingTable: table);
             Assert.Equal(node.NodeId, table.LocalNodeId);
@@ -99,27 +99,27 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(bootstrap.NodeId, known.NodeId);
         }
 
-        /// <summary>Uses a custom selector that forbids direct access to the provider, so the block arrives through a Forwarder.</summary>
-        /// <returns>Completion after the forwarded verified block read.</returns>
+        /// <summary>Uses a custom selector that forbids direct access to the provider, so the block arrives over a punched path.</summary>
+        /// <returns>Completion after the verified block read.</returns>
         [Fact]
-        public async Task CustomRouteSelectorsChooseTheForwardedPath()
+        public async Task CustomRouteSelectorsChooseThePunchedPath()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var forwarder = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Forwarder));
-            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await Task.WhenAll(forwarder.StartAsync(token), provider.StartAsync(token));
-            var selector = new ForwardOnlySelector(provider.NodeId, forwarder.LocalPeer);
-            await using var client = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download), routeSelector: selector);
+            await using var traversal = new MajDHTNode(PunchingOptions(DHTCapabilities.Traversal));
+            await using var provider = new MajDHTNode(PunchingOptions(DHTCapabilities.Download | DHTCapabilities.Provide));
+            await Task.WhenAll(traversal.StartAsync(token), provider.StartAsync(token));
+            var selector = new PunchOnlySelector(provider.NodeId, traversal.LocalPeer);
+            await using var client = new MajDHTNode(PunchingOptions(DHTCapabilities.Download), routeSelector: selector);
             await client.StartAsync(token);
-            await provider.JoinAsync(forwarder.LocalPeer, token);
-            await client.JoinAsync(forwarder.LocalPeer, token);
+            await provider.JoinAsync(traversal.LocalPeer, token);
+            await client.JoinAsync(traversal.LocalPeer, token);
             var content = Crypto.Random(4000);
             using var source = new MemoryStream(content);
             var record = await provider.PublishAsync("custom/route", source, cancellationToken: token);
             var block = await client.ReadBlockAsync(record, provider.LocalPeer, 0, cancellationToken: token);
-            Assert.True(BytesEqual(content, block), "The Forwarder chosen by the selector must deliver the verified block.");
-            Assert.True(selector.AssistedSelections > 0, "The selector must have chosen the forwarded path.");
+            Assert.True(BytesEqual(content, block), "The path punched through the selected Traversal node must deliver the verified block.");
+            Assert.True(selector.TraversalSelections > 0, "The selector must have chosen the punched path.");
         }
 
         /// <summary>Checks one direct route.</summary>
@@ -143,11 +143,32 @@ namespace MajDHTNetwork.Tests
             return new DHTRouteContext(preferred, traversal, Array.Empty<string>(), 8);
         }
 
-        /// <summary>Creates a public assistant observed at one TCP endpoint.</summary>
+        /// <summary>Creates fast TCP-only options with NAT traversal enabled.</summary>
+        /// <param name="capabilities">The advertised services.</param>
+        /// <returns>Independent node options.</returns>
+        private static DHTNodeOptions PunchingOptions(DHTCapabilities capabilities)
+        {
+            var options = Options(DHTTransport.Tcp, capabilities);
+            options.EnableNatTraversal = true;
+            options.NatPollInterval = TimeSpan.FromMilliseconds(75);
+            return options;
+        }
+
+        /// <summary>Creates a private provider without observed endpoints.</summary>
+        /// <param name="endpointDependentMapping">Whether the provider reports a mapping that cannot be punched.</param>
+        /// <param name="hints">The hinted Traversal nodes.</param>
+        /// <returns>The provider.</returns>
+        private static DHTPeer PrivatePeer(bool endpointDependentMapping, params DHTPeer[] hints)
+        {
+            return new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Private, endpointDependentMapping, hints,
+                TimeSpan.FromHours(1)), Array.Empty<DHTEndpoint>());
+        }
+
+        /// <summary>Creates a public peer observed at one TCP endpoint.</summary>
         /// <param name="address">The observed address.</param>
-        /// <param name="capabilities">The assisting capabilities.</param>
-        /// <returns>The assistant.</returns>
-        private static DHTPeer PublicAssistant(string address, DHTCapabilities capabilities)
+        /// <param name="capabilities">The advertised capabilities.</param>
+        /// <returns>The peer.</returns>
+        private static DHTPeer PublicPeer(string address, DHTCapabilities capabilities)
         {
             return new DHTPeer(DHTContact.Create(new DHTIdentity(), capabilities, DHTReachability.Public, false, Array.Empty<DHTPeer>(),
                 TimeSpan.FromHours(2)), new[] { new DHTEndpoint(IPAddress.Parse(address), 42000, 0) });
@@ -221,46 +242,46 @@ namespace MajDHTNetwork.Tests
             }
         }
 
-        /// <summary>Forbids direct access to one node and routes it through one Forwarder, recording its use.</summary>
-        private sealed class ForwardOnlySelector : IDHTRouteSelector
+        /// <summary>Forbids direct access to one node and punches to it through one Traversal node, recording its use.</summary>
+        private sealed class PunchOnlySelector : IDHTRouteSelector
         {
             /// <summary>The default behavior for every other destination.</summary>
             private readonly DefaultDHTRouteSelector _default = new DefaultDHTRouteSelector();
-            /// <summary>The destination that must be forwarded.</summary>
-            private readonly string _forwardedNodeId;
-            /// <summary>The Forwarder to use.</summary>
-            private readonly DHTPeer _forwarder;
-            /// <summary>The number of assisted selections for the forwarded destination.</summary>
-            private int _assistedSelections;
+            /// <summary>The destination that must be punched.</summary>
+            private readonly string _punchedNodeId;
+            /// <summary>The Traversal node to use.</summary>
+            private readonly DHTPeer _traversal;
+            /// <summary>The number of Traversal node selections for the punched destination.</summary>
+            private int _traversalSelections;
 
-            /// <summary>Gets the number of assisted selections for the forwarded destination.</summary>
-            internal int AssistedSelections => Volatile.Read(ref _assistedSelections);
+            /// <summary>Gets the number of Traversal node selections for the punched destination.</summary>
+            internal int TraversalSelections => Volatile.Read(ref _traversalSelections);
 
             /// <summary>Creates the selector.</summary>
-            /// <param name="forwardedNodeId">The destination that must be forwarded.</param>
-            /// <param name="forwarder">The Forwarder to use.</param>
-            internal ForwardOnlySelector(string forwardedNodeId, DHTPeer forwarder)
+            /// <param name="punchedNodeId">The destination that must be punched.</param>
+            /// <param name="traversal">The Traversal node to use.</param>
+            internal PunchOnlySelector(string punchedNodeId, DHTPeer traversal)
             {
-                _forwardedNodeId = forwardedNodeId;
-                _forwarder = forwarder;
+                _punchedNodeId = punchedNodeId;
+                _traversal = traversal;
             }
 
             /// <inheritdoc />
             public IReadOnlyList<DHTDirectRoute> SelectDirectRoutes(DHTPeer destination, DHTRouteContext context)
             {
-                return destination.NodeId == _forwardedNodeId ? Array.Empty<DHTDirectRoute>() : _default.SelectDirectRoutes(destination, context);
+                return destination.NodeId == _punchedNodeId ? Array.Empty<DHTDirectRoute>() : _default.SelectDirectRoutes(destination, context);
             }
 
             /// <inheritdoc />
-            public IReadOnlyList<DHTAssistedRoute> SelectAssistedRoutes(DHTPeer destination, IReadOnlyList<DHTPeer> knownAssistants, DHTRouteContext context)
+            public IReadOnlyList<DHTPeer> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext context)
             {
-                if (destination.NodeId != _forwardedNodeId)
+                if (destination.NodeId != _punchedNodeId)
                 {
-                    return _default.SelectAssistedRoutes(destination, knownAssistants, context);
+                    return _default.SelectTraversalNodes(destination, knownTraversalNodes, context);
                 }
-                Interlocked.Increment(ref _assistedSelections);
-                // The unusable first route checks that the node skips assistants that cannot serve the destination.
-                return new[] { new DHTAssistedRoute(destination, false), new DHTAssistedRoute(_forwarder, false) };
+                Interlocked.Increment(ref _traversalSelections);
+                // The unusable first entry checks that the node skips peers that cannot introduce the destination.
+                return new[] { destination, _traversal };
             }
         }
     }

@@ -23,7 +23,7 @@ namespace MajDHTNetwork.Node
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;
-        /// <summary>The registrations and forwarding sessions other nodes hold with this node.</summary>
+        /// <summary>The registrations other nodes hold with this node.</summary>
         private readonly HostedRegistry _hosted;
         /// <summary>The authenticated punched routes.</summary>
         private readonly DirectRouteTable _routes;
@@ -32,7 +32,7 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
-        /// <param name="hosted">The registrations and forwarding sessions other nodes hold with this node.</param>
+        /// <param name="hosted">The registrations other nodes hold with this node.</param>
         /// <param name="routes">The authenticated punched routes.</param>
         internal PunchSessions(PeerLink link, HostedRegistry hosted, DirectRouteTable routes)
         {

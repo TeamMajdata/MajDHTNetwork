@@ -14,14 +14,14 @@ using MajDHTNetwork.Transport;
 
 namespace MajDHTNetwork
 {
-    /// <summary>Runs an authenticated DHT participant, content provider and optional Traversal node or Forwarder.</summary>
+    /// <summary>Runs an authenticated DHT participant, content provider and optional Traversal node.</summary>
     public sealed class MajDHTNode : IDisposable, IAsyncDisposable
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
         /// <summary>The transmission statistics of contacted peers.</summary>
         private readonly PeerStatisticsStore _statistics;
-        /// <summary>The sessions this node keeps with Traversal nodes and Forwarders.</summary>
+        /// <summary>The sessions this node keeps with Traversal nodes.</summary>
         private readonly AssistantSessionTable _sessions;
         /// <summary>The authenticated punched routes.</summary>
         private readonly DirectRouteTable _routes;
@@ -37,7 +37,7 @@ namespace MajDHTNetwork
         private readonly PunchSessions _punches;
         /// <summary>The dial-back checks of this node's public reachability.</summary>
         private readonly ReachabilityChecker _reachability;
-        /// <summary>The registrations with Traversal nodes and Forwarders.</summary>
+        /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The negotiation of direct paths through a Traversal node.</summary>
         private readonly PunchCoordinator _punching;
@@ -97,8 +97,8 @@ namespace MajDHTNetwork
         public IReadOnlyList<DHTPeer> KnownPeers => _peers.RoutedPeers(NodeId, 4096).AsReadOnly();
 
         /// <summary>
-        /// Gets copies of the external addresses of this node, at most one per address family, as confirmed by Traversal nodes,
-        /// Forwarders and Hello responders in at least two distinct networks; empty until confirmed.
+        /// Gets copies of the external addresses of this node, at most one per address family, as confirmed by Traversal nodes and
+        /// Hello responders in at least two distinct networks; empty until confirmed.
         /// </summary>
         public IReadOnlyList<IPAddress> ExternalAddresses => _contact.ExternalAddresses;
 
@@ -170,10 +170,9 @@ namespace MajDHTNetwork
             _downloads = new BlockDownloader(link, requests, blocks, store);
             _downloader = new ContentDownloader(link, _index, _discovery, _replicator, _downloads);
             _dialBackService = new DialBackService(link, _peers, quota, requests);
-            var forwarding = new ForwardService(_context, hosted, _punches, _peers, requests);
             var traversal = new TraversalService(_context, hosted, _punches, _dialBackService, _reachability);
             var content = new ContentService(_context, _peers, _index, blocks);
-            _dispatcher = new RequestDispatcher(link, _peers, content, forwarding, traversal);
+            _dispatcher = new RequestDispatcher(link, _peers, content, traversal);
             _maintenance = new NodeMaintenance(_context, _contact, _index, _discovery, _reannouncer, _reachability);
         }
 
@@ -287,7 +286,7 @@ namespace MajDHTNetwork
         /// Adds the node listening at an address and port, for example one a user typed or the application learned through
         /// its own channel: sends a signed Hello request through the transport to try first and, when that fails, through
         /// the other transport at the same port, admits the authenticated responder to the routing table, registers with it
-        /// when it is a Traversal node or Forwarder and NAT traversal is enabled, and then discovers this node's neighbors through it.
+        /// when it is a Traversal node and NAT traversal is enabled, and then discovers this node's neighbors through it.
         /// </summary>
         /// <param name="endpoint">The unicast address and port the node listens on.</param>
         /// <param name="preferredTransport">
@@ -363,7 +362,7 @@ namespace MajDHTNetwork
         /// <summary>
         /// Restores a routing table exported by <see cref="ExportRoutingTable"/>: asks the saved endpoints for their current
         /// signed contacts, admits every node that still answers under its saved identity, registers with the answering
-        /// Traversal nodes and Forwarders when NAT traversal is enabled, and then discovers this node's current neighbors.
+        /// Traversal nodes when NAT traversal is enabled, and then discovers this node's current neighbors.
         /// Endpoints that no longer answer, or answer under another identity, are skipped.
         /// </summary>
         /// <param name="snapshot">The exported snapshot.</param>
@@ -395,22 +394,6 @@ namespace MajDHTNetwork
         public Task RegisterTraversalAsync(DHTPeer traversal, CancellationToken cancellationToken = default)
         {
             return _assistants.RegisterTraversalAsync(traversal, cancellationToken);
-        }
-
-        /// <summary>
-        /// Opens a forwarding session with a Forwarder over every common transport and keeps it alive until shutdown, so the
-        /// Forwarder can deliver traffic from other peers to this node at the endpoint it observed.
-        /// </summary>
-        /// <param name="forwarder">A Forwarder at the endpoints observed for it.</param>
-        /// <param name="cancellationToken">Cancels the initial session; successful sessions subsequently follow the node lifetime.</param>
-        /// <returns>Completion after at least one common transport has opened a session.</returns>
-        /// <exception cref="ArgumentException">The peer does not forward traffic or has no observed endpoint.</exception>
-        /// <exception cref="InvalidOperationException">The node is not running or NAT traversal is disabled.</exception>
-        /// <exception cref="IOException">No common transport opened a session or the Forwarder limit was reached.</exception>
-        /// <exception cref="OperationCanceledException">The session was cancelled.</exception>
-        public Task RegisterForwarderAsync(DHTPeer forwarder, CancellationToken cancellationToken = default)
-        {
-            return _assistants.RegisterForwarderAsync(forwarder, cancellationToken);
         }
 
         /// <summary>Asks a Traversal node to introduce this node and a peer, probes simultaneously, and retains an authenticated direct route. This node registers for the introduction itself and needs no maintained registration.</summary>
@@ -623,23 +606,21 @@ namespace MajDHTNetwork
             return _downloader.DownloadAsync(record, destination, expectedFileHash, cancellationToken);
         }
 
-        /// <summary>Downloads and authenticates one block directly or through a chosen Forwarder.</summary>
+        /// <summary>Downloads and authenticates one block directly or over a punched path.</summary>
         /// <param name="record">The trusted signed manifest.</param>
         /// <param name="provider">The final content provider at the endpoints observed for it.</param>
         /// <param name="index">The zero-based block index.</param>
-        /// <param name="forwarder">An optional Forwarder; null permits direct access with automatic assisted fallback.</param>
         /// <param name="cancellationToken">Cancels transfer.</param>
         /// <returns>The raw block after exact length, position and Merkle authentication.</returns>
         /// <exception cref="InvalidOperationException">A remote transfer was requested with the local Download capability disabled.</exception>
         /// <exception cref="ArgumentException">The record is a withdrawal.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The index is outside the signed file.</exception>
         /// <exception cref="InvalidDataException">The manifest or returned block is invalid.</exception>
-        /// <exception cref="IOException">The provider or Forwarder is unavailable.</exception>
+        /// <exception cref="IOException">The provider is unavailable.</exception>
         /// <exception cref="OperationCanceledException">Transfer was cancelled.</exception>
-        public Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTRecord record, DHTPeer provider, int index, DHTPeer? forwarder = null,
-            CancellationToken cancellationToken = default)
+        public Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTRecord record, DHTPeer provider, int index, CancellationToken cancellationToken = default)
         {
-            return _downloads.ReadBlockAsync(record, provider, index, forwarder, cancellationToken);
+            return _downloads.ReadBlockAsync(record, provider, index, cancellationToken);
         }
 
         /// <summary>Gets the statistics collected for one peer during this node's lifetime, including its per-route breakdown.</summary>

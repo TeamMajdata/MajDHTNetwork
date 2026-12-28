@@ -33,7 +33,7 @@ namespace MajDHTNetwork
         public DHTReachability Reachability => Contact.Reachability;
         /// <summary>Gets whether the owner observed an endpoint-dependent NAT mapping.</summary>
         public bool HasEndpointDependentMapping => Contact.HasEndpointDependentMapping;
-        /// <summary>Gets the Traversal and Forwarder nodes hinted by the contact.</summary>
+        /// <summary>Gets the Traversal nodes hinted by the contact.</summary>
         public IReadOnlyList<DHTPeer> Hints => Contact.Hints;
         /// <summary>Gets the owner's strictly increasing issue sequence.</summary>
         public long Sequence => Contact.Sequence;

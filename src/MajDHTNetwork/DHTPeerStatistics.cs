@@ -10,7 +10,7 @@ namespace MajDHTNetwork
     /// <remarks>
     /// A transmission is one send of a request directly to the peer, including every UDP retransmission and every TCP
     /// attempt; it is lost when no response arrives before the attempt timeout or the connection fails. Hole-punching and
-    /// dial-back probes are not counted, and requests forwarded through a relay count towards the relay.
+    /// dial-back probes are not counted.
     /// </remarks>
     public sealed class DHTPeerStatistics
     {

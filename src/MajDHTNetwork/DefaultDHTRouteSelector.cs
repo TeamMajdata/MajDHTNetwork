@@ -9,7 +9,7 @@ namespace MajDHTNetwork
 {
     /// <summary>
     /// The default route selection: the destination's observed endpoints, most recently observed first, then the destination's
-    /// hints before other routed Traversal and Forwarder nodes. Within each tier, routes and assistants with a lower measured
+    /// hinted Traversal nodes before other routed ones. Within each tier, routes and Traversal nodes with a lower measured
     /// packet loss rate come first, and equal rates keep their natural order.
     /// </summary>
     public sealed class DefaultDHTRouteSelector : IDHTRouteSelector
@@ -38,19 +38,21 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Lists the destination's hints, then at most <see cref="DHTRouteContext.MaxAssistedAttempts"/> assistants drawn from
-        /// the nearest twice that many routed assistants in random order, each group ordered by the assistants' measured packet
-        /// loss. Punching is requested from Traversal nodes unless the destination reported an endpoint-dependent mapping.
+        /// Lists the destination's hints, then at most <see cref="DHTRouteContext.MaxPunchAttempts"/> Traversal nodes drawn from
+        /// the nearest twice that many routed ones in random order, each group ordered by measured packet loss. Nothing is
+        /// listed when NAT traversal is disabled or the destination reported an endpoint-dependent mapping, which cannot be punched.
         /// </summary>
         /// <param name="destination">The destination, whose contact carries its hints.</param>
-        /// <param name="knownAssistants">Routed Traversal or Forwarder nodes, nearest to the destination first.</param>
+        /// <param name="knownTraversalNodes">Routed Traversal nodes, nearest to the destination first.</param>
         /// <param name="context">The local node's routing state and loss statistics.</param>
-        /// <returns>The assisted attempts in order.</returns>
-        public IReadOnlyList<DHTAssistedRoute> SelectAssistedRoutes(DHTPeer destination, IReadOnlyList<DHTPeer> knownAssistants, DHTRouteContext context)
+        /// <returns>The Traversal nodes in order.</returns>
+        public IReadOnlyList<DHTPeer> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext context)
         {
-            var result = new List<DHTAssistedRoute>();
+            if (!context.NatTraversalEnabled || destination.HasEndpointDependentMapping)
+            {
+                return Array.Empty<DHTPeer>();
+            }
             var selected = new HashSet<string>(StringComparer.Ordinal);
-            var punchable = context.NatTraversalEnabled && !destination.HasEndpointDependentMapping;
             var hints = new List<DHTPeer>();
             foreach (var hint in destination.Hints)
             {
@@ -59,40 +61,29 @@ namespace MajDHTNetwork
                     hints.Add(hint);
                 }
             }
-            foreach (var hint in OrderByLoss(hints, assistant => context.PacketLossRate(assistant.NodeId)))
-            {
-                result.Add(new DHTAssistedRoute(hint, punchable && IsTraversal(hint)));
-            }
+            var result = OrderByLoss(hints, traversal => context.PacketLossRate(traversal.NodeId));
             var routed = new List<DHTPeer>();
-            foreach (var assistant in knownAssistants)
+            foreach (var traversal in knownTraversalNodes)
             {
-                if (routed.Count >= context.MaxAssistedAttempts * 2)
+                if (routed.Count >= context.MaxPunchAttempts * 2)
                 {
                     break;
                 }
-                if (assistant.NodeId != destination.NodeId
-                    && (assistant.Capabilities & (DHTCapabilities.Traversal | DHTCapabilities.Forwarder)) != 0 && selected.Add(assistant.NodeId))
+                var canIntroduce = traversal.NodeId != destination.NodeId && (traversal.Capabilities & DHTCapabilities.Traversal) != 0;
+                if (canIntroduce && selected.Add(traversal.NodeId))
                 {
-                    routed.Add(assistant);
+                    routed.Add(traversal);
                 }
             }
             // Shuffling the nearest candidates before the stable loss ordering randomizes ties, so identities minted near a
-            // destination cannot predictably capture its assisted traffic.
+            // destination cannot predictably capture its introductions.
             Crypto.Shuffle(routed);
-            var ordered = OrderByLoss(routed, assistant => context.PacketLossRate(assistant.NodeId));
-            for (var index = 0; index < ordered.Count && index < context.MaxAssistedAttempts; index++)
+            var ordered = OrderByLoss(routed, traversal => context.PacketLossRate(traversal.NodeId));
+            for (var index = 0; index < ordered.Count && index < context.MaxPunchAttempts; index++)
             {
-                result.Add(new DHTAssistedRoute(ordered[index], punchable && IsTraversal(ordered[index])));
+                result.Add(ordered[index]);
             }
             return result;
-        }
-
-        /// <summary>Checks whether a peer coordinates hole punching.</summary>
-        /// <param name="peer">The peer.</param>
-        /// <returns>Whether it advertises the Traversal capability.</returns>
-        private static bool IsTraversal(DHTPeer peer)
-        {
-            return (peer.Capabilities & DHTCapabilities.Traversal) != 0;
         }
 
         /// <summary>Stably orders items by ascending loss rate, so equal rates keep their original order.</summary>

@@ -56,7 +56,7 @@ namespace MajDHTNetwork
         public int LookupParallelism { get; set; } = 3;
         /// <summary>Gets or sets the maximum distinct peers queried during one lookup.</summary>
         public int MaxLookupQueries { get; set; } = 64;
-        /// <summary>Gets or sets the maximum simultaneous incoming requests and relay forwards.</summary>
+        /// <summary>Gets or sets the maximum simultaneous incoming requests.</summary>
         public int MaxConcurrentRequests { get; set; } = 32;
         /// <summary>Gets or sets the maximum locally indexed publication records.</summary>
         public int MaxRecords { get; set; } = 1024;
@@ -81,7 +81,7 @@ namespace MajDHTNetwork
         public int MaxConcurrentBlockRequests { get; set; } = 8;
         /// <summary>Gets or sets the maximum block requests one download keeps in flight to a single provider, from 1 to 16.</summary>
         public int MaxBlockRequestsPerPeer { get; set; } = 2;
-        /// <summary>Gets or sets the timeout for each transport attempt, including a relay response.</summary>
+        /// <summary>Gets or sets the timeout for each transport attempt.</summary>
         public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(5);
         /// <summary>Gets or sets the total UDP transmissions per request, including the first transmission.</summary>
         public int UdpAttempts { get; set; } = 3;
@@ -101,8 +101,8 @@ namespace MajDHTNetwork
         /// </summary>
         public TimeSpan RepublishInterval { get; set; } = TimeSpan.FromMinutes(30);
         /// <summary>
-        /// Gets or sets whether this node registers with Traversal nodes, opens forwarding sessions with Forwarders, checks its
-        /// reachability and attempts assisted direct connections.
+        /// Gets or sets whether this node registers with Traversal nodes, checks its reachability and attempts assisted direct
+        /// connections.
         /// </summary>
         public bool EnableNatTraversal { get; set; } = true;
         /// <summary>Gets or sets the total budget for an assisted direct connection or dial-back, from 50 milliseconds to two minutes.</summary>
@@ -110,8 +110,8 @@ namespace MajDHTNetwork
         /// <summary>Gets or sets the interval for refreshing mappings and receiving introductions, from 50 milliseconds to one minute.</summary>
         public TimeSpan NatPollInterval { get; set; } = TimeSpan.FromSeconds(1);
         /// <summary>
-        /// Gets or sets the lease of a traversal registration or forwarding session hosted by this node, at least three poll
-        /// intervals and at most five minutes.
+        /// Gets or sets the lease of a traversal registration hosted by this node, at least three poll intervals and at most
+        /// five minutes.
         /// </summary>
         public TimeSpan NatRegistrationLifetime { get; set; } = TimeSpan.FromSeconds(30);
         /// <summary>
@@ -124,14 +124,11 @@ namespace MajDHTNetwork
         /// <summary>Gets or sets the interval between reachability dial-back checks, from one minute to one day.</summary>
         public TimeSpan ReachabilityCheckInterval { get; set; } = TimeSpan.FromMinutes(30);
         /// <summary>
-        /// Gets or sets the maximum traversal registrations and, separately, forwarding sessions hosted by this node, and the
-        /// maximum retained direct routes.
+        /// Gets or sets the maximum traversal registrations hosted by this node, and the maximum retained direct routes.
         /// </summary>
         public int MaxNatRegistrations { get; set; } = 256;
         /// <summary>Gets or sets the maximum Traversal nodes this node stays registered with, from one to sixteen.</summary>
         public int MaxTraversalNodes { get; set; } = 4;
-        /// <summary>Gets or sets the maximum Forwarders this node keeps forwarding sessions with, from one to sixteen.</summary>
-        public int MaxForwarders { get; set; } = 4;
         /// <summary>Gets or sets the standard logger used by node services; defaults to a disabled logger.</summary>
         public ILogger Logger { get; set; } = NullLogger.Instance;
 
@@ -234,12 +231,12 @@ namespace MajDHTNetwork
             return hasInvalidTimeout || hasInvalidPoll || hasInvalidRegistration || hasInvalidUpkeep;
         }
 
-        /// <summary>Checks the hosted registration, Traversal node and Forwarder limits.</summary>
+        /// <summary>Checks the hosted registration and Traversal node limits.</summary>
         /// <returns>Whether any of these limits is out of range.</returns>
         private bool HasInvalidTraversalLimits()
         {
             var hasInvalidRegistrations = IsOutside(MaxNatRegistrations, 1, 65536);
-            var hasInvalidAssistants = IsOutside(MaxTraversalNodes, 1, 16) || IsOutside(MaxForwarders, 1, 16);
+            var hasInvalidAssistants = IsOutside(MaxTraversalNodes, 1, 16);
             return hasInvalidRegistrations || hasInvalidAssistants;
         }
 

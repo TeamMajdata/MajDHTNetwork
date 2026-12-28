@@ -13,20 +13,20 @@ namespace MajDHTNetwork.Tests
     /// <summary>Checks the signed contact rules for reachability and hints, the observed-endpoint encoding and Hello envelopes.</summary>
     public sealed class ContactTests
     {
-        /// <summary>Round-trips a private contact whose lease is bounded by its hinted Forwarder, kept at the owner's observed endpoints.</summary>
+        /// <summary>Round-trips a private contact whose lease is bounded by its hinted Traversal node, kept at the owner's observed endpoints.</summary>
         [Fact]
         public void PrivateContactsCarryHintsWithObservedEndpointsAndBoundedLeases()
         {
-            var forwarder = PublicAssistant(IPAddress.Parse("203.0.113.10"), DHTCapabilities.Forwarder, TimeSpan.FromHours(2));
+            var traversal = PublicAssistant(IPAddress.Parse("203.0.113.10"), DHTCapabilities.Traversal, TimeSpan.FromHours(2));
             var identity = new DHTIdentity();
-            var contact = DHTContact.Create(identity, DHTCapabilities.Provide, DHTReachability.Private, true, new[] { forwarder }, TimeSpan.FromDays(1));
+            var contact = DHTContact.Create(identity, DHTCapabilities.Provide, DHTReachability.Private, true, new[] { traversal }, TimeSpan.FromDays(1));
             var parsed = new DHTContact(contact.Encoded.ToArray());
             Assert.Equal(DHTReachability.Private, parsed.Reachability);
             Assert.True(parsed.HasEndpointDependentMapping);
             var hint = Assert.Single(parsed.Hints);
-            Assert.Equal(forwarder.NodeId, hint.NodeId);
-            Assert.True(hint.SameEndpoints(forwarder), "A hint must carry the endpoints the owner observed for the assistant.");
-            Assert.True(parsed.ExpiresAt <= forwarder.ExpiresAt, "A contact must not outlive its hints.");
+            Assert.Equal(traversal.NodeId, hint.NodeId);
+            Assert.True(hint.SameEndpoints(traversal), "A hint must carry the endpoints the owner observed for the assistant.");
+            Assert.True(parsed.ExpiresAt <= traversal.ExpiresAt, "A contact must not outlive its hints.");
             Assert.True(contact.SameAdvertisement(parsed), "Parsing must preserve the advertisement.");
             Assert.True(DHTContact.Create(identity, DHTCapabilities.Download).Sequence > parsed.Sequence,
                 "Each newly signed contact must supersede earlier contacts.");
@@ -37,57 +37,57 @@ namespace MajDHTNetwork.Tests
         public void ReachabilityStatesRequireMatchingHints()
         {
             var identity = new DHTIdentity();
-            var forwarder = PublicAssistant(IPAddress.Parse("203.0.113.10"), DHTCapabilities.Forwarder, TimeSpan.FromHours(2));
-            var traversal = PublicAssistant(IPAddress.Parse("203.0.113.11"), DHTCapabilities.Traversal, TimeSpan.FromHours(2));
+            var first = PublicAssistant(IPAddress.Parse("203.0.113.10"), DHTCapabilities.Traversal, TimeSpan.FromHours(2));
+            var second = PublicAssistant(IPAddress.Parse("203.0.113.11"), DHTCapabilities.Traversal, TimeSpan.FromHours(2));
             var none = Array.Empty<DHTPeer>();
-            // A private node is reached only with the help of an assistant, so it must name at least one.
+            // A private node is reached only by hole punching, so it must name a Traversal node that can introduce it.
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, none,
                 TimeSpan.FromHours(1)));
-            Assert.Single(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { traversal },
+            Assert.Single(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { first },
                 TimeSpan.FromHours(1)).Hints);
-            var mixed = DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { traversal, forwarder },
+            var both = DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { first, second },
                 TimeSpan.FromHours(1));
-            Assert.Equal(2, mixed.Hints.Count);
+            Assert.Equal(2, both.Hints.Count);
             Assert.Empty(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Unknown, false, none, TimeSpan.FromHours(1)).Hints);
-            Assert.Single(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Unknown, false, new[] { traversal }, TimeSpan.FromHours(1)).Hints);
+            Assert.Single(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Unknown, false, new[] { first }, TimeSpan.FromHours(1)).Hints);
             Assert.Empty(DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Public, false, none, TimeSpan.FromHours(1)).Hints);
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, (DHTReachability)3, false, none,
                 TimeSpan.FromHours(1)));
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Unknown, false,
-                new[] { forwarder, forwarder }, TimeSpan.FromHours(1)));
+                new[] { first, first }, TimeSpan.FromHours(1)));
             var four = new[]
             {
-                forwarder, traversal, PublicAssistant(IPAddress.Parse("203.0.113.12"), DHTCapabilities.Forwarder, TimeSpan.FromHours(2)),
-                PublicAssistant(IPAddress.Parse("203.0.113.13"), DHTCapabilities.Forwarder, TimeSpan.FromHours(2))
+                first, second, PublicAssistant(IPAddress.Parse("203.0.113.12"), DHTCapabilities.Traversal, TimeSpan.FromHours(2)),
+                PublicAssistant(IPAddress.Parse("203.0.113.13"), DHTCapabilities.Traversal, TimeSpan.FromHours(2))
             };
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Unknown, false, four,
                 TimeSpan.FromHours(1)));
         }
 
-        /// <summary>Accepts only public Traversal or Forwarder nodes with an observed endpoint and without nested hints as hints.</summary>
+        /// <summary>Accepts only public Traversal nodes with an observed endpoint and without nested hints as hints.</summary>
         [Fact]
         public void HintsMustBePublicAssistantsWithEndpointsAndWithoutNestedHints()
         {
             var identity = new DHTIdentity();
             var none = Array.Empty<DHTPeer>();
-            var unknownForwarder = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("203.0.113.11"), 1, 0, DHTCapabilities.Forwarder);
+            var unknownTraversal = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("203.0.113.11"), 1, 0, DHTCapabilities.Traversal);
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false,
-                new[] { unknownForwarder }, TimeSpan.FromHours(1)));
+                new[] { unknownTraversal }, TimeSpan.FromHours(1)));
             var publicDownloader = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Download, DHTReachability.Public, false, none,
                 TimeSpan.FromHours(1)), new[] { new DHTEndpoint(IPAddress.Parse("203.0.113.12"), 1, 0) });
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false,
                 new[] { publicDownloader }, TimeSpan.FromHours(1)));
-            var withoutEndpoints = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Forwarder, DHTReachability.Public, false, none,
+            var withoutEndpoints = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Traversal, DHTReachability.Public, false, none,
                 TimeSpan.FromHours(1)), Array.Empty<DHTEndpoint>());
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false,
                 new[] { withoutEndpoints }, TimeSpan.FromHours(1)));
-            var inner = PublicAssistant(IPAddress.Parse("203.0.113.13"), DHTCapabilities.Forwarder, TimeSpan.FromHours(1));
-            var nested = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Forwarder, DHTReachability.Public, false, new[] { inner },
+            var inner = PublicAssistant(IPAddress.Parse("203.0.113.13"), DHTCapabilities.Traversal, TimeSpan.FromHours(1));
+            var nested = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Traversal, DHTReachability.Public, false, new[] { inner },
                 TimeSpan.FromHours(1)), new[] { new DHTEndpoint(IPAddress.Parse("203.0.113.14"), 1, 0) });
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false,
                 new[] { nested }, TimeSpan.FromHours(1)));
             // A hint that expires before the owner shortens the owner's lease instead of failing.
-            var shortLived = PublicAssistant(IPAddress.Parse("203.0.113.15"), DHTCapabilities.Forwarder, TimeSpan.FromMinutes(10));
+            var shortLived = PublicAssistant(IPAddress.Parse("203.0.113.15"), DHTCapabilities.Traversal, TimeSpan.FromMinutes(10));
             var owner = DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Private, false, new[] { shortLived }, TimeSpan.FromHours(1));
             Assert.True(owner.ExpiresAt <= shortLived.ExpiresAt, "The owner's lease must end with its hint.");
         }

@@ -194,7 +194,7 @@ namespace MajDHTNetwork.Tests
         }
 
         /// <summary>
-        /// A forged private contact that names a genuine public Forwarder as its hint cannot make that Forwarder relay to an
+        /// A forged private contact that names a genuine public Traversal node as its hint cannot make that node introduce an
         /// unknown destination, and the request fails promptly.
         /// </summary>
         /// <returns>Completion after the bounded failure.</returns>
@@ -203,51 +203,19 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var forwarder = new MajDHTNode(NodeOptions("127.0.0.1", DHTCapabilities.Traversal | DHTCapabilities.Forwarder, advertise: true));
+            await using var traversal = new MajDHTNode(NodeOptions("127.0.0.1", DHTCapabilities.Traversal, advertise: true));
             await using var client = new MajDHTNode(NodeOptions("127.0.0.2", DHTCapabilities.Download, advertise: false));
-            await Task.WhenAll(forwarder.StartAsync(token), client.StartAsync(token));
-            await client.JoinAsync(forwarder.LocalPeer, token);
+            await Task.WhenAll(traversal.StartAsync(token), client.StartAsync(token));
+            await client.JoinAsync(traversal.LocalPeer, token);
             var forger = new DHTIdentity();
-            var forged = new DHTPeer(DHTContact.Create(forger, DHTCapabilities.Provide, DHTReachability.Private, false, new[] { forwarder.LocalPeer },
+            var forged = new DHTPeer(DHTContact.Create(forger, DHTCapabilities.Provide, DHTReachability.Private, false, new[] { traversal.LocalPeer },
                 TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
             var content = new byte[] { 1, 2, 3 };
             var record = DHTRecord.Create(forger, "forged", Crypto.Hex(Crypto.Hash(content)), Crypto.Hex(MerkleTree.Leaf(content)),
                 content.Length, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
             var started = DateTimeOffset.UtcNow;
             await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(record, forged, 0, cancellationToken: token));
-            Assert.True(DateTimeOffset.UtcNow - started < TimeSpan.FromSeconds(10), "The failed assisted route must not stall the request.");
-        }
-
-        /// <summary>
-        /// Only a Forwarder may deliver a relayed envelope, and a delivered request never teaches the destination an endpoint
-        /// for its origin, so the origin stays out of the routing table while its inner reply still reaches it.
-        /// </summary>
-        /// <returns>Completion after the rejected and the accepted delivery.</returns>
-        [Fact]
-        public async Task DeliveredRequestsNeverRevealTheOriginsEndpoint()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var token = deadline.Token;
-            await using var node = new MajDHTNode(NodeOptions("127.0.0.1", DHTCapabilities.Download, advertise: false));
-            await node.StartAsync(token);
-            await using var forwarder = new ScriptedPeer(IPAddress.Parse("127.0.0.6"), DHTCapabilities.Forwarder);
-            await using var impostor = new ScriptedPeer(IPAddress.Parse("127.0.0.7"), DHTCapabilities.Download, DHTReachability.Unknown);
-            var origin = new DHTIdentity();
-            var originContact = DHTContact.Create(origin, DHTCapabilities.Download);
-            var inner = new Packet(originContact, Crypto.Random(16), (byte)Operation.Ping, ReadOnlyMemory<byte>.Empty).Seal(origin, node.LocalPeer);
-            using var deliver = new Wire();
-            ForwardMessage.WriteDeliverRequest(deliver, inner);
-            Assert.Equal(1, (await impostor.SendAsync(node.LocalPeer, Operation.Forward, deliver.ToArray(), token)).Status);
-            var delivered = await forwarder.SendAsync(node.LocalPeer, Operation.Forward, deliver.ToArray(), token);
-            Assert.Equal(0, delivered.Status);
-            using var result = new Wire(delivered.Result);
-            var reply = Packet.Open(origin, ForwardMessage.ReadEnvelopeResponse(result).ToArray());
-            Assert.Equal(node.NodeId, reply.Sender.NodeId);
-            Assert.Equal((byte)((byte)Operation.Ping | 128), reply.Kind);
-            ResponseStatus.ReadResult(reply.Body);
-            await Task.Delay(TimeSpan.FromSeconds(1), token);
-            Assert.DoesNotContain(node.KnownPeers, peer => peer.NodeId == originContact.NodeId);
-            Assert.Null(node.GetPeerStatistics(originContact.NodeId));
+            Assert.True(DateTimeOffset.UtcNow - started < TimeSpan.FromSeconds(10), "The failed introduction must not stall the request.");
         }
 
         /// <summary>

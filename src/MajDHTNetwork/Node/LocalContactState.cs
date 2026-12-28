@@ -15,7 +15,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The sessions this node keeps with Traversal nodes and Forwarders.</summary>
+        /// <summary>The sessions this node keeps with Traversal nodes.</summary>
         private readonly AssistantSessionTable _sessions;
         /// <summary>Announces a changed advertisement; called under the state lock.</summary>
         private readonly Action _contactChanged;
@@ -23,7 +23,7 @@ namespace MajDHTNetwork.Node
         private readonly Action _externalAddressChanged;
         /// <summary>The lease of a public contact.</summary>
         private static readonly TimeSpan s_publicContactLifetime = TimeSpan.FromDays(1);
-        /// <summary>The lease of a contact whose reachability is unknown or that depends on hinted forwarders.</summary>
+        /// <summary>The lease of a contact whose reachability is unknown or that depends on hinted Traversal nodes.</summary>
         private static readonly TimeSpan s_unverifiedContactLifetime = TimeSpan.FromHours(1);
         /// <summary>How long an observed endpoint counts towards the external-address vote.</summary>
         private static readonly TimeSpan s_observationLifetime = TimeSpan.FromMinutes(10);
@@ -77,7 +77,7 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Creates a state without a contact or evidence.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
-        /// <param name="sessions">The sessions this node keeps with Traversal nodes and Forwarders.</param>
+        /// <param name="sessions">The sessions this node keeps with Traversal nodes.</param>
         /// <param name="contactChanged">Called under the state lock after the advertisement of an existing contact changed.</param>
         /// <param name="externalAddressChanged">Called under the state lock after a confirmed external address was replaced.</param>
         internal LocalContactState(NodeContext context, AssistantSessionTable sessions, Action contactChanged, Action externalAddressChanged)
@@ -218,7 +218,7 @@ namespace MajDHTNetwork.Node
                 }
                 catch (InvalidDataException) when (hints.Count > 1)
                 {
-                    // Unusually long hinted contacts can exceed the payload limit; one hint always fits, and forwarders come first.
+                    // Unusually long hinted contacts can exceed the payload limit; one hint always fits.
                     hints.RemoveAt(hints.Count - 1);
                 }
             }
@@ -243,7 +243,7 @@ namespace MajDHTNetwork.Node
             return false;
         }
 
-        /// <summary>Selects public assistants with live sessions as hints: Forwarders first, preferring distinct networks.</summary>
+        /// <summary>Selects public Traversal nodes with live sessions as hints, preferring distinct networks.</summary>
         /// <returns>At most three hints.</returns>
         /// <remarks>The caller must hold the state lock.</remarks>
         private List<DHTPeer> HintsLocked()

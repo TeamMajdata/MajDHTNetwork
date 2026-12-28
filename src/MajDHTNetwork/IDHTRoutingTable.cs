@@ -32,7 +32,7 @@ namespace MajDHTNetwork
         /// The endpoint at which the node itself exchanged an authenticated packet with the contact: the source of an inbound
         /// request answered by a direct Ping, or the destination that answered a request. It is merged into the contact's known
         /// endpoints and its address counts towards the per-network admission limits. Null when the exchange proved no endpoint,
-        /// such as a response relayed by a Forwarder.
+        /// such as a response over a punched route.
         /// </param>
         void Observe(DHTContact contact, DHTEndpoint? observed);
 

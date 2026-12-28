@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -64,10 +65,11 @@ namespace MajDHTNetwork.Node
         /// <summary>Caches an announced record together with the claim of its provider.</summary>
         /// <param name="packet">The authenticated announcement.</param>
         /// <param name="request">The operation arguments.</param>
-        /// <param name="origin">The transport, socket source and delivering Forwarder of the request.</param>
+        /// <param name="transport">The receiving transport.</param>
+        /// <param name="source">The socket source endpoint, at which the provider was observed.</param>
         /// <exception cref="IOException">The record quota is full.</exception>
         /// <exception cref="InvalidDataException">The record is malformed, expired, superseded or announced without the Provide capability.</exception>
-        internal void DispatchStore(Packet packet, Wire request, RequestOrigin origin)
+        internal void DispatchStore(Packet packet, Wire request, DHTTransport transport, IPEndPoint source)
         {
             var record = StoreMessage.ReadRequest(request);
             // A withdrawal is signed by its publisher and claims no content, so any node may replicate it.
@@ -75,21 +77,8 @@ namespace MajDHTNetwork.Node
             {
                 throw new InvalidDataException("A provider capability is required to announce content.");
             }
-            // A forwarded announcement reveals no endpoint of the provider; its forwarder's network counts towards the limit.
-            DHTPeer? provider;
-            if (record.IsWithdrawn)
-            {
-                provider = null;
-            }
-            else if (origin.IsDirect)
-            {
-                provider = DHTPeer.Observed(packet.Sender, origin.Transport, origin.Endpoint);
-            }
-            else
-            {
-                provider = new DHTPeer(packet.Sender, Array.Empty<DHTEndpoint>());
-            }
-            _index.CacheRecord(record, provider, origin.Endpoint.Address);
+            var provider = record.IsWithdrawn ? null : DHTPeer.Observed(packet.Sender, transport, source);
+            _index.CacheRecord(record, provider, source.Address);
         }
 
         /// <summary>Serves one block of locally available content.</summary>

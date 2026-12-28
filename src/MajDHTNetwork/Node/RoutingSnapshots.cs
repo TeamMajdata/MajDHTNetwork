@@ -20,7 +20,7 @@ namespace MajDHTNetwork.Node
         private readonly PeerDirectory _peers;
         /// <summary>The bootstrap and iterative lookups.</summary>
         private readonly PeerDiscovery _discovery;
-        /// <summary>The registrations with Traversal nodes and Forwarders.</summary>
+        /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The maximum contacts in a routing snapshot: the largest possible routing table.</summary>
         private const int MaxSnapshotContacts = 4096;
@@ -36,7 +36,7 @@ namespace MajDHTNetwork.Node
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
         /// <param name="discovery">The bootstrap and iterative lookups.</param>
-        /// <param name="assistants">The registrations with Traversal nodes and Forwarders.</param>
+        /// <param name="assistants">The registrations with Traversal nodes.</param>
         internal RoutingSnapshots(NodeContext context, PeerDirectory peers, PeerDiscovery discovery, AssistantClient assistants)
         {
             _context = context;
@@ -119,7 +119,7 @@ namespace MajDHTNetwork.Node
                     {
                         var peer = await _discovery.HelloAtAsync(transport, new IPEndPoint(endpoint.NetworkAddress, port), contact.NodeId, cancellationToken)
                             .ConfigureAwait(false);
-                        await _assistants.RegisterBootstrapAssistantsAsync(peer, cancellationToken).ConfigureAwait(false);
+                        await _assistants.RegisterBootstrapAssistantAsync(peer, cancellationToken).ConfigureAwait(false);
                         return true;
                     }
                     catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is OperationCanceledException)

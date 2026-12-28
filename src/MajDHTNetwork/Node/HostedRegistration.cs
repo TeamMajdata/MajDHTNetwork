@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Owns a registrant's mutable lease and bounded transport inboxes in a hosted registry.</summary>
+    /// <summary>Owns a registrant's mutable lease and bounded transport inboxes with this Traversal node.</summary>
     internal sealed class HostedRegistration
     {
         /// <summary>Gets or sets the latest signed registrant contact.</summary>

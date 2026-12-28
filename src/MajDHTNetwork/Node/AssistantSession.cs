@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Owns this node's ongoing session with one Traversal node or Forwarder.</summary>
+    /// <summary>Owns this node's ongoing session with one Traversal node.</summary>
     internal sealed class AssistantSession
     {
         /// <summary>Gets or sets the assistant with its latest authenticated contact.</summary>

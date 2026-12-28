@@ -43,20 +43,20 @@ namespace MajDHTNetwork.Tests
             Assert.Contains(client.PeerStatistics, entry => entry.NodeId == server.NodeId);
         }
 
-        /// <summary>Puts lower-loss routes and Forwarders first within the same tier of the default selector.</summary>
+        /// <summary>Puts lower-loss routes and Traversal nodes first within the same tier of the default selector.</summary>
         [Fact]
-        public void DefaultSelectorRanksRoutesAndForwardersByPacketLoss()
+        public void DefaultSelectorRanksRoutesAndTraversalNodesByPacketLoss()
         {
             var destination = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Public, false,
                 Array.Empty<DHTPeer>(), TimeSpan.FromHours(1)), new[] { new DHTEndpoint(IPAddress.Parse("203.0.113.2"), 1000, 2000) });
-            var lossyForwarder = PublicForwarder("203.0.113.10");
-            var cleanForwarder = PublicForwarder("203.0.113.11");
+            var lossyTraversal = PublicTraversal("203.0.113.10");
+            var cleanTraversal = PublicTraversal("203.0.113.11");
             var tcp = new IPEndPoint(IPAddress.Parse("203.0.113.2"), 1000);
             var statistics = new Dictionary<string, DHTPeerStatistics>
             {
                 [destination.NodeId] = new DHTPeerStatistics(destination.NodeId, 10, 5, DateTimeOffset.UtcNow,
                     new[] { new DHTRouteStatistics(tcp, DHTTransport.Tcp, 10, 5, DateTimeOffset.UtcNow) }),
-                [lossyForwarder.NodeId] = new DHTPeerStatistics(lossyForwarder.NodeId, 10, 9, DateTimeOffset.UtcNow, Array.Empty<DHTRouteStatistics>())
+                [lossyTraversal.NodeId] = new DHTPeerStatistics(lossyTraversal.NodeId, 10, 9, DateTimeOffset.UtcNow, Array.Empty<DHTRouteStatistics>())
             };
             var context = new DHTRouteContext(DHTTransport.Tcp, true, Array.Empty<string>(), 8,
                 nodeId => statistics.TryGetValue(nodeId, out var entry) ? entry : null);
@@ -65,9 +65,9 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(DHTTransport.Udp, routes[0].Transport);
             Assert.Equal(DHTTransport.Tcp, routes[1].Transport);
             Assert.Equal(0.5, context.PacketLossRate(destination.NodeId, routes[1]));
-            var assisted = selector.SelectAssistedRoutes(destination, new[] { lossyForwarder, cleanForwarder }, context);
-            Assert.Equal(cleanForwarder.NodeId, assisted[0].Assistant.NodeId);
-            Assert.Equal(lossyForwarder.NodeId, assisted[1].Assistant.NodeId);
+            var selected = selector.SelectTraversalNodes(destination, new[] { lossyTraversal, cleanTraversal }, context);
+            Assert.Equal(cleanTraversal.NodeId, selected[0].NodeId);
+            Assert.Equal(lossyTraversal.NodeId, selected[1].NodeId);
         }
 
         /// <summary>Downloads one file from two providers concurrently while respecting the per-provider request limit.</summary>
@@ -121,12 +121,12 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { MaxBlockRequestsPerPeer = 17 }.Snapshot());
         }
 
-        /// <summary>Creates a public Forwarder observed at one endpoint.</summary>
+        /// <summary>Creates a public Traversal node observed at one endpoint.</summary>
         /// <param name="address">The observed address.</param>
-        /// <returns>The Forwarder.</returns>
-        private static DHTPeer PublicForwarder(string address)
+        /// <returns>The Traversal node.</returns>
+        private static DHTPeer PublicTraversal(string address)
         {
-            return new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Forwarder, DHTReachability.Public, false, Array.Empty<DHTPeer>(),
+            return new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Traversal, DHTReachability.Public, false, Array.Empty<DHTPeer>(),
                 TimeSpan.FromHours(2)), new[] { new DHTEndpoint(IPAddress.Parse(address), 42000, 0) });
         }
 

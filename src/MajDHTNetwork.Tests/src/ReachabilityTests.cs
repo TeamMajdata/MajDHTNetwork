@@ -44,22 +44,19 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>
         /// Marks a node private after dial-backs from two Traversal node networks time out, excludes it from routing tables and
-        /// downloads from it through the hinted node that forwards; the hinted Traversal-only node is skipped.
+        /// downloads from it over a path punched through its hinted Traversal nodes.
         /// </summary>
-        /// <returns>Completion after the verified download through the hinted Forwarder.</returns>
+        /// <returns>Completion after the verified download over the punched path.</returns>
         [Fact]
         public async Task FailedDialBacksMakeAPrivateNodeReachableThroughHints()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
             await using var first = new MajDHTNode(Options("127.0.0.1", DHTTransport.Tcp, DHTCapabilities.Traversal, publiclyReachable: true));
-            await using var second = new MajDHTNode(Options("127.0.0.4", DHTTransport.Tcp, DHTCapabilities.Traversal | DHTCapabilities.Forwarder,
-                publiclyReachable: true));
+            await using var second = new MajDHTNode(Options("127.0.0.4", DHTTransport.Tcp, DHTCapabilities.Traversal, publiclyReachable: true));
             await using var owner = new MajDHTNode(Options("127.0.0.2", DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide,
                 publiclyReachable: false));
-            var clientOptions = Options("127.0.0.1", DHTTransport.Tcp, DHTCapabilities.Download, publiclyReachable: false);
-            clientOptions.EnableNatTraversal = false;
-            await using var client = new MajDHTNode(clientOptions);
+            await using var client = new MajDHTNode(Options("127.0.0.1", DHTTransport.Tcp, DHTCapabilities.Download, publiclyReachable: false));
             await Task.WhenAll(first.StartAsync(token), second.StartAsync(token), owner.StartAsync(token), client.StartAsync(token));
             await using var helper = await SilentHelper.StartAsync(IPAddress.Parse("127.0.0.3"), token);
             await helper.PingAsync(first.LocalPeer, token);
@@ -71,7 +68,7 @@ namespace MajDHTNetwork.Tests
             Assert.True(helper.Delegations >= 2, "Each Traversal node must delegate the dial-back to an independent helper.");
             Assert.Equal(2, contact.Hints.Count);
             Assert.All(contact.Hints, hint => Assert.NotEmpty(hint.Endpoints));
-            Assert.Contains(contact.Hints, hint => hint.NodeId == second.NodeId && (hint.Capabilities & DHTCapabilities.Forwarder) != 0);
+            Assert.Contains(contact.Hints, hint => hint.NodeId == second.NodeId);
             Assert.Equal(IPAddress.Parse("127.0.0.2"), Assert.Single(owner.ExternalAddresses));
             await WaitUntilAsync(() => !Contains(first.KnownPeers, owner.NodeId), token);
             var content = Crypto.Random(20000);
@@ -80,7 +77,7 @@ namespace MajDHTNetwork.Tests
             await client.JoinAsync(first.LocalPeer, token);
             using var destination = new MemoryStream();
             await client.DownloadAsync(record.Key, destination, record.FileHash, token);
-            Assert.True(TestSupport.BytesEqual(content, destination.ToArray()), "The hinted Forwarder must deliver the verified file.");
+            Assert.True(TestSupport.BytesEqual(content, destination.ToArray()), "The punched path must deliver the verified file.");
             Assert.False(Contains(client.KnownPeers, owner.NodeId), "A private node must never enter routing tables.");
         }
 

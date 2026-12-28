@@ -133,7 +133,7 @@ namespace MajDHTNetwork.Node
                     try
                     {
                         // The manifest, index and capability were validated once by DownloadAsync, whose lifetime this token links.
-                        bytes = await _downloads.ReadBlockCoreAsync(_record, lease.Value.Provider.Peer, lease.Value.Index, null, token)
+                        bytes = await _downloads.ReadBlockCoreAsync(_record, lease.Value.Provider.Peer, lease.Value.Index, token)
                             .ConfigureAwait(false);
                     }
                     catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))

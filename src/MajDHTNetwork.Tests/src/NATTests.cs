@@ -66,7 +66,7 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>
         /// Reaches a private provider through a Traversal node known only from the provider's hints while every session slot of
-        /// the client is taken and no Forwarder is available.
+        /// the client is taken, because no node relays traffic between them.
         /// </summary>
         /// <param name="transport">The only transport enabled on every node.</param>
         /// <returns>Completion after the verified block arrived over the punched path.</returns>
@@ -95,6 +95,31 @@ namespace MajDHTNetwork.Tests
             var hidden = new DHTPeer(DHTContact.Create(identity, DHTCapabilities.Provide, DHTReachability.Private, false, new[] { hinted.LocalPeer },
                 TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
             var block = await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token);
+            Assert.Equal(content, block.ToArray());
+        }
+
+        /// <summary>Recovers a provider without hints, known at a stale endpoint, by punching through a routed Traversal node.</summary>
+        /// <param name="transport">The only transport enabled on every node.</param>
+        /// <returns>Completion after the verified block arrived over the punched path.</returns>
+        [Theory]
+        [InlineData(DHTTransport.Tcp)]
+        [InlineData(DHTTransport.Udp)]
+        public async Task StaleEndpointsAreRecoveredThroughRoutedTraversalNodes(DHTTransport transport)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var token = deadline.Token;
+            await using var traversal = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
+            await using var provider = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var client = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await Task.WhenAll(traversal.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
+            var content = Crypto.Random(4000);
+            using var source = new MemoryStream(content);
+            var record = await provider.PublishAsync("nat/stale", source, cancellationToken: token);
+            var stale = Hidden(provider);
+            Assert.Empty(stale.Hints);
+            await provider.JoinAsync(traversal.LocalPeer, token);
+            await client.JoinAsync(traversal.LocalPeer, token);
+            var block = await client.ReadBlockAsync(record, stale, 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
         }
 
@@ -267,8 +292,6 @@ namespace MajDHTNetwork.Tests
         [InlineData(nameof(DHTNodeOptions.MaxNatRegistrations), 65537)]
         [InlineData(nameof(DHTNodeOptions.MaxTraversalNodes), 0)]
         [InlineData(nameof(DHTNodeOptions.MaxTraversalNodes), 17)]
-        [InlineData(nameof(DHTNodeOptions.MaxForwarders), 0)]
-        [InlineData(nameof(DHTNodeOptions.MaxForwarders), 17)]
         [InlineData(nameof(DHTNodeOptions.NatKeepAliveInterval), 49)]
         [InlineData(nameof(DHTNodeOptions.NatKeepAliveInterval), 25001)]
         public void InvalidNatLimitsAreRejected(string option, int value)
@@ -293,9 +316,6 @@ namespace MajDHTNetwork.Tests
                     break;
                 case nameof(DHTNodeOptions.MaxTraversalNodes):
                     options.MaxTraversalNodes = value;
-                    break;
-                case nameof(DHTNodeOptions.MaxForwarders):
-                    options.MaxForwarders = value;
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(option));

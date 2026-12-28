@@ -10,7 +10,7 @@ using MajDHTNetwork.Transport;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Selects reachable endpoints of Traversal nodes and Forwarders and sends them pinned, authenticated requests.</summary>
+    /// <summary>Selects reachable endpoints of Traversal nodes and sends them pinned, authenticated requests.</summary>
     internal sealed class AssistantRequester
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
@@ -36,15 +36,14 @@ namespace MajDHTNetwork.Node
             _peers = peers;
         }
 
-        /// <summary>Validates a Traversal node or Forwarder before this node asks it for assistance.</summary>
+        /// <summary>Validates a Traversal node before this node asks it for assistance.</summary>
         /// <param name="assistant">The assisting peer.</param>
-        /// <param name="capability">The capability the assistant must advertise.</param>
-        /// <exception cref="ArgumentException">The peer is absent, expired, local, lacks the capability or has no observed endpoint.</exception>
-        internal void ValidateAssistant(DHTPeer assistant, DHTCapabilities capability)
+        /// <exception cref="ArgumentException">The peer is absent, expired, local, lacks the Traversal capability or has no observed endpoint.</exception>
+        internal void ValidateAssistant(DHTPeer assistant)
         {
-            if (assistant == null || !IsUsableAssistant(assistant, capability))
+            if (assistant == null || !IsUsableAssistant(assistant))
             {
-                throw new ArgumentException("An unexpired remote " + capability + " node with an observed endpoint is required.", nameof(assistant));
+                throw new ArgumentException("An unexpired remote Traversal node with an observed endpoint is required.", nameof(assistant));
             }
         }
 
@@ -99,9 +98,8 @@ namespace MajDHTNetwork.Node
             return false;
         }
 
-        /// <summary>Performs a pinned, authenticated RPC to an assistant without forwarding or recursive traversal.</summary>
-        /// <param name="assistant">The Traversal node or Forwarder.</param>
-        /// <param name="operation">The Traversal or Forward operation.</param>
+        /// <summary>Performs a pinned, authenticated Traversal RPC to an assistant without recursive traversal.</summary>
+        /// <param name="assistant">The Traversal node.</param>
         /// <param name="transport">The mapping being observed.</param>
         /// <param name="body">The operation arguments.</param>
         /// <param name="cancellationToken">The operation lifetime.</param>
@@ -110,7 +108,7 @@ namespace MajDHTNetwork.Node
         /// endpoint that was used.
         /// </returns>
         /// <exception cref="IOException">No common address family exists or the assistant rejected the request.</exception>
-        internal async Task<(DHTContact Peer, OwnedMemory Body, IPEndPoint Endpoint)> RequestAssistantAsync(DHTPeer assistant, Operation operation,
+        internal async Task<(DHTContact Peer, OwnedMemory Body, IPEndPoint Endpoint)> RequestAssistantAsync(DHTPeer assistant,
             DHTTransport transport, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
         {
             if (assistant.IsExpired)
@@ -118,7 +116,7 @@ namespace MajDHTNetwork.Node
                 throw new IOException("The assistant contact has expired.");
             }
             var endpoint = AssistantEndpoint(assistant, transport) ?? throw new IOException("The assistant has no endpoint in a listened address family.");
-            var packet = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)operation, body);
+            var packet = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)Operation.Traversal, body);
             var result = await _exchange.ExchangeCountedAsync(assistant, transport, endpoint, packet.Seal(_context.Identity, assistant.Contact), cancellationToken).ConfigureAwait(false);
             var response = _exchange.AuthenticateResponse(result, assistant.Contact, packet);
             try
@@ -133,14 +131,13 @@ namespace MajDHTNetwork.Node
             return (response.Packet.Sender, PeerExchange.TakeResponseBody(response), endpoint);
         }
 
-        /// <summary>Checks whether a peer can assist this node with one capability.</summary>
+        /// <summary>Checks whether a peer can assist this node as a Traversal node.</summary>
         /// <param name="assistant">The assisting peer.</param>
-        /// <param name="capability">The capability the assistant must advertise.</param>
-        /// <returns>Whether the peer is unexpired, remote, advertises the capability and has an observed endpoint.</returns>
-        private bool IsUsableAssistant(DHTPeer assistant, DHTCapabilities capability)
+        /// <returns>Whether the peer is unexpired, remote, advertises the Traversal capability and has an observed endpoint.</returns>
+        private bool IsUsableAssistant(DHTPeer assistant)
         {
             var isLiveRemote = !assistant.IsExpired && assistant.NodeId != _context.NodeId;
-            var hasCapability = (assistant.Capabilities & capability) != 0;
+            var hasCapability = (assistant.Capabilities & DHTCapabilities.Traversal) != 0;
             return isLiveRemote && hasCapability && assistant.Endpoints.Count != 0;
         }
 

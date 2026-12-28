@@ -5,15 +5,14 @@ using System.Collections.Generic;
 namespace MajDHTNetwork
 {
     /// <summary>
-    /// Chooses how a node reaches another node: which observed endpoints and transports to dial, and which Traversal and
-    /// Forwarder nodes to try afterwards. Implementations must be thread-safe and must not perform network I/O.
+    /// Chooses how a node reaches another node: which observed endpoints and transports to dial, and which Traversal nodes
+    /// to punch through afterwards. Implementations must be thread-safe and must not perform network I/O.
     /// </summary>
     /// <remarks>
     /// Routes are only attempted, never trusted: every response is still authenticated against the destination's identity.
-    /// Authenticated routes that the node already learned through hole punching, traversal registrations or forwarding
-    /// sessions are tried before the selected direct routes. The node attempts at most sixteen direct routes and thirty-two
-    /// assisted routes, and skips assisted routes whose assistant is local, the destination itself, expired, repeated or
-    /// lacks both the Traversal and the Forwarder capability.
+    /// Authenticated routes that the node already learned through hole punching or traversal registrations are tried before the
+    /// selected direct routes. The node attempts at most sixteen direct routes and thirty-two Traversal nodes, and skips
+    /// Traversal nodes that are local, the destination itself, expired, repeated or lack the Traversal capability.
     /// </remarks>
     public interface IDHTRouteSelector
     {
@@ -23,11 +22,11 @@ namespace MajDHTNetwork
         /// <returns>The direct attempts in order; empty to skip direct access.</returns>
         IReadOnlyList<DHTDirectRoute> SelectDirectRoutes(DHTPeer destination, DHTRouteContext context);
 
-        /// <summary>Orders the Traversal and Forwarder nodes to try after every direct attempt failed.</summary>
+        /// <summary>Orders the Traversal nodes to punch through after every direct attempt failed.</summary>
         /// <param name="destination">The destination, whose contact carries its hints.</param>
-        /// <param name="knownAssistants">Routed Traversal or Forwarder nodes, nearest to the destination first.</param>
+        /// <param name="knownTraversalNodes">Routed Traversal nodes, nearest to the destination first.</param>
         /// <param name="context">The local node's routing state.</param>
-        /// <returns>The assisted attempts in order; empty to fail without assistance.</returns>
-        IReadOnlyList<DHTAssistedRoute> SelectAssistedRoutes(DHTPeer destination, IReadOnlyList<DHTPeer> knownAssistants, DHTRouteContext context);
+        /// <returns>The Traversal nodes in order; empty to fail without punching.</returns>
+        IReadOnlyList<DHTPeer> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext context);
     }
 }

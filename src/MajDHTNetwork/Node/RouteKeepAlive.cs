@@ -96,7 +96,7 @@ namespace MajDHTNetwork.Node
         /// Sends one authenticated Ping over a punched route. Its request and response pass every NAT and firewall on the route
         /// in both directions and, over TCP, renew the punched session's idle lifetime at both ends. A Ping that fails after
         /// reaching the network counts against the route, which is dropped after <see cref="KeepAliveFailureLimit"/> consecutive
-        /// failures so that the next request falls back to an assisted route at once; a Ping that this node could not even send,
+        /// failures so that the next request falls back to hole punching at once; a Ping that this node could not even send,
         /// because its outgoing exchange limit was reached, does not count.
         /// </summary>
         /// <param name="key">The peer and transport of the route.</param>

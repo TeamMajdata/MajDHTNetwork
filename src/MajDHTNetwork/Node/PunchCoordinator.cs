@@ -14,17 +14,17 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The pinned requests to Traversal nodes and Forwarders.</summary>
+        /// <summary>The pinned requests to Traversal nodes.</summary>
         private readonly AssistantRequester _requester;
-        /// <summary>The registrations with Traversal nodes and Forwarders.</summary>
+        /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The active direct introductions.</summary>
         private readonly PunchSessions _punches;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
-        /// <param name="requester">The pinned requests to Traversal nodes and Forwarders.</param>
-        /// <param name="assistants">The registrations with Traversal nodes and Forwarders.</param>
+        /// <param name="requester">The pinned requests to Traversal nodes.</param>
+        /// <param name="assistants">The registrations with Traversal nodes.</param>
         /// <param name="punches">The active direct introductions.</param>
         internal PunchCoordinator(NodeContext context, AssistantRequester requester, AssistantClient assistants, PunchSessions punches)
         {
@@ -41,7 +41,7 @@ namespace MajDHTNetwork.Node
             {
                 throw new ArgumentNullException(nameof(peer));
             }
-            _requester.ValidateAssistant(traversal, DHTCapabilities.Traversal);
+            _requester.ValidateAssistant(traversal);
             if (peer.IsExpired || peer.NodeId == _context.NodeId || peer.NodeId == traversal.NodeId)
             {
                 throw new ArgumentException("An unexpired distinct remote peer is required.", nameof(peer));
@@ -64,7 +64,7 @@ namespace MajDHTNetwork.Node
                 await _assistants.RegisterTraversalTransportAsync(traversal, transport, false, timeout.Token).ConfigureAwait(false);
                 using var body = new Wire();
                 TraversalMessage.WriteIntroduceRequest(body, peer.NodeId);
-                var response = await _requester.RequestAssistantAsync(traversal, Operation.Traversal, transport, body.WrittenMemory, timeout.Token).ConfigureAwait(false);
+                var response = await _requester.RequestAssistantAsync(traversal, transport, body.WrittenMemory, timeout.Token).ConfigureAwait(false);
                 using var introduction = response.Body;
                 using var reader = new Wire(introduction.Bytes);
                 var invitation = _punches.ToPunchInvitation(TraversalMessage.ReadIntroduceResponse(reader), transport);

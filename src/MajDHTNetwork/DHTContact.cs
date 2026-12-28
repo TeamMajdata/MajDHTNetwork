@@ -8,7 +8,7 @@ using MajDHTNetwork.Protocol;
 namespace MajDHTNetwork
 {
     /// <summary>
-    /// A self-signed node contact: identity keys, capabilities, reachability and the hinted Traversal and Forwarder nodes the
+    /// A self-signed node contact: identity keys, capabilities, reachability and the hinted Traversal nodes the
     /// owner holds live sessions with. A contact never carries the owner's own endpoints; the nodes that exchange packets with
     /// the owner observe them and pair them with the contact in a <see cref="DHTPeer"/>.
     /// </summary>
@@ -29,8 +29,6 @@ namespace MajDHTNetwork
         /// <summary>The capabilities a contact may advertise.</summary>
         private const DHTCapabilities KnownCapabilities =
             DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
-        /// <summary>The capabilities that qualify a node as a hint.</summary>
-        private const DHTCapabilities AssistingCapabilities = DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
         /// <summary>The maximum number of distinct contacts whose verification is cached process-wide.</summary>
         private const int CacheCapacity = 512;
         /// <summary>
@@ -53,8 +51,8 @@ namespace MajDHTNetwork
         /// <summary>Gets the stable node fingerprint.</summary>
         public string NodeId { get; }
         /// <summary>
-        /// Gets the Traversal and Forwarder nodes the owner holds live sessions with, each at the endpoints the owner observed
-        /// for it. A requester punches through a hinted Traversal node and forwards through a hinted Forwarder.
+        /// Gets the Traversal nodes the owner holds live sessions with, each at the endpoints the owner observed for it. A
+        /// requester that cannot reach the owner directly punches through them.
         /// </summary>
         public IReadOnlyList<DHTPeer> Hints => _hints;
         /// <summary>Gets how other nodes can reach this contact.</summary>
@@ -168,7 +166,7 @@ namespace MajDHTNetwork
         /// <param name="reachability">The owner's reachability state.</param>
         /// <param name="endpointDependentMapping">Whether the owner observed an endpoint-dependent NAT mapping.</param>
         /// <param name="hints">
-        /// At most three public Traversal or Forwarder nodes without nested hints, each at the endpoints the owner observed for it.
+        /// At most three public Traversal nodes without nested hints, each at the endpoints the owner observed for it.
         /// </param>
         /// <param name="lifetime">The requested lease, shortened to the earliest hint expiry.</param>
         /// <returns>A verified contact.</returns>
@@ -236,11 +234,11 @@ namespace MajDHTNetwork
             for (var index = 0; index < _hints.Length; index++)
             {
                 var hint = _hints[index];
-                var isReachableAssistant = (hint.Capabilities & AssistingCapabilities) != 0 && hint.Reachability == DHTReachability.Public
+                var isReachableTraversal = (hint.Capabilities & DHTCapabilities.Traversal) != 0 && hint.Reachability == DHTReachability.Public
                     && hint.Endpoints.Count != 0;
                 var isSelfReference = hint.NodeId == NodeId;
                 var expiresBeforeContact = hint.ExpiresAt < ExpiresAt;
-                if (!isReachableAssistant || isSelfReference || expiresBeforeContact)
+                if (!isReachableTraversal || isSelfReference || expiresBeforeContact)
                 {
                     return false;
                 }
