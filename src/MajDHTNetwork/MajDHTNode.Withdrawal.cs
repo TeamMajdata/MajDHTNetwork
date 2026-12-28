@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -42,11 +41,7 @@ namespace MajDHTNetwork
             await _publishing.WaitAsync(cancellation.Token).ConfigureAwait(false);
             try
             {
-                lock (_context.Gate)
-                {
-                    _revisions.TryGetValue(key.ToString(), out var retained);
-                    withdrawn = Latest(retained.Record, remote);
-                }
+                withdrawn = Latest(_index.FindRetainedRecord(key.ToString()), remote);
                 var floor = withdrawn?.Revision ?? 0;
                 if (revision == 0)
                 {
@@ -65,7 +60,7 @@ namespace MajDHTNetwork
                 }
                 var limit = now.AddDays(7).AddMinutes(-1);
                 withdrawal = DHTRecord.CreateWithdrawal(_context.Identity, name, revision, expiresAt < limit ? expiresAt : limit);
-                CacheRecord(withdrawal, null);
+                _index.CacheRecord(withdrawal, null);
             }
             finally
             {
@@ -91,26 +86,7 @@ namespace MajDHTNetwork
         {
             Crypto.ParseHash(fileHash);
             _context.EnsureRunning();
-            var removed = false;
-            lock (_context.Gate)
-            {
-                var geometries = new List<string>();
-                foreach (var entry in _contents)
-                {
-                    if (entry.Value.Record.FileHash == fileHash)
-                    {
-                        geometries.Add(entry.Key);
-                    }
-                }
-                foreach (var geometry in geometries)
-                {
-                    removed |= RemoveLocalContentLocked(geometry);
-                }
-                if (_providers.TryGetValue(fileHash, out var providers))
-                {
-                    removed |= providers.Remove(NodeId);
-                }
-            }
+            var removed = _index.RemoveLocalFile(fileHash);
             if (removed)
             {
                 _context.Log(LogLevel.Information, "Stopped providing a file.");

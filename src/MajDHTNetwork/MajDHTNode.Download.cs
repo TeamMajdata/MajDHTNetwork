@@ -6,6 +6,7 @@ using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -138,7 +139,7 @@ namespace MajDHTNetwork
                             bytes = await _node.ReadBlockCoreAsync(_record, lease.Value.Provider.Peer, lease.Value.Index, null, token)
                                 .ConfigureAwait(false);
                         }
-                        catch (Exception exception) when (IsPeerFailure(exception))
+                        catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                         {
                             token.ThrowIfCancellationRequested();
                             _node._context.Log(LogLevel.Warning, "Provider block rejected: ", exception);

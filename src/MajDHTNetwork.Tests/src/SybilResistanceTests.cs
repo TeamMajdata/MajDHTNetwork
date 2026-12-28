@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using Xunit;
 using static MajDHTNetwork.Tests.TestSupport;
@@ -99,16 +100,16 @@ namespace MajDHTNetwork.Tests
         [Fact]
         public void ProviderClaimsAreLimitedPerNetwork()
         {
-            var claims = new Dictionary<string, MajDHTNode.ProviderClaim>();
-            for (var index = 0; index < MajDHTNode.MaxProvidersPerNetwork; index++)
+            var claims = new Dictionary<string, ProviderClaim>();
+            for (var index = 0; index < ContentIndex.MaxProvidersPerNetwork; index++)
             {
                 var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("203.0.113." + (index + 1)), 1000, 0, DHTCapabilities.Provide);
-                claims[peer.NodeId] = new MajDHTNode.ProviderClaim(peer, IPAddress.Parse("203.0.113." + (index + 1)));
+                claims[peer.NodeId] = new ProviderClaim(peer, IPAddress.Parse("203.0.113." + (index + 1)));
             }
-            Assert.False(MajDHTNode.HasProviderRoom(claims, IPAddress.Parse("203.0.113.200")));
-            Assert.True(MajDHTNode.HasProviderRoom(claims, IPAddress.Parse("198.51.100.1")));
-            Assert.True(MajDHTNode.HasProviderRoom(claims, IPAddress.Parse("192.168.1.1")));
-            Assert.True(MajDHTNode.HasProviderRoom(claims, null));
+            Assert.False(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("203.0.113.200")));
+            Assert.True(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("198.51.100.1")));
+            Assert.True(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("192.168.1.1")));
+            Assert.True(ContentIndex.HasProviderRoom(claims, null));
         }
 
         /// <summary>
@@ -144,7 +145,7 @@ namespace MajDHTNetwork.Tests
             {
                 verifications += node.GetPeerStatistics(identity) == null ? 0 : 1;
             }
-            Assert.InRange(verifications, 1, MajDHTNode.VerificationsPerNetwork);
+            Assert.InRange(verifications, 1, PeerDirectory.VerificationsPerNetwork);
         }
 
         /// <summary>

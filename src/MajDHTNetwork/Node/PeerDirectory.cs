@@ -7,14 +7,23 @@ using MajDHTNetwork.Protocol;
 
 #nullable enable
 
-namespace MajDHTNetwork
+namespace MajDHTNetwork.Node
 {
-    public sealed partial class MajDHTNode
+    /// <summary>Guards the routing table: admits authenticated peers, verifies inbound senders and lists lookup hops.</summary>
+    internal sealed class PeerDirectory
     {
-        /// <summary>The maximum direct routes attempted for one request.</summary>
-        private const int MaxDirectRoutes = 16;
-        /// <summary>The maximum assisted routes attempted for one request.</summary>
-        private const int MaxAssistedRoutes = 32;
+        /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
+        private readonly NodeContext _context;
+        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        private readonly LocalContactState _contact;
+        /// <summary>The authenticated exchange with one peer endpoint.</summary>
+        private readonly PeerExchange _exchange;
+        /// <summary>The registrations and forwarding sessions other nodes hold with this node.</summary>
+        private readonly HostedRegistry _hosted;
+        /// <summary>The sliding-window quotas of work done on behalf of peers.</summary>
+        private readonly ProbeQuota _quota;
+        /// <summary>The caller-supplied or default routing table.</summary>
+        private readonly IDHTRoutingTable _routing;
         /// <summary>The maximum inbound senders verified concurrently.</summary>
         private const int MaxPendingVerifications = 16;
         /// <summary>The maximum inbound senders verified per source network and quota window.</summary>
@@ -24,11 +33,26 @@ namespace MajDHTNetwork
         /// <summary>The verification tasks still running.</summary>
         private readonly List<Task> _verificationWork = new List<Task>();
 
+        /// <summary>Creates a directory over a routing table that is already bound to the node.</summary>
+        /// <param name="link">The parts needed to exchange authenticated requests.</param>
+        /// <param name="hosted">The registrations and forwarding sessions other nodes hold with this node.</param>
+        /// <param name="quota">The sliding-window quotas of work done on behalf of peers.</param>
+        /// <param name="routing">The caller-supplied or default routing table.</param>
+        internal PeerDirectory(PeerLink link, HostedRegistry hosted, ProbeQuota quota, IDHTRoutingTable routing)
+        {
+            _context = link.Context;
+            _contact = link.Contact;
+            _exchange = link.Exchange;
+            _hosted = hosted;
+            _quota = quota;
+            _routing = routing;
+        }
+
         /// <summary>Queries the routing table and discards entries that must never be used as lookup hops.</summary>
         /// <param name="routingId">The lowercase SHA-256 target identifier.</param>
         /// <param name="count">The maximum number of peers.</param>
         /// <returns>Distinct live non-private remote peers in the table's order, each at the endpoints observed for it.</returns>
-        private List<DHTPeer> RoutedPeers(string routingId, int count)
+        internal List<DHTPeer> RoutedPeers(string routingId, int count)
         {
             var result = new List<DHTPeer>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -42,7 +66,7 @@ namespace MajDHTNetwork
                 {
                     continue;
                 }
-                var isUnusable = peer.IsExpired || peer.NodeId == NodeId || peer.Reachability == DHTReachability.Private;
+                var isUnusable = peer.IsExpired || peer.NodeId == _context.NodeId || peer.Reachability == DHTReachability.Private;
                 if (isUnusable || !seen.Add(peer.NodeId))
                 {
                     continue;
@@ -62,7 +86,7 @@ namespace MajDHTNetwork
         /// Private nodes participate as clients: they are never returned as lookup hops, and a node that becomes private
         /// is removed together with its earlier contact.
         /// </remarks>
-        private void ObservePeer(DHTContact contact, DHTEndpoint? observed)
+        internal void ObservePeer(DHTContact contact, DHTEndpoint? observed)
         {
             if (contact.Reachability == DHTReachability.Private)
             {
@@ -89,7 +113,7 @@ namespace MajDHTNetwork
         /// or forwarding session with this node asked for NAT assistance, so its source stays unverified until a dial-back
         /// makes its contact public.
         /// </remarks>
-        private void AdmitInbound(DHTContact sender, DHTTransport transport, IPEndPoint source)
+        internal void AdmitInbound(DHTContact sender, DHTTransport transport, IPEndPoint source)
         {
             if (sender.Reachability == DHTReachability.Private)
             {
@@ -106,6 +130,21 @@ namespace MajDHTNetwork
                 return;
             }
             ScheduleVerification(DHTPeer.Observed(sender, transport, source));
+        }
+
+        /// <summary>Removes a peer that proved unusable as a lookup hop.</summary>
+        /// <param name="nodeId">The peer's node identifier.</param>
+        internal void Forget(string nodeId)
+        {
+            _routing.Remove(nodeId);
+        }
+
+        /// <summary>Lists the verifications of inbound senders for shutdown draining.</summary>
+        /// <returns>A snapshot of the retained tasks.</returns>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        internal List<Task> VerificationWorkLocked()
+        {
+            return new List<Task>(_verificationWork);
         }
 
         /// <summary>Checks whether the routing table already holds a node at a socket endpoint it observed itself.</summary>
@@ -161,15 +200,15 @@ namespace MajDHTNetwork
             {
                 var observed = candidate.Endpoints[0];
                 var transport = observed.TcpPort != 0 ? DHTTransport.Tcp : DHTTransport.Udp;
-                var request = new Packet(LocalContact, Crypto.Random(16), (byte)Operation.Ping, ReadOnlyMemory<byte>.Empty);
+                var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)Operation.Ping, ReadOnlyMemory<byte>.Empty);
                 // The exchange is pinned to the observed source, so a hosted registration or punched route cannot stand in for it.
-                var encoded = await ExchangeCountedAsync(candidate, transport, observed.ToIPEndPoint(transport)!, request.Seal(_context.Identity, candidate.Contact),
+                var encoded = await _exchange.ExchangeCountedAsync(candidate, transport, observed.ToIPEndPoint(transport)!, request.Seal(_context.Identity, candidate.Contact),
                     _context.Lifetime).ConfigureAwait(false);
-                using var response = AuthenticateResponse(encoded, candidate.Contact, request);
+                using var response = _exchange.AuthenticateResponse(encoded, candidate.Contact, request);
                 ResponseStatus.ReadResult(response.Packet.Body);
                 ObservePeer(response.Packet.Sender, observed);
             }
-            catch (Exception exception) when (IsPeerFailure(exception) || exception is OperationCanceledException
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is OperationCanceledException
                 || exception is InvalidOperationException)
             {
                 _context.Log(LogLevel.Debug, "Candidate verification failed: ", exception);
@@ -181,75 +220,6 @@ namespace MajDHTNetwork
                     _verifying.Remove(candidate.NodeId);
                 }
             }
-        }
-
-        /// <summary>Captures the routing state passed to the route selector.</summary>
-        /// <returns>A snapshot of the preferred transport and live traversal registrations.</returns>
-        private DHTRouteContext RouteContext()
-        {
-            lock (_context.Gate)
-            {
-                return new DHTRouteContext(_context.Options.PreferredTransport, _context.Options.EnableNatTraversal, _sessions.TraversalNodeIdsLocked(), _context.Options.BucketSize,
-                    _statistics.GetPeerStatistics);
-            }
-        }
-
-        /// <summary>Asks the route selector for direct attempts and bounds the result.</summary>
-        /// <param name="destination">The destination at its observed endpoints.</param>
-        /// <returns>At most sixteen direct routes.</returns>
-        private List<DHTDirectRoute> SelectDirectRoutes(DHTPeer destination)
-        {
-            var result = new List<DHTDirectRoute>();
-            foreach (var route in _routeSelector.SelectDirectRoutes(destination, RouteContext()) ?? Array.Empty<DHTDirectRoute>())
-            {
-                if (result.Count >= MaxDirectRoutes)
-                {
-                    break;
-                }
-                if (route != null)
-                {
-                    result.Add(route);
-                }
-            }
-            return result;
-        }
-
-        /// <summary>Asks the route selector for assisted attempts and discards assistants that cannot serve the destination.</summary>
-        /// <param name="destination">The destination.</param>
-        /// <returns>At most thirty-two distinct usable assisted routes.</returns>
-        private List<DHTAssistedRoute> SelectAssistedRoutes(DHTPeer destination)
-        {
-            const DHTCapabilities assisting = DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
-            var known = new List<DHTPeer>();
-            foreach (var peer in RoutedPeers(destination.NodeId, 256))
-            {
-                if (peer.NodeId != destination.NodeId && (peer.Capabilities & assisting) != 0)
-                {
-                    known.Add(peer);
-                }
-            }
-            var result = new List<DHTAssistedRoute>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var route in _routeSelector.SelectAssistedRoutes(destination, known.AsReadOnly(), RouteContext()) ?? Array.Empty<DHTAssistedRoute>())
-            {
-                if (result.Count >= MaxAssistedRoutes)
-                {
-                    break;
-                }
-                var assistant = route?.Assistant;
-                if (assistant == null)
-                {
-                    continue;
-                }
-                var isThirdParty = !assistant.IsExpired && assistant.NodeId != NodeId && assistant.NodeId != destination.NodeId;
-                var canAssist = isThirdParty && (assistant.Capabilities & assisting) != 0 && _context.HasRequiredWork(assistant.Contact);
-                if (!canAssist || !seen.Add(assistant.NodeId))
-                {
-                    continue;
-                }
-                result.Add(route!);
-            }
-            return result;
         }
     }
 }

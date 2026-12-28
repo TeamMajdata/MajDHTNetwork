@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Node;
@@ -43,12 +42,12 @@ namespace MajDHTNetwork
             }
             if (origin.IsDirect)
             {
-                AdmitInbound(packet.Sender, origin.Transport, origin.Endpoint);
+                _peers.AdmitInbound(packet.Sender, origin.Transport, origin.Endpoint);
             }
             else
             {
                 // The socket source is the Forwarder, so the sender is refreshed without learning an endpoint for it.
-                ObservePeer(packet.Sender, null);
+                _peers.ObservePeer(packet.Sender, null);
             }
             var cached = _replays.ClaimReply(packet, out var owner);
             if (owner)
@@ -67,7 +66,7 @@ namespace MajDHTNetwork
                         _context.Log(LogLevel.Debug, "Request rejected: ", exception);
                         ResponseStatus.WriteRejection(body);
                     }
-                    var reply = new Packet(LocalContact, packet.RequestId, (byte)(packet.Kind | 128), body.WrittenMemory);
+                    var reply = new Packet(_contact.LocalContact, packet.RequestId, (byte)(packet.Kind | 128), body.WrittenMemory);
                     cached.Completion.TrySetResult(reply.Seal(_context.Identity, packet.Sender));
                 }
                 catch (Exception exception)
@@ -98,18 +97,11 @@ namespace MajDHTNetwork
                     var target = find.Target;
                     var routingId = find.Mode == FindMode.Record ? DHTKey.Parse(target).RoutingId : target;
                     Crypto.ParseHash(routingId);
-                    DHTRecord? record = null;
-                    lock (_context.Gate)
-                    {
-                        if (find.Mode == FindMode.Record && _records.TryGetValue(target, out var found) && !found.IsExpired)
-                        {
-                            record = found;
-                        }
-                    }
+                    var record = find.Mode == FindMode.Record ? _index.FindLiveRecord(target) : null;
                     IReadOnlyList<DHTPeer> providers;
                     if (find.Mode == FindMode.Providers)
                     {
-                        providers = LocalProviders(target);
+                        providers = _index.LocalProviders(target);
                     }
                     else if (record == null || record.IsWithdrawn)
                     {
@@ -117,9 +109,9 @@ namespace MajDHTNetwork
                     }
                     else
                     {
-                        providers = LocalProviders(record.FileHash);
+                        providers = _index.LocalProviders(record.FileHash);
                     }
-                    FindMessage.WriteResponse(response, record, RoutedPeers(routingId, _context.Options.BucketSize), providers);
+                    FindMessage.WriteResponse(response, record, _peers.RoutedPeers(routingId, _context.Options.BucketSize), providers);
                     return;
                 }
                 case Operation.Store:
@@ -144,7 +136,7 @@ namespace MajDHTNetwork
                     {
                         provider = new DHTPeer(packet.Sender, Array.Empty<DHTEndpoint>());
                     }
-                    CacheRecord(record, provider, origin.Endpoint.Address);
+                    _index.CacheRecord(record, provider, origin.Endpoint.Address);
                     return;
                 }
                 case Operation.Block:
@@ -171,7 +163,7 @@ namespace MajDHTNetwork
                     return;
                 case Operation.Punch:
                     RequireDirect(origin);
-                    DispatchPunch(packet, origin.Transport, origin.Endpoint);
+                    _punches.DispatchPunch(packet, origin.Transport, origin.Endpoint);
                     return;
                 case Operation.Hello:
                     RequireDirect(origin);
@@ -211,84 +203,37 @@ namespace MajDHTNetwork
             DHTPeer? forwarder = null, bool allowAssisted = true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var request = new Packet(LocalContact, Crypto.Random(16), (byte)operation, body);
+            var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)operation, body);
             var envelope = request.Seal(_context.Identity, peer.Contact);
             OwnedPacket response;
             DHTEndpoint? observed = null;
             if (forwarder != null)
             {
-                response = AuthenticateResponse(await RelayThroughAsync(forwarder, peer, envelope, cancellationToken).ConfigureAwait(false), peer.Contact, request);
+                response = _exchange.AuthenticateResponse(await RelayThroughAsync(forwarder, peer, envelope, cancellationToken).ConfigureAwait(false), peer.Contact, request);
             }
             else
             {
                 try
                 {
                     var direct = await ExchangeDirectAsync(peer, envelope, cancellationToken).ConfigureAwait(false);
-                    response = AuthenticateResponse(direct.Response, peer.Contact, request);
+                    response = _exchange.AuthenticateResponse(direct.Response, peer.Contact, request);
                     observed = direct.Observed;
                 }
-                catch (Exception exception) when (IsPeerFailure(exception) && allowAssisted && operation != Operation.Forward)
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && allowAssisted && operation != Operation.Forward)
                 {
                     response = await FindAssistedAsync(peer, envelope, request, cancellationToken).ConfigureAwait(false);
                 }
             }
             try
             {
-                ObservePeer(response.Packet.Sender, observed);
+                _peers.ObservePeer(response.Packet.Sender, observed);
             }
             catch
             {
                 response.Dispose();
                 throw;
             }
-            return TakeResponseBody(response);
-        }
-
-        /// <summary>Validates the operation status and takes over the response frame as a view of the bounded response body.</summary>
-        /// <param name="response">The already authenticated response, which must not be disposed afterwards.</param>
-        /// <returns>The operation payload, releasing the response frame when disposed.</returns>
-        /// <exception cref="IOException">The authenticated peer rejected the request; the frame has been released.</exception>
-        /// <exception cref="InvalidDataException">The response framing is malformed; the frame has been released.</exception>
-        private static OwnedMemory TakeResponseBody(OwnedPacket response)
-        {
-            try
-            {
-                return response.Narrow(ResponseStatus.ReadResult(response.Packet.Body));
-            }
-            catch
-            {
-                response.Dispose();
-                throw;
-            }
-        }
-
-        /// <summary>Authenticates response identity, operation and correlation independently of the chosen route.</summary>
-        /// <param name="encoded">
-        /// The sealed response in its received frame, which is decrypted in place and must not be authenticated again. The
-        /// authenticated packet takes over the frame; a failed authentication releases it before the exception propagates.
-        /// </param>
-        /// <param name="peer">The expected final responder.</param>
-        /// <param name="request">The originating request.</param>
-        /// <returns>The authenticated response, released by disposing it.</returns>
-        /// <exception cref="CryptographicException">The response was substituted or miscorrelated.</exception>
-        private OwnedPacket AuthenticateResponse(OwnedMemory encoded, DHTContact peer, Packet request)
-        {
-            try
-            {
-                var response = Packet.Open(_context.Identity, encoded.Bytes);
-                if (response.Sender.NodeId != peer.NodeId || !_context.HasRequiredWork(response.Sender)
-                    || !CryptographicOperations.FixedTimeEquals(response.RequestId.Span, request.RequestId.Span)
-                    || response.Kind != (request.Kind | 128))
-                {
-                    throw new CryptographicException("Response sender, work, operation or correlation mismatch.");
-                }
-                return new OwnedPacket(response, encoded);
-            }
-            catch
-            {
-                encoded.Dispose();
-                throw;
-            }
+            return PeerExchange.TakeResponseBody(response);
         }
 
         /// <summary>Tries the assisted routes chosen by the route selector after every direct route failed.</summary>
@@ -300,14 +245,14 @@ namespace MajDHTNetwork
         /// <exception cref="IOException">No selected Traversal or Forwarder node could reach the destination.</exception>
         private async Task<OwnedPacket> FindAssistedAsync(DHTPeer destination, ReadOnlyMemory<byte> envelope, Packet request, CancellationToken cancellationToken)
         {
-            foreach (var route in SelectAssistedRoutes(destination))
+            foreach (var route in _planner.SelectAssistedRoutes(destination))
             {
                 try
                 {
                     return await AssistedRouteAsync(route.Assistant, destination, envelope, request, route.AttemptPunch && _context.Options.EnableNatTraversal,
                         cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     _context.Log(LogLevel.Debug, "Assisted route failed: ", exception);
@@ -340,9 +285,9 @@ namespace MajDHTNetwork
                     try
                     {
                         var direct = (await ExchangeDirectAsync(destination, envelope, cancellationToken).ConfigureAwait(false)).Response;
-                        return AuthenticateResponse(direct, destination.Contact, request);
+                        return _exchange.AuthenticateResponse(direct, destination.Contact, request);
                     }
-                    catch (Exception exception) when (IsPeerFailure(exception))
+                    catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         _context.Log(LogLevel.Debug, "Introduced path failed; trying the assistant as forwarder: ", exception);
@@ -354,17 +299,7 @@ namespace MajDHTNetwork
                 throw new IOException("The assistant does not forward traffic.");
             }
             var result = await RelayThroughAsync(assistant, destination, envelope, cancellationToken).ConfigureAwait(false);
-            return AuthenticateResponse(result, destination.Contact, request);
-        }
-
-        /// <summary>Identifies recoverable peer-specific protocol and transport failures.</summary>
-        /// <param name="exception">The failure.</param>
-        /// <returns>Whether another peer may be attempted.</returns>
-        private static bool IsPeerFailure(Exception exception)
-        {
-            var isTransportFailure = exception is IOException || exception is System.Net.Sockets.SocketException;
-            var isProtocolFailure = exception is InvalidDataException || exception is CryptographicException || exception is ArgumentException;
-            return isTransportFailure || isProtocolFailure;
+            return _exchange.AuthenticateResponse(result, destination.Contact, request);
         }
 
         /// <summary>Describes where an incoming request came from: its socket source and, for a forwarded request, the Forwarder.</summary>

@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
@@ -17,9 +16,6 @@ namespace MajDHTNetwork
 {
     public sealed partial class MajDHTNode
     {
-        /// <summary>The maximum provider claims per file from one globally routed network.</summary>
-        internal const int MaxProvidersPerNetwork = 3;
-
         /// <summary>Joins the network through every configured bootstrap endpoint, then discovers neighbors.</summary>
         /// <param name="cancellationToken">Cancels joining and initial discovery.</param>
         /// <returns>The number of bootstrap endpoints that answered.</returns>
@@ -47,7 +43,7 @@ namespace MajDHTNetwork
                     await RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
                     joined++;
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellation.Token.ThrowIfCancellationRequested();
                     last = exception;
@@ -140,7 +136,7 @@ namespace MajDHTNetwork
                 {
                     await RegisterTraversalAsync(bootstrap, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     _context.Log(LogLevel.Warning, "Bootstrap traversal registration failed: ", exception);
@@ -152,7 +148,7 @@ namespace MajDHTNetwork
                 {
                     await RegisterForwarderAsync(bootstrap, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     _context.Log(LogLevel.Warning, "Bootstrap forwarding session failed: ", exception);
@@ -177,7 +173,7 @@ namespace MajDHTNetwork
                 {
                     return await HelloAtAsync(transport, endpoint, null, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception exception) when (IsPeerFailure(exception) || exception is OperationCanceledException)
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is OperationCanceledException)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     last = exception;
@@ -201,7 +197,7 @@ namespace MajDHTNetwork
         private async Task<DHTPeer> HelloAtAsync(DHTTransport transport, IPEndPoint endpoint, string? expectedNodeId,
             CancellationToken cancellationToken)
         {
-            var request = new Packet(LocalContact, Crypto.Random(16), (byte)Operation.Hello, ReadOnlyMemory<byte>.Empty);
+            var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)Operation.Hello, ReadOnlyMemory<byte>.Empty);
             var counter = new TransmissionCounter();
             using var encoded = await _transport.ExchangeAtAsync(transport, endpoint, request.SealHello(_context.Identity), cancellationToken, counter)
                 .ConfigureAwait(false);
@@ -219,8 +215,8 @@ namespace MajDHTNetwork
             var observed = HelloMessage.ReadResponse(reader);
             // The endpoint answered authentically, which proves the responder is reachable there.
             var peer = DHTPeer.Observed(response.Sender, transport, endpoint);
-            ObservePeer(response.Sender, peer.Endpoints[0]);
-            RecordObservation(response.Sender, endpoint.Address, transport, observed);
+            _peers.ObservePeer(response.Sender, peer.Endpoints[0]);
+            _contact.RecordObservation(response.Sender, endpoint.Address, transport, observed);
             // The responder is unknown until it answers, so only answered Hello exchanges enter its statistics.
             _statistics.RecordTransmissions(response.Sender.NodeId, transport, endpoint, counter);
             return peer;
@@ -238,7 +234,7 @@ namespace MajDHTNetwork
             catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
-            catch (Exception exception) when (IsPeerFailure(exception) || exception is InvalidOperationException)
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is InvalidOperationException)
             {
                 _context.Log(LogLevel.Warning, "Background bootstrap failed: ", exception);
             }
@@ -274,7 +270,7 @@ namespace MajDHTNetwork
             var result = await LookupAsync(1, key.ToString(), cancellation.Token).ConfigureAwait(false);
             if (result.Record != null)
             {
-                CacheRecord(result.Record, null);
+                _index.CacheRecord(result.Record, null);
             }
             return result.Record;
         }
@@ -306,7 +302,7 @@ namespace MajDHTNetwork
         private async Task<LookupResult> LookupAsync(byte mode, string target, CancellationToken cancellationToken)
         {
             var routingId = mode == 1 ? DHTKey.Parse(target).RoutingId : target;
-            var seeds = RoutedPeers(routingId, _context.Options.BucketSize);
+            var seeds = _peers.RoutedPeers(routingId, _context.Options.BucketSize);
             var pathCount = Math.Max(1, Math.Min(_context.Options.DisjointLookupPaths, seeds.Count));
             var pathSeeds = new List<DHTPeer>[pathCount];
             for (var path = 0; path < pathCount; path++)
@@ -330,17 +326,11 @@ namespace MajDHTNetwork
             var providers = new Dictionary<string, DHTPeer>();
             if (mode == 1)
             {
-                lock (_context.Gate)
-                {
-                    if (_records.TryGetValue(target, out var record) && !record.IsExpired)
-                    {
-                        best = record;
-                    }
-                }
+                best = _index.FindLiveRecord(target);
             }
             if (mode == 2)
             {
-                foreach (var peer in LocalProviders(target))
+                foreach (var peer in _index.LocalProviders(target))
                 {
                     providers[peer.NodeId] = peer;
                 }
@@ -349,7 +339,7 @@ namespace MajDHTNetwork
             {
                 if (result.Record != null)
                 {
-                    best = Newer(best, result.Record);
+                    best = ContentIndex.Newer(best, result.Record);
                 }
                 foreach (var peer in result.Peers)
                 {
@@ -451,9 +441,9 @@ namespace MajDHTNetwork
                     }
                     if (reply.Record != null && mode == 1 && reply.Record.Key.ToString() == target)
                     {
-                        if (IsCurrentRevision(reply.Record))
+                        if (_index.IsCurrentRevision(reply.Record))
                         {
-                            best = Newer(best, reply.Record);
+                            best = ContentIndex.Newer(best, reply.Record);
                         }
                     }
                     foreach (var provider in reply.Providers)
@@ -568,10 +558,10 @@ namespace MajDHTNetwork
                 }
                 return new LookupResult(peers, record, providers);
             }
-            catch (Exception exception) when (IsPeerFailure(exception))
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                _routing.Remove(peer.NodeId);
+                _peers.Forget(peer.NodeId);
                 _context.Log(LogLevel.Debug, "Lookup peer was unusable: ", exception);
                 return null;
             }
@@ -595,277 +585,6 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Selects the highest authenticated revision and refuses equal-revision equivocation.</summary>
-        /// <param name="current">The current record, if any.</param>
-        /// <param name="candidate">The candidate record.</param>
-        /// <returns>The selected record.</returns>
-        /// <exception cref="InvalidDataException">One publisher signed conflicting content at the same revision.</exception>
-        private static DHTRecord Newer(DHTRecord? current, DHTRecord candidate)
-        {
-            if (current == null || candidate.Revision > current.Revision)
-            {
-                return candidate;
-            }
-            if (candidate.Revision == current.Revision)
-            {
-                if (!current.SameContent(candidate))
-                {
-                    throw new InvalidDataException("Publisher equivocation at the same key revision.");
-                }
-                if (candidate.ExpiresAt > current.ExpiresAt)
-                {
-                    return candidate;
-                }
-            }
-            return current;
-        }
-
-        /// <summary>Rejects rollback below the retained publisher revision, including after a newer lease expires.</summary>
-        /// <param name="record">The signed candidate.</param>
-        /// <returns>Whether the candidate has not been superseded.</returns>
-        /// <exception cref="InvalidDataException">The publisher signed conflicting equal-revision content.</exception>
-        private bool IsCurrentRevision(DHTRecord record)
-        {
-            lock (_context.Gate)
-            {
-                if (_revisions.TryGetValue(record.Key.ToString(), out var observed))
-                {
-                    if (record.Revision < observed.Record.Revision)
-                    {
-                        return false;
-                    }
-                    Newer(observed.Record, record);
-                }
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// Caches a signed binding and an optional authenticated provider claim within fixed quotas, keeping at most
-        /// <see cref="MaxProvidersPerNetwork"/> claims per globally routed network for each file.
-        /// </summary>
-        /// <param name="record">The signed record.</param>
-        /// <param name="provider">The authenticated announcing peer at the endpoints observed for it, or null for a lookup cache.</param>
-        /// <param name="providerAddress">The observed source address of the announcement, or null for local claims.</param>
-        /// <exception cref="IOException">The record quota is full.</exception>
-        /// <exception cref="InvalidDataException">The record is expired, too large or conflicts with its revision.</exception>
-        private void CacheRecord(DHTRecord record, DHTPeer? provider, IPAddress? providerAddress = null)
-        {
-            if (record.IsExpired || record.Length > _context.Options.MaxFileSize)
-            {
-                throw new InvalidDataException("Publication is expired or exceeds the node's file limit.");
-            }
-            lock (_context.Gate)
-            {
-                PruneIfDueLocked();
-                var key = record.Key.ToString();
-                if (!IsCurrentRevision(record))
-                {
-                    throw new InvalidDataException("The publication is below the retained publisher revision.");
-                }
-                EnsureRecordRoomLocked(key);
-                _records.TryGetValue(key, out var existing);
-                _records[key] = Newer(existing, record);
-                _revisions[key] = (record, DateTimeOffset.UtcNow.AddDays(7).AddMinutes(2));
-                if (record.IsWithdrawn)
-                {
-                    // Drop provider claims and local content that no remaining publication references.
-                    PruneLocked();
-                    return;
-                }
-                if (provider == null || provider.IsExpired || (provider.Capabilities & DHTCapabilities.Provide) == 0)
-                {
-                    return;
-                }
-                if (!_providers.TryGetValue(record.FileHash, out var providers))
-                {
-                    if (_providers.Count >= _context.Options.MaxRecords)
-                    {
-                        return;
-                    }
-                    providers = new Dictionary<string, ProviderClaim>();
-                    _providers[record.FileHash] = providers;
-                }
-                if (providers.TryGetValue(provider.NodeId, out var known))
-                {
-                    providers[provider.NodeId] = new ProviderClaim(MergeProvider(known.Peer, provider), providerAddress ?? known.Address);
-                }
-                else if (providers.Count < 16 && HasProviderRoom(providers, providerAddress))
-                {
-                    providers[provider.NodeId] = new ProviderClaim(provider, providerAddress);
-                }
-            }
-        }
-
-        /// <summary>Combines a repeated announcement with the known claim: the newest contact and the union of observed endpoints.</summary>
-        /// <param name="known">The provider as claimed so far.</param>
-        /// <param name="announced">The provider as it announced now.</param>
-        /// <returns>The combined provider.</returns>
-        private static DHTPeer MergeProvider(DHTPeer known, DHTPeer announced)
-        {
-            var contact = announced.Sequence >= known.Sequence ? announced.Contact : known.Contact;
-            IReadOnlyList<DHTEndpoint> endpoints = known.Endpoints;
-            foreach (var endpoint in announced.Endpoints)
-            {
-                endpoints = DHTPeer.Merge(endpoints, endpoint);
-            }
-            return new DHTPeer(contact, endpoints);
-        }
-
-        /// <summary>Checks whether a new provider claim from an address stays within the per-network limit.</summary>
-        /// <param name="providers">The claims for one file.</param>
-        /// <param name="address">The announcement's source address, or null for local claims.</param>
-        /// <returns>Whether the claim may be added.</returns>
-        internal static bool HasProviderRoom(Dictionary<string, ProviderClaim> providers, IPAddress? address)
-        {
-            if (address == null || !NetworkScope.IsDiversityLimited(address))
-            {
-                return true;
-            }
-            var count = 0;
-            foreach (var claim in providers.Values)
-            {
-                if (claim.Address != null && NetworkScope.SameNetwork(claim.Address, address))
-                {
-                    count++;
-                }
-            }
-            return count < MaxProvidersPerNetwork;
-        }
-
-        /// <summary>Returns a bounded snapshot of live locally indexed providers.</summary>
-        /// <param name="fileHash">The whole-file identifier.</param>
-        /// <returns>Live providers; this node lists itself with its current contact and no endpoints, which requesters fill in.</returns>
-        private List<DHTPeer> LocalProviders(string fileHash)
-        {
-            var result = new List<DHTPeer>();
-            lock (_context.Gate)
-            {
-                if (_providers.TryGetValue(fileHash, out var providers))
-                {
-                    foreach (var claim in providers.Values)
-                    {
-                        var peer = claim.Peer;
-                        if (!peer.IsExpired && (peer.Capabilities & DHTCapabilities.Provide) != 0)
-                        {
-                            result.Add(peer.NodeId == NodeId ? new DHTPeer(_self!, Array.Empty<DHTEndpoint>()) : peer);
-                        }
-                    }
-                }
-            }
-            return result;
-        }
-
-        /// <summary>
-        /// Checks the revision and record quotas for caching a key. A quota that appears full is pruned first, so only live
-        /// entries can fill it, while the common case stays free of the full walk.
-        /// </summary>
-        /// <param name="key">The canonical lookup key about to be cached.</param>
-        /// <exception cref="IOException">The revision or record quota is full of unexpired entries.</exception>
-        private void EnsureRecordRoomLocked(string key)
-        {
-            var revisionQuota = _context.Options.MaxRecords * 4;
-            if ((!_revisions.ContainsKey(key) && _revisions.Count >= revisionQuota)
-                || (!_records.ContainsKey(key) && _records.Count >= _context.Options.MaxRecords))
-            {
-                PruneLocked();
-                if (!_revisions.ContainsKey(key) && _revisions.Count >= revisionQuota)
-                {
-                    throw new IOException("The retained revision quota is full.");
-                }
-                if (!_records.ContainsKey(key) && _records.Count >= _context.Options.MaxRecords)
-                {
-                    throw new IOException("The local DHT record quota is full.");
-                }
-            }
-        }
-
-        /// <summary>
-        /// Prunes the index unless it was pruned less than <see cref="s_pruneInterval"/> ago, so the paths that cache or
-        /// register one record pay for one full walk per interval instead of one per record.
-        /// </summary>
-        private void PruneIfDueLocked()
-        {
-            if (Stopwatch.GetTimestamp() - _lastPrune >= s_pruneInterval)
-            {
-                PruneLocked();
-            }
-        }
-
-        /// <summary>Removes expired records, provider claims and unreferenced local tree metadata under the index lock.</summary>
-        private void PruneLocked()
-        {
-            _lastPrune = Stopwatch.GetTimestamp();
-            var expired = new List<string>();
-            foreach (var observed in _revisions)
-            {
-                if (observed.Value.RetainUntil <= DateTimeOffset.UtcNow)
-                {
-                    expired.Add(observed.Key);
-                }
-            }
-            foreach (var key in expired)
-            {
-                _revisions.Remove(key);
-            }
-            expired.Clear();
-            var referenced = new HashSet<string>();
-            var geometries = new HashSet<string>();
-            foreach (var entry in _records)
-            {
-                if (entry.Value.IsExpired)
-                {
-                    expired.Add(entry.Key);
-                }
-                else if (!entry.Value.IsWithdrawn)
-                {
-                    referenced.Add(entry.Value.FileHash);
-                    geometries.Add(entry.Value.ContentId);
-                }
-            }
-            foreach (var key in expired)
-            {
-                _records.Remove(key);
-                _announced.Remove(key);
-            }
-            expired.Clear();
-            foreach (var entry in _providers)
-            {
-                var peers = new List<string>();
-                foreach (var peer in entry.Value)
-                {
-                    if (peer.Value.Peer.IsExpired)
-                    {
-                        peers.Add(peer.Key);
-                    }
-                }
-                foreach (var peer in peers)
-                {
-                    entry.Value.Remove(peer);
-                }
-                if (entry.Value.Count == 0 || !referenced.Contains(entry.Key))
-                {
-                    expired.Add(entry.Key);
-                }
-            }
-            foreach (var hash in expired)
-            {
-                _providers.Remove(hash);
-            }
-            expired.Clear();
-            foreach (var entry in _contents)
-            {
-                if (!geometries.Contains(entry.Key))
-                {
-                    expired.Add(entry.Key);
-                }
-            }
-            foreach (var key in expired)
-            {
-                RemoveLocalContentLocked(key);
-            }
-        }
-
         /// <summary>
         /// Refreshes contact leases, retries bootstrap while isolated, schedules reachability checks and starts reannouncing
         /// locally available content on a cancellable interval.
@@ -881,11 +600,11 @@ namespace MajDHTNetwork
                     bool checkReachability;
                     lock (_context.Gate)
                     {
-                        RefreshLocalContactLocked();
-                        PruneLocked();
+                        _contact.RefreshLocalContactLocked();
+                        _index.PruneLocked();
                         checkReachability = _lastReachabilityCheck + _context.Options.ReachabilityCheckInterval <= DateTimeOffset.UtcNow;
                     }
-                    if (_context.Options.BootstrapEndpoints.Count != 0 && RoutedPeers(NodeId, 1).Count == 0)
+                    if (_context.Options.BootstrapEndpoints.Count != 0 && _peers.RoutedPeers(NodeId, 1).Count == 0)
                     {
                         await BootstrapInBackgroundAsync().ConfigureAwait(false);
                     }
@@ -935,8 +654,14 @@ namespace MajDHTNetwork
             }
         }
 
+        /// <inheritdoc cref="ContentIndex.LocalRecordsToReannounce" />
+        internal List<(DHTRecord Record, long Deadline)> LocalRecordsToReannounce(bool scheduled)
+        {
+            return _index.LocalRecordsToReannounce(scheduled);
+        }
+
         /// <summary>
-        /// Reannounces the records <see cref="LocalRecordsToReannounce"/> lists, as many at once as
+        /// Reannounces the records <see cref="ContentIndex.LocalRecordsToReannounce"/> lists, as many at once as
         /// <see cref="MaxConcurrentReplications"/> allows and earliest deadline first. Each reannouncement first yields to
         /// publications until its deadline, then drops out if the wait made it unnecessary.
         /// </summary>
@@ -949,7 +674,7 @@ namespace MajDHTNetwork
         /// <exception cref="OperationCanceledException">The node stopped.</exception>
         internal async Task ReannounceLocalRecordsAsync(bool scheduled, CancellationToken cancellationToken)
         {
-            var reannouncements = LocalRecordsToReannounce(scheduled);
+            var reannouncements = _index.LocalRecordsToReannounce(scheduled);
             if (reannouncements.Count == 0)
             {
                 return;
@@ -960,7 +685,7 @@ namespace MajDHTNetwork
                 try
                 {
                     await _replications.YieldToPublicationsAsync(reannouncement.Deadline, cancellationToken).ConfigureAwait(false);
-                    var record = PendingReannouncement(reannouncement.Record, scheduled);
+                    var record = _index.PendingReannouncement(reannouncement.Record, scheduled);
                     if (record == null)
                     {
                         return;
@@ -974,136 +699,12 @@ namespace MajDHTNetwork
                         await AnnounceRecordAsync(record, publication: false, cancellationToken).ConfigureAwait(false);
                     }
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     _context.Log(LogLevel.Warning, "Maintenance announcement failed: ", exception);
                 }
             }).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// Lists the records a reannouncement covers, every locally available publication and this publisher's own
-        /// withdrawals, each with the <see cref="Stopwatch"/> timestamp until which it yields to publications. A scheduled pass
-        /// leaves out records that reached a replica under the same revision less than one
-        /// <see cref="DHTNodeOptions.RepublishInterval"/> ago, so it neither repeats the announcements of a bulk publication
-        /// nor renews claims long before they lapse, and a later pass includes them again. A listed record yields until its
-        /// last accepted announcement, or the start of the pass if no replica accepted its revision, is
-        /// <see cref="DHTNodeOptions.MaxRepublishInterval"/> old, which renews its provider claims before the shortest contact
-        /// lease ends even during an endless publication. After a contact change nothing is left out and nothing yields.
-        /// </summary>
-        /// <param name="scheduled">Whether the list is for a scheduled maintenance pass rather than a contact change.</param>
-        /// <returns>The records to reannounce with their deadlines, earliest deadline first.</returns>
-        internal List<(DHTRecord Record, long Deadline)> LocalRecordsToReannounce(bool scheduled)
-        {
-            var now = Stopwatch.GetTimestamp();
-            var maximumDeferral = StopwatchTicks(DHTNodeOptions.MaxRepublishInterval);
-            var reannouncements = new List<(DHTRecord Record, long Deadline)>();
-            lock (_context.Gate)
-            {
-                foreach (var entry in _records)
-                {
-                    if (!IsReannouncementDueLocked(entry.Key, entry.Value, scheduled, now))
-                    {
-                        continue;
-                    }
-                    var deadline = scheduled ? (LastAnnouncementLocked(entry.Key, entry.Value) ?? now) + maximumDeferral : now;
-                    reannouncements.Add((entry.Value, deadline));
-                }
-            }
-            reannouncements.Sort((first, second) => first.Deadline.CompareTo(second.Deadline));
-            return reannouncements;
-        }
-
-        /// <summary>
-        /// Gets the record to announce for a listed reannouncement once it stopped yielding to publications, or null when the
-        /// wait made it unnecessary: the record expired, was superseded or is no longer served, or, in a scheduled pass, a
-        /// publication or renewal announced it meanwhile.
-        /// </summary>
-        /// <param name="listed">The record as <see cref="LocalRecordsToReannounce"/> listed it.</param>
-        /// <param name="scheduled">Whether the reannouncement belongs to a scheduled maintenance pass.</param>
-        /// <returns>The current record of the key at the listed revision, or null.</returns>
-        private DHTRecord? PendingReannouncement(DHTRecord listed, bool scheduled)
-        {
-            var key = listed.Key.ToString();
-            lock (_context.Gate)
-            {
-                if (!_records.TryGetValue(key, out var current) || current.Revision != listed.Revision || current.IsExpired
-                    || !IsReannouncementDueLocked(key, current, scheduled, Stopwatch.GetTimestamp()))
-                {
-                    return null;
-                }
-                return current;
-            }
-        }
-
-        /// <summary>
-        /// Checks whether a record is one this node reannounces, a locally available publication or this publisher's own
-        /// withdrawal, and, for a scheduled pass, whether its <see cref="DHTNodeOptions.RepublishInterval"/> has passed.
-        /// </summary>
-        /// <param name="key">The canonical lookup key.</param>
-        /// <param name="record">The record held for the key.</param>
-        /// <param name="scheduled">Whether a scheduled maintenance pass asks rather than a contact change.</param>
-        /// <param name="now">The current <see cref="Stopwatch"/> timestamp.</param>
-        /// <returns>Whether the record is due for reannouncement.</returns>
-        /// <remarks>The caller must hold the index lock.</remarks>
-        private bool IsReannouncementDueLocked(string key, DHTRecord record, bool scheduled, long now)
-        {
-            bool isAnnouncedHere;
-            if (record.IsWithdrawn)
-            {
-                isAnnouncedHere = record.Key.PublisherId == NodeId;
-            }
-            else
-            {
-                isAnnouncedHere = (_context.Options.Capabilities & DHTCapabilities.Provide) != 0 && _contents.ContainsKey(record.ContentId);
-            }
-            if (!isAnnouncedHere)
-            {
-                return false;
-            }
-            var announced = LastAnnouncementLocked(key, record);
-            return !scheduled || announced == null || now - announced.Value >= StopwatchTicks(_context.Options.RepublishInterval);
-        }
-
-        /// <summary>Gets when a record last reached a remote replica under its current revision.</summary>
-        /// <param name="key">The canonical lookup key.</param>
-        /// <param name="record">The record held for the key.</param>
-        /// <returns>The <see cref="Stopwatch"/> timestamp of the last accepted announcement, or null if no replica accepted this revision.</returns>
-        /// <remarks>The caller must hold the index lock.</remarks>
-        private long? LastAnnouncementLocked(string key, DHTRecord record)
-        {
-            if (_announced.TryGetValue(key, out var announced) && announced.Revision == record.Revision)
-            {
-                return announced.Timestamp;
-            }
-            return null;
-        }
-
-        /// <summary>Converts a duration into <see cref="Stopwatch"/> ticks.</summary>
-        /// <param name="duration">The duration.</param>
-        /// <returns>The number of <see cref="Stopwatch"/> ticks that make up the duration.</returns>
-        private static long StopwatchTicks(TimeSpan duration)
-        {
-            return (long)(duration.TotalSeconds * Stopwatch.Frequency);
-        }
-
-        /// <summary>Associates an authenticated provider claim with the source address of its announcement.</summary>
-        internal sealed class ProviderClaim
-        {
-            /// <summary>Gets the provider at the endpoints observed for it.</summary>
-            internal DHTPeer Peer { get; }
-            /// <summary>Gets the announcement's observed source address, or null for local claims.</summary>
-            internal IPAddress? Address { get; }
-
-            /// <summary>Creates a claim.</summary>
-            /// <param name="peer">The provider contact.</param>
-            /// <param name="address">The announcement's source address.</param>
-            internal ProviderClaim(DHTPeer peer, IPAddress? address)
-            {
-                Peer = peer;
-                Address = address;
-            }
         }
 
         /// <summary>Keeps the validated result of one lookup or lookup round.</summary>

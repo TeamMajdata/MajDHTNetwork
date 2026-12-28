@@ -51,7 +51,7 @@ namespace MajDHTNetwork
                     forwarder = await OpenForwardSessionAsync(forwarder, transport, cancellation.Token).ConfigureAwait(false);
                     sessions++;
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellation.Token.ThrowIfCancellationRequested();
                     _context.Log(LogLevel.Debug, "Forwarding session transport failed: ", exception);
@@ -70,7 +70,7 @@ namespace MajDHTNetwork
                     return;
                 }
                 session.Work = MaintainAssistantSessionAsync(session, "Forwarding session refresh failed: ", OpenForwardSessionAsync);
-                RefreshLocalContactLocked();
+                _contact.RefreshLocalContactLocked();
             }
             _context.Log(LogLevel.Information, "Forwarding session established.");
         }
@@ -85,7 +85,7 @@ namespace MajDHTNetwork
             var response = await RequestAssistantAsync(forwarder, Operation.Forward, transport, s_forwardSession, cancellationToken).ConfigureAwait(false);
             using var body = response.Body;
             using var reader = new Wire(body.Bytes);
-            RecordObservation(response.Peer, response.Endpoint.Address, transport, ForwardMessage.ReadSessionResponse(reader));
+            _contact.RecordObservation(response.Peer, response.Endpoint.Address, transport, ForwardMessage.ReadSessionResponse(reader));
             return forwarder.WithContact(response.Peer);
         }
 
@@ -109,7 +109,7 @@ namespace MajDHTNetwork
                     ForwardMessage.ReadSessionRequest(request);
                     lock (_context.Gate)
                     {
-                        PruneAssistanceStateLocked();
+                        _punches.PruneAssistanceStateLocked();
                         _hosted.RegisterForwardSessionLocked(packet.Sender, origin.Transport, origin.Endpoint);
                     }
                     ForwardMessage.WriteSessionResponse(response, origin.Endpoint);
@@ -163,7 +163,7 @@ namespace MajDHTNetwork
         {
             lock (_context.Gate)
             {
-                PruneAssistanceStateLocked();
+                _punches.PruneAssistanceStateLocked();
                 var session = _hosted.FindForwardSessionLocked(target);
                 if (session != null)
                 {
@@ -175,7 +175,7 @@ namespace MajDHTNetwork
                     return new DHTPeer(session.Peer, endpoints);
                 }
             }
-            foreach (var peer in RoutedPeers(target, _context.Options.BucketSize))
+            foreach (var peer in _peers.RoutedPeers(target, _context.Options.BucketSize))
             {
                 if (peer.NodeId == target)
                 {

@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -31,12 +30,22 @@ namespace MajDHTNetwork
         private readonly AssistantSessionTable _sessions;
         /// <summary>The authenticated punched routes.</summary>
         private readonly DirectRouteTable _routes;
+        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        private readonly LocalContactState _contact;
+        /// <summary>The authenticated exchange with one peer endpoint.</summary>
+        private readonly PeerExchange _exchange;
+        /// <summary>The signed records, provider claims and local content trees.</summary>
+        private readonly ContentIndex _index;
+        /// <summary>The routing table and the verification of inbound senders.</summary>
+        private readonly PeerDirectory _peers;
+        /// <summary>The bounded route selection.</summary>
+        private readonly RoutePlanner _planner;
+        /// <summary>The keepalive of punched routes.</summary>
+        private readonly RouteKeepAlive _keepAlive;
+        /// <summary>The active direct introductions.</summary>
+        private readonly PunchSessions _punches;
         /// <summary>The caller-owned content store.</summary>
         private readonly IDHTContentStore _store;
-        /// <summary>The caller-supplied or default routing table.</summary>
-        private readonly IDHTRoutingTable _routing;
-        /// <summary>The caller-supplied or default route selection.</summary>
-        private readonly IDHTRouteSelector _routeSelector;
         /// <summary>The optional caller-supplied source of content that is requested but not served locally.</summary>
         private readonly IDHTContentFallback? _contentFallback;
         /// <summary>Serializes start and stop operations.</summary>
@@ -50,40 +59,8 @@ namespace MajDHTNetwork
         /// lets maintenance reannouncements yield their share of it to publications.
         /// </summary>
         private readonly ReplicationGate _replications;
-        /// <summary>The signed records keyed by canonical lookup key.</summary>
-        private readonly Dictionary<string, DHTRecord> _records = new Dictionary<string, DHTRecord>();
-        /// <summary>The bounded revision high-water marks retained through the maximum publication lease.</summary>
-        private readonly Dictionary<string, (DHTRecord Record, DateTimeOffset RetainUntil)> _revisions = new Dictionary<string, (DHTRecord, DateTimeOffset)>();
-        /// <summary>The bounded provider claims indexed by whole-file hash.</summary>
-        private readonly Dictionary<string, Dictionary<string, ProviderClaim>> _providers = new Dictionary<string, Dictionary<string, ProviderClaim>>();
-        /// <summary>The locally available Merkle trees indexed by file hash and block size.</summary>
-        private readonly Dictionary<string, LocalContent> _contents = new Dictionary<string, LocalContent>();
-        /// <summary>
-        /// The Merkle leaves of every tree in <see cref="_contents"/>, kept in step with it by
-        /// <see cref="SetLocalContentLocked"/> and <see cref="RemoveLocalContentLocked"/>, so registering content checks the
-        /// leaf quota without walking every tree; that walk made registering N contents quadratic under the index lock.
-        /// </summary>
-        private long _localLeaves;
-        /// <summary>
-        /// The revision and <see cref="Stopwatch"/> timestamp with which each record last reached a remote replica, keyed by
-        /// canonical lookup key, so maintenance does not reannounce a record that a publication, import, renewal or an
-        /// earlier maintenance pass announced less than one <see cref="DHTNodeOptions.RepublishInterval"/> ago, and knows how
-        /// long a reannouncement may yield to publications. Entries leave with their records.
-        /// </summary>
-        private readonly Dictionary<string, (long Revision, long Timestamp)> _announced = new Dictionary<string, (long, long)>();
-        /// <summary>
-        /// The shortest interval between two opportunistic prunes of the index, in <see cref="Stopwatch"/> ticks. A prune
-        /// walks every record, revision, provider claim and local tree, so pruning on every cached record made a node with
-        /// many records quadratic; postponing the walk is safe because every reader checks expiry itself and the quota
-        /// checks prune before refusing.
-        /// </summary>
-        private static readonly long s_pruneInterval = Stopwatch.Frequency;
-        /// <summary>The <see cref="Stopwatch"/> timestamp of the last prune, which lets the hot paths prune at most once per interval.</summary>
-        private long _lastPrune = Stopwatch.GetTimestamp() - s_pruneInterval;
         /// <summary>The owned socket listeners and exchange implementation.</summary>
         private readonly SocketTransport _transport;
-        /// <summary>The current signed contact, refreshed during maintenance.</summary>
-        private DHTContact? _self;
         /// <summary>The maintenance loop task.</summary>
         private Task _maintenance = Task.CompletedTask;
         /// <summary>
@@ -98,19 +75,10 @@ namespace MajDHTNetwork
 
         /// <summary>Gets the node's stable public identity fingerprint.</summary>
         public string NodeId => _context.NodeId;
+
         /// <summary>Gets the currently signed local contact after startup.</summary>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        public DHTContact LocalContact
-        {
-            get
-            {
-                _context.EnsureRunning();
-                lock (_context.Gate)
-                {
-                    return _self!;
-                }
-            }
-        }
+        public DHTContact LocalContact => _contact.LocalContact;
         /// <summary>
         /// Gets the currently signed local contact paired with the endpoints this node listens on, for handing to another node
         /// out of band, such as a bootstrap contact passed between processes on one host. Remote nodes learn this node's
@@ -124,31 +92,18 @@ namespace MajDHTNetwork
                 _context.EnsureRunning();
                 lock (_context.Gate)
                 {
-                    return new DHTPeer(_self!, ListenerEndpoints());
+                    return new DHTPeer(_contact.CurrentLocked, ListenerEndpoints());
                 }
             }
         }
         /// <summary>Gets a snapshot of all known live peers, each at the endpoints this node observed for it.</summary>
-        public IReadOnlyList<DHTPeer> KnownPeers => RoutedPeers(NodeId, 4096).AsReadOnly();
+        public IReadOnlyList<DHTPeer> KnownPeers => _peers.RoutedPeers(NodeId, 4096).AsReadOnly();
+
         /// <summary>
         /// Gets copies of the external addresses of this node, at most one per address family, as confirmed by Traversal nodes,
         /// Forwarders and Hello responders in at least two distinct networks; empty until confirmed.
         /// </summary>
-        public IReadOnlyList<IPAddress> ExternalAddresses
-        {
-            get
-            {
-                lock (_context.Gate)
-                {
-                    var result = new List<IPAddress>(_externalAddresses.Count);
-                    foreach (var address in _externalAddresses.Values)
-                    {
-                        result.Add(NetworkScope.CopyAddress(address));
-                    }
-                    return result.AsReadOnly();
-                }
-            }
-        }
+        public IReadOnlyList<IPAddress> ExternalAddresses => _contact.ExternalAddresses;
 
         /// <summary>Constructs an unstarted node without performing filesystem access.</summary>
         /// <param name="options">Listener, resource and protocol limits, or defaults.</param>
@@ -184,13 +139,20 @@ namespace MajDHTNetwork
             _hosted = new HostedRegistry(_context);
             _sessions = new AssistantSessionTable(_context);
             _routes = new DirectRouteTable(_context);
+            _transport = new SocketTransport(settings, HandleAsync, settings.Logger);
+            _contact = new LocalContactState(_context, _sessions, ScheduleContactAnnouncementLocked, TriggerReachabilityCheck);
+            _exchange = new PeerExchange(_context, _transport, _statistics);
             _store = contentStore ?? new MemoryDHTContentStore();
-            _routing = routingTable ?? new KademliaDHTRoutingTable();
-            _routing.Initialize(NodeId, _context.Options.BucketSize);
-            _routeSelector = routeSelector ?? new DefaultDHTRouteSelector();
             _contentFallback = contentFallback;
+            _index = new ContentIndex(_context, _contact);
+            var link = new PeerLink(_context, _transport, _contact, _exchange, _statistics);
+            var routing = routingTable ?? new KademliaDHTRoutingTable();
+            routing.Initialize(NodeId, settings.BucketSize);
+            _peers = new PeerDirectory(link, _hosted, _quota, routing);
+            _planner = new RoutePlanner(link, _sessions, _peers, routeSelector ?? new DefaultDHTRouteSelector());
+            _keepAlive = new RouteKeepAlive(link, _routes);
+            _punches = new PunchSessions(link, _hosted, _routes);
             _replications = new ReplicationGate(MaxConcurrentReplications, PublicationQuietPeriod);
-            _transport = new SocketTransport(_context.Options, HandleAsync, _context.Options.Logger);
         }
 
         /// <summary>
@@ -214,7 +176,7 @@ namespace MajDHTNetwork
                 _transport.Bind();
                 lock (_context.Gate)
                 {
-                    RefreshLocalContactLocked();
+                    _contact.RefreshLocalContactLocked();
                     _context.MarkStarted();
                 }
                 _transport.Run();
@@ -224,7 +186,7 @@ namespace MajDHTNetwork
                     _transport.Stop();
                 });
                 _maintenance = MaintainAsync();
-                StartRouteKeepAlive();
+                _keepAlive.StartRouteKeepAlive();
                 if (_context.Options.BootstrapEndpoints.Count != 0)
                 {
                     _bootstrap = BootstrapInBackgroundAsync();
@@ -334,24 +296,6 @@ namespace MajDHTNetwork
                     }
                     await operation(items[index]).ConfigureAwait(false);
                 }
-            }
-        }
-
-        /// <summary>Keeps the signed content geometry with its Merkle authentication tree.</summary>
-        private sealed class LocalContent
-        {
-            /// <summary>The content geometry, with an associated signed key.</summary>
-            internal DHTRecord Record { get; }
-            /// <summary>The precomputed authentication paths.</summary>
-            internal MerkleTree Tree { get; }
-
-            /// <summary>Associates a record and immutable tree.</summary>
-            /// <param name="record">The signed geometry.</param>
-            /// <param name="tree">The corresponding Merkle tree.</param>
-            internal LocalContent(DHTRecord record, MerkleTree tree)
-            {
-                Record = record;
-                Tree = tree;
             }
         }
     }

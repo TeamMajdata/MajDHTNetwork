@@ -40,7 +40,7 @@ namespace MajDHTNetwork
         public byte[] ExportRoutingTable()
         {
             var contacts = new List<DHTPeer>();
-            foreach (var peer in RoutedPeers(NodeId, MaxSnapshotContacts))
+            foreach (var peer in _peers.RoutedPeers(NodeId, MaxSnapshotContacts))
             {
                 if (peer.Endpoints.Count != 0)
                 {
@@ -131,7 +131,7 @@ namespace MajDHTNetwork
                         await RegisterBootstrapAssistantsAsync(peer, cancellationToken).ConfigureAwait(false);
                         return true;
                     }
-                    catch (Exception exception) when (IsPeerFailure(exception) || exception is OperationCanceledException)
+                    catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is OperationCanceledException)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         _context.Log(LogLevel.Debug, "A saved routing contact did not answer at one of its endpoints: ", exception);

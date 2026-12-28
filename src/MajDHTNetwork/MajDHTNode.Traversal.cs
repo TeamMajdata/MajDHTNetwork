@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Threading;
@@ -16,8 +15,6 @@ namespace MajDHTNetwork
     {
         /// <summary>The immutable empty-poll arguments reused by every registration refresh.</summary>
         private static readonly byte[] s_traversalRegistration = new byte[] { (byte)TraversalAction.Register };
-        /// <summary>The authenticated, short-lived introduction tickets.</summary>
-        private readonly Dictionary<string, PunchSession> _punchSessions = new Dictionary<string, PunchSession>();
 
         /// <summary>Registers the node's bound TCP and UDP endpoints with a Traversal node and maintains the leases until shutdown.</summary>
         /// <param name="traversal">A Traversal node at the endpoints observed for it.</param>
@@ -51,7 +48,7 @@ namespace MajDHTNetwork
                     traversal = await RegisterTraversalTransportAsync(traversal, transport, cancellation.Token).ConfigureAwait(false);
                     registrations++;
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellation.Token.ThrowIfCancellationRequested();
                     _context.Log(LogLevel.Debug, "Traversal transport registration failed: ", exception);
@@ -70,7 +67,7 @@ namespace MajDHTNetwork
                     return;
                 }
                 session.Work = PollTraversalNodeAsync(session);
-                RefreshLocalContactLocked();
+                _contact.RefreshLocalContactLocked();
             }
             _context.Log(LogLevel.Information, "Traversal registration established.");
             TriggerReachabilityCheck();
@@ -117,12 +114,12 @@ namespace MajDHTNetwork
                 var response = await RequestAssistantAsync(traversal, Operation.Traversal, transport, body.WrittenMemory, timeout.Token).ConfigureAwait(false);
                 using var introduction = response.Body;
                 using var reader = new Wire(introduction.Bytes);
-                var invitation = ToPunchInvitation(TraversalMessage.ReadIntroduceResponse(reader), transport);
+                var invitation = _punches.ToPunchInvitation(TraversalMessage.ReadIntroduceResponse(reader), transport);
                 if (invitation.Peer.NodeId != peer.NodeId)
                 {
                     throw new InvalidDataException("The traversal target was substituted.");
                 }
-                var session = StartPunchSession(invitation, timeout.Token);
+                var session = _punches.StartPunchSession(invitation, timeout.Token);
                 var succeeded = await session.Work.ConfigureAwait(false);
                 cancellation.Token.ThrowIfCancellationRequested();
                 return succeeded;
@@ -133,7 +130,7 @@ namespace MajDHTNetwork
                 _context.Log(LogLevel.Debug, "Direct NAT traversal timed out.");
                 return false;
             }
-            catch (Exception exception) when (IsPeerFailure(exception))
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 _context.Log(LogLevel.Debug, "Direct NAT traversal failed: ", exception);
@@ -249,19 +246,19 @@ namespace MajDHTNetwork
                 throw new IOException("The assistant contact has expired.");
             }
             var endpoint = AssistantEndpoint(assistant, transport) ?? throw new IOException("The assistant has no endpoint in a listened address family.");
-            var packet = new Packet(LocalContact, Crypto.Random(16), (byte)operation, body);
-            var result = await ExchangeCountedAsync(assistant, transport, endpoint, packet.Seal(_context.Identity, assistant.Contact), cancellationToken).ConfigureAwait(false);
-            var response = AuthenticateResponse(result, assistant.Contact, packet);
+            var packet = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)operation, body);
+            var result = await _exchange.ExchangeCountedAsync(assistant, transport, endpoint, packet.Seal(_context.Identity, assistant.Contact), cancellationToken).ConfigureAwait(false);
+            var response = _exchange.AuthenticateResponse(result, assistant.Contact, packet);
             try
             {
-                ObservePeer(response.Packet.Sender, DHTEndpoint.Observed(transport, endpoint));
+                _peers.ObservePeer(response.Packet.Sender, DHTEndpoint.Observed(transport, endpoint));
             }
             catch
             {
                 response.Dispose();
                 throw;
             }
-            return (response.Packet.Sender, TakeResponseBody(response), endpoint);
+            return (response.Packet.Sender, PeerExchange.TakeResponseBody(response), endpoint);
         }
 
         /// <summary>Refreshes an observed mapping, records it for the external-address vote and starts a queued introduction.</summary>
@@ -275,11 +272,11 @@ namespace MajDHTNetwork
             using var body = response.Body;
             using var reader = new Wire(body.Bytes);
             var poll = TraversalMessage.ReadPollResponse(reader);
-            RecordObservation(response.Peer, response.Endpoint.Address, transport, poll.Observed);
-            PunchInvitation? invitation = poll.Introduction.HasValue ? ToPunchInvitation(poll.Introduction.Value, transport) : null;
+            _contact.RecordObservation(response.Peer, response.Endpoint.Address, transport, poll.Observed);
+            PunchInvitation? invitation = poll.Introduction.HasValue ? _punches.ToPunchInvitation(poll.Introduction.Value, transport) : null;
             if (invitation.HasValue)
             {
-                StartPunchSession(invitation.Value, _context.Lifetime);
+                _punches.StartPunchSession(invitation.Value, _context.Lifetime);
             }
             return traversal.WithContact(response.Peer);
         }
@@ -329,7 +326,7 @@ namespace MajDHTNetwork
                                 session.LastSuccess = DateTimeOffset.UtcNow;
                             }
                         }
-                        catch (Exception exception) when (IsPeerFailure(exception))
+                        catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                         {
                             _context.Lifetime.ThrowIfCancellationRequested();
                             _context.Log(LogLevel.Debug, failureMessage, exception);
@@ -342,7 +339,7 @@ namespace MajDHTNetwork
                         if (live != session.Live)
                         {
                             session.Live = live;
-                            RefreshLocalContactLocked();
+                            _contact.RefreshLocalContactLocked();
                         }
                     }
                 }
@@ -414,7 +411,7 @@ namespace MajDHTNetwork
             }
             lock (_context.Gate)
             {
-                PruneAssistanceStateLocked();
+                _punches.PruneAssistanceStateLocked();
                 var now = DateTimeOffset.UtcNow;
                 var sender = _hosted.RegisterTraversalLocked(packet.Sender, transport, source, action == TraversalAction.Register);
                 var expiry = sender.Bindings[transport].ExpiresAt;
@@ -460,117 +457,6 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Validates an introduced peer's probe and records its direct source endpoint; the response body stays empty.</summary>
-        /// <param name="packet">The authenticated direct probe.</param>
-        /// <param name="transport">The receiving transport.</param>
-        /// <param name="source">The socket's observed remote endpoint.</param>
-        /// <exception cref="InvalidDataException">The ticket, identity, transport or source endpoint does not match.</exception>
-        private void DispatchPunch(Packet packet, DHTTransport transport, IPEndPoint source)
-        {
-            var ticket = PunchMessage.ReadRequest(packet.Body);
-            lock (_context.Gate)
-            {
-                var isKnownTicket = _punchSessions.TryGetValue(Crypto.Hex(ticket.Span), out var session);
-                var isFromIntroducedPeer = isKnownTicket && session.Invitation.ExpiresAt > DateTimeOffset.UtcNow
-                    && session.Invitation.Peer.NodeId == packet.Sender.NodeId;
-                var isIntroducedRoute = isFromIntroducedPeer && session.Invitation.Transport == transport
-                    && session.Invitation.Endpoint.Equals(source);
-                if (!isIntroducedRoute)
-                {
-                    throw new InvalidDataException("The direct probe does not match an active introduction.");
-                }
-                _routes.RememberDirectRouteLocked(packet.Sender, transport, source);
-                session.Success.TrySetResult(true);
-            }
-        }
-
-        /// <summary>Starts or coalesces a bounded introduction while retaining its work for shutdown.</summary>
-        /// <param name="invitation">The authenticated ticket.</param>
-        /// <param name="cancellationToken">The initiating caller or node lifetime.</param>
-        /// <returns>The shared probe state.</returns>
-        /// <exception cref="IOException">The local introduction limit was reached.</exception>
-        private PunchSession StartPunchSession(PunchInvitation invitation, CancellationToken cancellationToken)
-        {
-            lock (_context.Gate)
-            {
-                _context.Lifetime.ThrowIfCancellationRequested();
-                PruneAssistanceStateLocked();
-                var id = Crypto.Hex(invitation.Token.Span);
-                if (_punchSessions.TryGetValue(id, out var existing))
-                {
-                    if (existing.Invitation.Peer.NodeId != invitation.Peer.NodeId || existing.Invitation.Transport != invitation.Transport
-                        || !existing.Invitation.Endpoint.Equals(invitation.Endpoint))
-                    {
-                        throw new InvalidDataException("An introduction ticket was reused for another peer or endpoint.");
-                    }
-                    return existing;
-                }
-                if (_punchSessions.Count >= _context.Options.MaxConcurrentRequests * 4)
-                {
-                    throw new IOException("The direct introduction limit was reached.");
-                }
-                var session = new PunchSession(invitation);
-                _punchSessions.Add(id, session);
-                session.Work = RunPunchSessionAsync(session, cancellationToken);
-                return session;
-            }
-        }
-
-        /// <summary>Sends authenticated probes while the other peer opens its matching mapping.</summary>
-        /// <param name="session">The active ticket and completion signal.</param>
-        /// <param name="cancellationToken">The initiating operation lifetime.</param>
-        /// <returns>Whether either direction authenticated the introduced path.</returns>
-        private async Task<bool> RunPunchSessionAsync(PunchSession session, CancellationToken cancellationToken)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _context.Lifetime);
-            var remaining = session.Invitation.ExpiresAt - DateTimeOffset.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-            {
-                return false;
-            }
-            timeout.CancelAfter(remaining < _context.Options.NatTraversalTimeout ? remaining : _context.Options.NatTraversalTimeout);
-            try
-            {
-                while (!timeout.IsCancellationRequested)
-                {
-                    var invitation = session.Invitation;
-                    var request = new Packet(LocalContact, Crypto.Random(16), (byte)Operation.Punch, invitation.Token);
-                    try
-                    {
-                        var encoded = await _transport.PunchAsync(invitation.Transport, invitation.Endpoint,
-                            request.Seal(_context.Identity, invitation.Peer), timeout.Token).ConfigureAwait(false);
-                        using var response = AuthenticateResponse(encoded, invitation.Peer, request);
-                        ResponseStatus.ReadResult(response.Packet.Body);
-                        lock (_context.Gate)
-                        {
-                            _routes.RememberDirectRouteLocked(invitation.Peer, invitation.Transport, invitation.Endpoint);
-                            session.Success.TrySetResult(true);
-                        }
-                        _context.Log(LogLevel.Information, "Authenticated direct NAT path established.");
-                        return true;
-                    }
-                    catch (Exception exception) when (IsPeerFailure(exception))
-                    {
-                        timeout.Token.ThrowIfCancellationRequested();
-                        // A ticket can arrive at the other peer slightly later; a retry needs a fresh replay identifier.
-                        if (session.Success.Task.IsCompletedSuccessfully)
-                        {
-                            return true;
-                        }
-                        await Task.Delay(50, timeout.Token).ConfigureAwait(false);
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-            {
-            }
-            catch (Exception exception)
-            {
-                _context.Log(LogLevel.Warning, "Direct NAT probe stopped: ", exception);
-            }
-            return session.Success.Task.IsCompletedSuccessfully;
-        }
-
         /// <summary>Uses an authenticated punched route or a hosted registration or session before trying the peer's observed endpoints.</summary>
         /// <param name="peer">The final peer at its observed endpoints.</param>
         /// <param name="envelope">The sealed request.</param>
@@ -606,12 +492,12 @@ namespace MajDHTNetwork
                 try
                 {
                     // Punched routes and hosted bindings are mappings towards this node; they are not referred to others.
-                    var response = await ExchangeCountedAsync(peer, transport, route.Endpoint, envelope, cancellationToken).ConfigureAwait(false);
+                    var response = await _exchange.ExchangeCountedAsync(peer, transport, route.Endpoint, envelope, cancellationToken).ConfigureAwait(false);
                     // The exchange refreshed the NAT state along the route, so the keepalive need not ping it for a while.
                     punched?.MarkActive();
                     return new DirectExchange(response, null);
                 }
-                catch (Exception exception) when (IsPeerFailure(exception))
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     lock (_context.Gate)
@@ -622,15 +508,15 @@ namespace MajDHTNetwork
                 }
             }
             Exception? last = null;
-            foreach (var route in SelectDirectRoutes(peer))
+            foreach (var route in _planner.SelectDirectRoutes(peer))
             {
                 try
                 {
-                    var response = await ExchangeCountedAsync(peer, route.Transport, route.NetworkEndpoint, envelope, cancellationToken)
+                    var response = await _exchange.ExchangeCountedAsync(peer, route.Transport, route.NetworkEndpoint, envelope, cancellationToken)
                         .ConfigureAwait(false);
                     return new DirectExchange(response, DHTEndpoint.Observed(route.Transport, route.NetworkEndpoint));
                 }
-                catch (Exception exception) when (IsPeerFailure(exception) || exception is OperationCanceledException
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || exception is OperationCanceledException
                     || exception is ObjectDisposedException)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -659,27 +545,6 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Reclaims expired hosted bindings, introduction tickets and direct routes.</summary>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private void PruneAssistanceStateLocked()
-        {
-            var now = DateTimeOffset.UtcNow;
-            _hosted.PruneLocked(now);
-            var removed = new List<string>();
-            foreach (var entry in _punchSessions)
-            {
-                if (entry.Value.Invitation.ExpiresAt <= now && entry.Value.Work.IsCompleted)
-                {
-                    removed.Add(entry.Key);
-                }
-            }
-            foreach (var id in removed)
-            {
-                _punchSessions.Remove(id);
-            }
-            _routes.PruneLocked(now);
-        }
-
         /// <summary>
         /// Waits for every retained session loop, probe, route keepalive, reachability check and contact announcement after
         /// lifetime cancellation.
@@ -690,15 +555,12 @@ namespace MajDHTNetwork
             lock (_context.Gate)
             {
                 var work = ReachabilityWorkLocked();
-                work.Add(_routeKeepAlive);
+                work.Add(_keepAlive.Work);
                 foreach (var session in _sessions.SessionsLocked())
                 {
                     work.Add(session.Work);
                 }
-                foreach (var session in _punchSessions.Values)
-                {
-                    work.Add(session.Work);
-                }
+                work.AddRange(_punches.WorkLocked());
                 return Task.WhenAll(work);
             }
         }
@@ -709,44 +571,6 @@ namespace MajDHTNetwork
         private static TraversalIntroduction ToIntroduction(PunchInvitation invitation)
         {
             return new TraversalIntroduction(invitation.Peer, invitation.Endpoint, invitation.Token, invitation.ExpiresAt);
-        }
-
-        /// <summary>Validates an introduction from an authenticated Traversal node against this node's identity, listeners and policies.</summary>
-        /// <param name="introduction">The decoded introduction.</param>
-        /// <param name="transport">The transport observed by this registration.</param>
-        /// <returns>An owned ticket and verified peer contact.</returns>
-        /// <exception cref="InvalidDataException">The ticket is expired, local, below the required work, or uses another address family.</exception>
-        private PunchInvitation ToPunchInvitation(TraversalIntroduction introduction, DHTTransport transport)
-        {
-            var peer = introduction.Peer;
-            var expiresAt = introduction.ExpiresAt;
-            var isAcceptedPeer = peer.NodeId != NodeId && _context.HasRequiredWork(peer);
-            var isReachableFamily = isAcceptedPeer && _transport.PortFor(transport, introduction.Endpoint.AddressFamily) != 0;
-            var hasValidLifetime = expiresAt > DateTimeOffset.UtcNow && expiresAt <= DateTimeOffset.UtcNow.AddMinutes(2)
-                && expiresAt <= peer.ExpiresAt;
-            if (!isReachableFamily || !hasValidLifetime)
-            {
-                throw new InvalidDataException("Invalid or expired traversal introduction.");
-            }
-            return new PunchInvitation(peer, transport, introduction.Endpoint, introduction.Ticket.ToArray(), expiresAt);
-        }
-
-        /// <summary>Owns one cancellable probe and its incoming success signal.</summary>
-        private sealed class PunchSession
-        {
-            /// <summary>Gets the authenticated introduction.</summary>
-            internal PunchInvitation Invitation { get; }
-            /// <summary>Gets the signal set only by an authenticated matching direct probe.</summary>
-            internal TaskCompletionSource<bool> Success { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            /// <summary>Gets or sets the retained probe task.</summary>
-            internal Task<bool> Work { get; set; } = Task.FromResult(false);
-
-            /// <summary>Creates a pending direct probe.</summary>
-            /// <param name="invitation">The authenticated ticket.</param>
-            internal PunchSession(PunchInvitation invitation)
-            {
-                Invitation = invitation;
-            }
         }
     }
 }

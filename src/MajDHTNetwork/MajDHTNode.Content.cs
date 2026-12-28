@@ -1,11 +1,11 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -32,7 +32,7 @@ namespace MajDHTNetwork
             RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
             // A stale revision fails before the stream is read; the check is repeated when the signed record is registered.
-            ValidateRevision(name, revision);
+            _index.ValidateRevision(name, revision);
             // Reading, hashing and storing run outside the publication gate, so several publications proceed at once.
             MerkleTree tree;
             (string FileHash, long Length)? content;
@@ -91,7 +91,7 @@ namespace MajDHTNetwork
             }
             RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            ValidateRevision(name, revision);
+            _index.ValidateRevision(name, revision);
             var tree = new MerkleTree(leaves.Span);
             var record = DHTRecord.Create(_context.Identity, name, fileHash, tree.Root, length, _context.Options.BlockSize, revision,
                 DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
@@ -118,15 +118,11 @@ namespace MajDHTNetwork
             }
             RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            ValidateRevision(name, revision);
-            MerkleTree tree;
-            lock (_context.Gate)
+            _index.ValidateRevision(name, revision);
+            var tree = _index.FindLocalTree(content);
+            if (tree == null)
             {
-                if (!_contents.TryGetValue(content.ContentId, out var local) || !local.Record.SameContent(content))
-                {
-                    throw new ArgumentException("The specified content geometry is not registered locally.", nameof(content));
-                }
-                tree = local.Tree;
+                throw new ArgumentException("The specified content geometry is not registered locally.", nameof(content));
             }
             var record = DHTRecord.Create(_context.Identity, name, content.FileHash, content.MerkleRoot, content.Length,
                 content.BlockSize, revision, DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
@@ -151,8 +147,8 @@ namespace MajDHTNetwork
             await _publishing.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                ValidateRevision(record.Key.Name, record.Revision);
-                RegisterContent(record, tree);
+                _index.ValidateRevision(record.Key.Name, record.Revision);
+                _index.RegisterContent(record, tree);
             }
             finally
             {
@@ -178,21 +174,17 @@ namespace MajDHTNetwork
             if (record.IsWithdrawn)
             {
                 using var withdrawal = _context.OperationCancellation(cancellationToken);
-                CacheRecord(record, null);
+                _index.CacheRecord(record, null);
                 return await AnnounceWithdrawalAsync(record, null, publication: true, withdrawal.Token).ConfigureAwait(false);
             }
             RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            MerkleTree tree;
-            lock (_context.Gate)
+            var tree = _index.FindLocalTree(record);
+            if (tree == null)
             {
-                if (!_contents.TryGetValue(record.ContentId, out var content) || !content.Record.SameContent(record))
-                {
-                    throw new ArgumentException("Content is not registered locally.", nameof(record));
-                }
-                tree = content.Tree;
+                throw new ArgumentException("Content is not registered locally.", nameof(record));
             }
-            RegisterContent(record, tree);
+            _index.RegisterContent(record, tree);
             return await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
         }
 
@@ -237,7 +229,7 @@ namespace MajDHTNetwork
             {
                 throw new InvalidDataException("The local content differs from the signed manifest.");
             }
-            RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
+            _index.RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
             var replicas = await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Local content import completed.");
             return replicas;
@@ -288,7 +280,7 @@ namespace MajDHTNetwork
                 throw new InvalidDataException("The leaf count differs from the signed block count.");
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            RegisterContent(record, new MerkleTree(leaves.Span));
+            _index.RegisterContent(record, new MerkleTree(leaves.Span));
             var replicas = await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Local content import from precomputed leaves completed.");
             return replicas;
@@ -356,9 +348,9 @@ namespace MajDHTNetwork
             var providers = new List<DHTPeer>(await FindProvidersAsync(record.FileHash, cancellation.Token).ConfigureAwait(false));
             lock (_context.Gate)
             {
-                if (_contents.ContainsKey(record.ContentId) && !providers.Exists(peer => peer.NodeId == NodeId))
+                if (_index.HasContentLocked(record) && !providers.Exists(peer => peer.NodeId == NodeId))
                 {
-                    providers.Insert(0, new DHTPeer(_self!, Array.Empty<DHTEndpoint>()));
+                    providers.Insert(0, new DHTPeer(_contact.CurrentLocked, Array.Empty<DHTEndpoint>()));
                 }
             }
             if (providers.Count == 0)
@@ -375,7 +367,7 @@ namespace MajDHTNetwork
             {
                 throw new InvalidDataException("Complete file SHA-256 verification failed.");
             }
-            RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
+            _index.RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
             if ((_context.Options.Capabilities & DHTCapabilities.Provide) != 0)
             {
                 await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
@@ -472,7 +464,7 @@ namespace MajDHTNetwork
         private async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadServedBlockAsync(DHTRecord record, int index,
             CancellationToken cancellationToken)
         {
-            if (_contentFallback != null && !IsContentRegistered(record))
+            if (_contentFallback != null && !_index.IsContentRegistered(record))
             {
                 try
                 {
@@ -487,17 +479,6 @@ namespace MajDHTNetwork
             return await ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false);
         }
 
-        /// <summary>Checks whether the exact signed content geometry is registered locally.</summary>
-        /// <param name="record">The signed content geometry.</param>
-        /// <returns>Whether blocks of this geometry can be served from the local store.</returns>
-        private bool IsContentRegistered(DHTRecord record)
-        {
-            lock (_context.Gate)
-            {
-                return _contents.TryGetValue(record.ContentId, out var found) && found.Record.SameContent(record);
-            }
-        }
-
         /// <summary>Reads and reauthenticates a stored block before serving it.</summary>
         /// <param name="record">The requested signed geometry.</param>
         /// <param name="index">The requested block index.</param>
@@ -505,16 +486,12 @@ namespace MajDHTNetwork
         /// <returns>The raw block and its authentication path.</returns>
         private async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadLocalBlockAsync(DHTRecord record, int index, CancellationToken cancellationToken)
         {
-            LocalContent content;
-            lock (_context.Gate)
+            var tree = _index.FindLocalTree(record);
+            if (tree == null)
             {
-                if (!_contents.TryGetValue(record.ContentId, out var found) || !found.Record.SameContent(record))
-                {
-                    throw new IOException("The requested content geometry is not available locally.");
-                }
-                content = found;
+                throw new IOException("The requested content geometry is not available locally.");
             }
-            var stored = await _store.GetAsync(content.Tree.LeafId(index), cancellationToken).ConfigureAwait(false);
+            var stored = await _store.GetAsync(tree.LeafId(index), cancellationToken).ConfigureAwait(false);
             if (!stored.HasValue)
             {
                 throw new IOException("The content block is no longer available in storage.");
@@ -524,75 +501,8 @@ namespace MajDHTNetwork
                 throw new InvalidDataException("The stored block exceeds its signed geometry.");
             }
             var bytes = stored.Value;
-            content.Tree.VerifyLocal(record, index, bytes.Span);
-            return (bytes, content.Tree);
-        }
-
-        /// <summary>Registers verified local content and its signed key within metadata quotas.</summary>
-        /// <param name="record">The signed content geometry.</param>
-        /// <param name="tree">The verified tree of all content leaves.</param>
-        /// <exception cref="IOException">The metadata quota is exhausted.</exception>
-        /// <exception cref="InvalidDataException">The tree differs from the signed manifest.</exception>
-        private void RegisterContent(DHTRecord record, MerkleTree tree)
-        {
-            if (tree.Root != record.MerkleRoot || tree.Count != record.BlockCount)
-            {
-                throw new InvalidDataException("The complete Merkle tree differs from the signed manifest.");
-            }
-            lock (_context.Gate)
-            {
-                PruneIfDueLocked();
-                var id = record.ContentId;
-                if (CountOtherLeavesLocked(id) + tree.Count > _context.Options.MaxLocalLeaves)
-                {
-                    // Trees of expired records count until they are pruned; refuse only when live trees fill the quota.
-                    PruneLocked();
-                    if (CountOtherLeavesLocked(id) + tree.Count > _context.Options.MaxLocalLeaves)
-                    {
-                        throw new IOException("The local Merkle metadata quota is full.");
-                    }
-                }
-                CacheRecord(record, (_context.Options.Capabilities & DHTCapabilities.Provide) == 0 ? null : new DHTPeer(_self!, Array.Empty<DHTEndpoint>()));
-                SetLocalContentLocked(id, new LocalContent(record, tree));
-            }
-        }
-
-        /// <summary>Counts the Merkle leaves of every registered tree except the geometry about to be registered or replaced.</summary>
-        /// <param name="id">The geometry identifier being registered.</param>
-        /// <returns>The leaves held by the other local trees.</returns>
-        /// <remarks>The caller must hold the index lock.</remarks>
-        private long CountOtherLeavesLocked(string id)
-        {
-            return _contents.TryGetValue(id, out var existing) ? _localLeaves - existing.Tree.Count : _localLeaves;
-        }
-
-        /// <summary>Registers or replaces the local tree of a geometry and keeps the leaf total in step.</summary>
-        /// <param name="id">The geometry identifier.</param>
-        /// <param name="content">The verified local content.</param>
-        /// <remarks>The caller must hold the index lock.</remarks>
-        private void SetLocalContentLocked(string id, LocalContent content)
-        {
-            if (_contents.TryGetValue(id, out var replaced))
-            {
-                _localLeaves -= replaced.Tree.Count;
-            }
-            _contents[id] = content;
-            _localLeaves += content.Tree.Count;
-        }
-
-        /// <summary>Forgets the local tree of a geometry and keeps the leaf total in step.</summary>
-        /// <param name="id">The geometry identifier.</param>
-        /// <returns>Whether a tree was registered for the geometry.</returns>
-        /// <remarks>The caller must hold the index lock.</remarks>
-        private bool RemoveLocalContentLocked(string id)
-        {
-            if (!_contents.TryGetValue(id, out var removed))
-            {
-                return false;
-            }
-            _contents.Remove(id);
-            _localLeaves -= removed.Tree.Count;
-            return true;
+            tree.VerifyLocal(record, index, bytes.Span);
+            return (bytes, tree);
         }
 
         /// <summary>Replicates a signed publication near both its key and complete-file hash.</summary>
@@ -605,7 +515,7 @@ namespace MajDHTNetwork
         private async Task<int> AnnounceRecordAsync(DHTRecord record, bool publication, CancellationToken cancellationToken)
         {
             RequireProvider();
-            CacheRecord(record, new DHTPeer(LocalContact, Array.Empty<DHTEndpoint>()));
+            _index.CacheRecord(record, new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()));
             var accepted = await ReplicateAsync(record, record.Key.RoutingId, record.FileHash, publication, cancellationToken).ConfigureAwait(false);
             if (accepted == 0)
             {
@@ -696,10 +606,7 @@ namespace MajDHTNetwork
                 }).ConfigureAwait(false);
                 if (accepted > 0)
                 {
-                    lock (_context.Gate)
-                    {
-                        _announced[record.Key.ToString()] = (record.Revision, Stopwatch.GetTimestamp());
-                    }
+                    _index.RecordAnnouncement(record);
                 }
                 return accepted;
             }
@@ -723,7 +630,7 @@ namespace MajDHTNetwork
                 using var acceptance = await RequestAsync(peer, Operation.Store, request, cancellationToken).ConfigureAwait(false);
                 return true;
             }
-            catch (Exception exception) when (IsPeerFailure(exception))
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 _context.Log(LogLevel.Debug, record.IsWithdrawn ? "Withdrawal replication failed: " : "Replica announcement failed: ", exception);
@@ -790,22 +697,6 @@ namespace MajDHTNetwork
                 throw new ArgumentException("Expected contiguous 32-byte Merkle leaves.", nameof(leaves));
             }
             return leaves.Length / 32;
-        }
-
-        /// <summary>Validates a new locally signed key revision before reading its content.</summary>
-        /// <param name="name">The publisher-scoped name.</param>
-        /// <param name="revision">The requested positive revision.</param>
-        /// <exception cref="ArgumentException">The revision is nonpositive or does not advance the known revision.</exception>
-        private void ValidateRevision(string name, long revision)
-        {
-            var key = new DHTKey(NodeId, name);
-            lock (_context.Gate)
-            {
-                if (revision <= 0 || (_revisions.TryGetValue(key.ToString(), out var observed) && observed.Record.Revision >= revision))
-                {
-                    throw new ArgumentException("A publication revision must advance the locally observed key revision.", nameof(revision));
-                }
-            }
         }
 
         /// <summary>Enforces the local download capability for content transfers.</summary>
