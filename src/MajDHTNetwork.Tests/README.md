@@ -42,8 +42,8 @@ codec 2,048; Merkle leaf 1,024; 128-leaf tree 16,000; hexadecimal formatting 256
 encrypted packet 150,000; cached block read 64; disabled logger 0 bytes/operation.
 Measurements cover managed allocations on the executing thread and exclude
 network I/O and native allocations. `ValueTypeTests` joins the same exclusive
-collection; its two additional allocation facts require zero total bytes over
-10,000 warmed key comparison/hash or Packet construction/copy operations.
+collection; its additional allocation fact requires zero total bytes over
+10,000 warmed Packet construction/copy operations.
 
 ## Distribution validation
 
@@ -68,32 +68,38 @@ and requires the DLL, XML documentation, README, protocol document and license.
 | `MajDHTNetwork.Tests.csproj`, `global.json`, `packages.lock.json`, `xunit.runner.json` | Test project, stable SDK selection, locked dependencies and runner parallelism. |
 | `ValidatePackage.ps1`, `ConsumerSmoke/Program.cs` | Isolated NuGet and loose-DLL consumption of distributed artifacts. |
 | `src/ProtocolTests.cs`, `src/UdpCookieTests.cs` | Identity, authenticated envelopes, malformed protocol input and address cookies. |
-| `src/ProtocolMessageTests.cs` | Round trips and rejection rules of the public operation codecs: response status, peer lists with observed endpoints, Find, Store, Block, Hello, Punch, Probe and every Traversal action. |
+| `src/CryptoCompatibilityTests.cs` | HKDF vectors, raw-scalar keys, envelopes checked against a reference implementation, low-order keys and the cache of verified contacts. |
+| `src/ProtocolMessageTests.cs`, `src/BitfieldTests.cs` | Round trips and rejection rules of the public operation codecs: response status, peer lists with observed endpoints, Find, Announce, Have, Block, Punch, both Traversal actions, and bitfields. |
 | `src/CustomNodeTests.cs`, `src/MinimalProtocolNode.cs` | A node written only against the public protocol API that serves, indexes, downloads from and is downloaded from by reference nodes. |
-| `src/ContactTests.cs`, `src/BootstrapTests.cs` | Contact reachability and hint rules, observed-endpoint merging and encoding, Hello envelopes, address options, endpoint bootstrap, manual peer addition by address and port with a transport preference, and dual-stack listeners. |
+| `src/ContactTests.cs`, `src/BootstrapTests.cs` | Contact hint rules, observed-endpoint merging and encoding, Hello envelopes, address options, endpoint bootstrap, manual peer addition by address and port with a transport preference, and dual-stack listeners. |
 | `src/RoutingSnapshotTests.cs` | Exporting the routing table and restoring it on another node over TCP and UDP, skipping unreachable and re-identified endpoints, and rejecting malformed snapshots. |
-| `src/PublicationConcurrencyTests.cs` | Publications that read their streams concurrently, exactly one winner among concurrent publications of one key, and many concurrent publications that stay within the outgoing request budget without losing routing contacts. |
-| `src/ReachabilityTests.cs` | External-address voting, independent dial-back verification and private nodes reached by punching through their hinted Traversal nodes, over distinct loopback hosts. |
-| `src/RoutingCustomizationTests.cs` | Default route ordering over observed endpoints, ordering of hinted and routed Traversal nodes, destinations that cannot be punched, custom routing-table initialization and result filtering, and a custom route selector forcing a punched path. |
-| `src/DownloadStatisticsTests.cs` | Per-peer and per-route packet-loss statistics through a lossy UDP proxy, loss-ranked default routes and Traversal nodes, concurrent two-provider downloads within per-peer limits, and download option validation. |
-| `src/AttackSurfaceTests.cs`, `src/ScriptedPeer.cs` | Scripted malicious Traversal nodes, helpers and clients: colluding address hijack, bounded helper probe traffic, helper scope and quota refusals, dial-back quotas, unsolicited probes and named Hello envelopes, copied hints, hinted Traversal nodes that cannot vote on the external address, provider failover and malformed contacts. |
-| `src/SybilResistanceTests.cs` | Identity proof-of-work enforcement for senders and referrals, routing admission only after verification at the observed source with bounded verification per network, per-network routing and provider limits, one-helper-per-network dial-back selection, and disjoint lookups that still find a record hidden behind Sybil referrals. |
+| `src/LookupPathTests.cs`, `src/SilentNodeTests.cs` | Lookups that move on after one second of silence, use late answers, try the other transport of a silent node and collect swarm peers from all answers. |
+| `src/SwarmIndexTests.cs`, `src/LocalContentTableTests.cs` | Limits, random selection and expiry of the announcements a node keeps, and the lifetime of published and partially downloaded content. |
+| `src/PublicationConcurrencyTests.cs`, `src/AnnouncementGateTests.cs`, `src/ReannouncementTests.cs` | Publications that read their streams concurrently and stay within the outgoing request budget, and scheduled reannouncements that yield to them until their deadline. |
+| `src/TraversalAssistanceTests.cs` | Ordinary nodes that introduce the nodes that joined through them, and replacement of offline assistants by routed nodes. |
+| `src/RoutingCustomizationTests.cs` | Default route ordering over observed endpoints, hinted Traversal nodes before own registrations, custom routing-table initialization and result filtering, and a custom route selector forcing a punched path. |
+| `src/DownloadStatisticsTests.cs` | Per-peer and per-route packet-loss statistics through a lossy UDP proxy, loss-ranked default routes and Traversal nodes, concurrent downloads from two peers within per-peer limits, and download option validation. |
+| `src/BlockPickerTests.cs`, `src/SwarmSchedulerTests.cs` | Pure scheduling logic: rarest blocks first, repeated last blocks, ranking, dropping and banning of peers. |
+| `src/PartialContentTests.cs`, `src/SwarmDownloadTests.cs`, `src/GatedStore.cs` | Nodes that serve blocks while they download, incomplete peers that complete each other, slow and false peers, peers found later, stalled downloads and destination streams. |
+| `src/DownloadStateTests.cs`, `src/DownloadResumeTests.cs` | Encoding of the resume state, and resumed downloads that request only missing and altered blocks. |
+| `src/AttackSurfaceTests.cs`, `src/ScriptedPeer.cs` | Scripted malicious peers: Hello envelopes that name a recipient, hints that name another node's endpoint, copied hints, failover from an offline provider and malformed contacts. |
+| `src/SybilResistanceTests.cs` | Identity proof-of-work enforcement for senders and referrals, routing admission only after verification at the observed source, per-network routing and announcement limits, and disjoint lookups that still find a peer hidden behind Sybil referrals. |
 | `src/TestDefaults.cs` | Module initializer that disables the default identity work for short-lived test nodes; Sybil tests set `IdentityWorkBits` explicitly. |
 | `src/IdentityPuzzleTests.cs`, `src/IdentityPuzzleCollection.cs` | Exclusive check that floods of uncached identities beyond the per-second Argon2id budget are not evaluated. |
-| `src/WithdrawalTests.cs` | Signed withdrawals without content, key withdrawal with resolution, download refusal, provider and content pruning, replay refusal and republication, and local `StopProviding`. |
-| `src/ContentFallbackTests.cs` | Importing a local copy of another publisher's record, rejected imports, the configurable local leaf quota, and pull-through serving through `IDHTContentFallback`, including declining and failing fallbacks. |
+| `src/StopProvidingTests.cs` | Local `StopProviding`, after which blocks are refused and peers are no longer named. |
+| `src/ContentFallbackTests.cs`, `src/LeafImportTests.cs` | Importing a local copy for a known manifest, publishing from persisted leaves without reading blocks, rejected imports, the configurable local leaf quota, and pull-through serving through `IDHTContentFallback`, including declining and failing fallbacks. |
 | `src/MemoryTests.cs`, `src/ContentStoreTests.cs` | Span APIs, borrowed/owned memory, owned frame views, immutable snapshots and bounded cache eviction. |
 | `src/FrameOwnershipTests.cs` | Pooled receive frames released only after their consumers copied what they keep: stored, written and publicly read blocks survive array-pool churn after TCP and UDP downloads. |
-| `src/RoutingTests.cs`, `src/LoggingTests.cs` | Default Kademlia table XOR distance ordering, routing removal and structured logging contracts. |
-| `src/MerkleTests.cs`, `src/NetworkTests.cs` | File geometry, signatures, discovery, aliases and malicious-provider recovery. |
+| `src/RoutingTests.cs`, `src/LoggingTests.cs` | Default Kademlia table XOR distance ordering, removal after three failures, replacement of failing contacts and structured logging contracts. |
+| `src/ManifestTests.cs`, `src/MerkleTests.cs`, `src/NetworkTests.cs` | Fixed infohash vectors, content geometry, trees filled block by block, discovery and malicious-provider recovery. |
 | `src/TransportTests.cs`, `src/TransportSessionTests.cs` | Dual listeners, IPv6, fallback/loss/replay, persistent duplex TCP that survives rejected incoming requests, and endpoint-pinned UDP demultiplexing. |
 | `src/TcpSessionCacheTests.cs` | Bounded TCP session cache: eviction of the oldest idle session, refusal while every session is busy, and replacement of a closed session by another live one. |
 | `src/NodeStateTests.cs` | Bounds of single node components without a running node: replay coalescing, conflicts and a full replay cache, sliding-window quotas, and eviction, replacement and keepalive spacing in the punched-route table. |
-| `src/LeaseTests.cs`, `src/LifecycleTests.cs` | Revision floors, expiry, quotas, capabilities, cancellation and shutdown. |
-| `src/NATTests.cs`, `src/NATProtocolPeer.cs`, `src/NatQuotaTests.cs`, `src/NatFallbackTests.cs` | Traversal-coordinated direct routes, private providers reached through hinted Traversal nodes without a session slot, adversarial probes, hosted registration quotas with observed source ports, capability enforcement and trying the next Traversal node after a punched path drops requests. |
+| `src/LeaseTests.cs`, `src/LifecycleTests.cs` | Contact renewal, a full announcement index, cancellation and shutdown. |
+| `src/NATTests.cs`, `src/NATProtocolPeer.cs`, `src/NatQuotaTests.cs`, `src/NatFallbackTests.cs` | Punched direct routes, hidden providers reached through hinted Traversal nodes without a session slot, adversarial probes, hosted registration quotas and trying the next Traversal node after a punched path drops requests. |
 | `src/DirectRouteKeepAliveTests.cs`, `src/FlowTimeoutUdpNat.cs`, `src/TranslatingTraversalNode.cs` | Keepalive of punched TCP and UDP routes: idle routes pinged once per interval from both ends, busy routes not pinged, dead routes dropped, and idle UDP routes kept open, or lost without timely keepalives, through user-space loopback NATs whose port-restricted flows expire without outbound traffic, coordinated by a Traversal node that translates endpoints per NAT. |
-| `src/ReverseConnectionTests.cs`, `src/SymmetricNatObservers.cs` | Providers behind simulated endpoint-dependent mappings that connect to a public downloader in reverse over TCP and UDP, refusal by downloaders that are not public, and rejection of forged tickets, other identities, addresses and transports, unsigned mapping claims and unconfirmed sources. |
-| `src/ValueTypeTests.cs` | Key/Packet defaults, value semantics, input boundaries, ownership and zero-allocation operations. |
+| `src/ReverseConnectionTests.cs`, `src/SymmetricNatObserver.cs` | Providers behind simulated endpoint-dependent mappings that connect to a downloader in reverse over TCP and UDP, and rejection of forged tickets, other identities, addresses and transports, and unconfirmed sources. |
+| `src/ValueTypeTests.cs` | Packet defaults, value semantics, input boundaries, ownership and zero-allocation operations. |
 | `src/AllocationTests.cs`, `src/AllocationCollection.cs` | Original allocation budgets and exclusive measurement scheduling. |
 | `src/LossyUdpProxy.cs`, `src/BlockingStore.cs`, `src/ThreeNodeNetwork.cs`, `src/TestSupport.cs`, `src/TestLogger.cs` | Shared real-socket fixtures including a lossy UDP proxy that pumps both directions, cancellation-aware storage, byte checks, first-endpoint peer helpers and diagnostic capture. |
 
@@ -105,32 +111,29 @@ and requires the DLL, XML documentation, README, protocol document and license.
   severity, private exception redaction, disabled events and provider failures.
 - Seven warmed allocation regressions with the original iteration counts/budgets.
 - Stable identity restoration, defensive seed exports and signed contact round trips.
-- Contact rules: contacts carry no endpoints of their own, private contacts need a
-  hint, hints must be public Traversal nodes with an observed endpoint and without
-  nested hints, unknown capability bits are rejected, and leases never outlive hints;
-  observed endpoints merge per address, keep at most four addresses and round
-  trip with their contact.
+- Contact rules: contacts carry no endpoints of their own, and hints name at most
+  three distinct other nodes with one or two endpoints; observed endpoints merge
+  per address, keep at most four addresses and round trip with their contact.
 - Signed plaintext Hello envelopes, and their tamper detection;
   dual-stack and bootstrap-endpoint option validation.
 - Background and explicit endpoint bootstrap over TCP and UDP, missing and
   unreachable endpoints, and IPv4-only and IPv6-only clients of one dual-stack node.
-- External-address voting by Traversal nodes on distinct loopback hosts, an
-  independent helper's dial-back confirming public reachability over TCP and UDP,
-  and failed dial-backs producing a private contact that never enters routing
-  tables yet serves a verified download over a punched path.
-- Value-type key equality, hashing, dictionary/set use, safe default values,
-  canonical publishers, UTF-8 boundaries and malformed text; Packet copy and
-  nullable semantics, constructor validation and borrowed/owned memory contracts.
+- Packet copy and nullable semantics, constructor validation and borrowed/owned
+  memory contracts.
 - Authenticated envelope round trips, recipient substitution, sender impersonation,
   ciphertext modification, unassigned operations and invalid wire lengths.
 - Public operation codecs shared with the reference node, and interoperability of a
   custom node built only on the public API with `MajDHTNode` in both directions.
-- Publisher-scoped keys, signed-record modification, empty/exact/partial/odd
-  Merkle geometry, changed blocks, wrong positions and modified proof paths.
-- Real three-node TCP-only and UDP-only discovery, indirect alias resolution,
-  shared content hashes, complete multi-block downloads and trusted hash pins.
-- Automatic punching after a stale observed endpoint fails, through a routed
-  Traversal node or through one known only from the provider's hints.
+- Fixed infohash vectors, empty/exact/partial/odd Merkle geometry, changed blocks,
+  wrong positions and modified proof paths, including unpaired nodes that are not
+  paired with themselves.
+- Real three-node TCP-only and UDP-only discovery and complete multi-block
+  downloads.
+- Incomplete nodes that complete each other after the original provider left, the
+  rarest blocks first, bans for false blocks, stalls and resumed downloads.
+- Lookups that finish in about one second although routed nodes are silent.
+- Automatic punching after a stale observed endpoint fails, through a Traversal
+  node both sides registered with or one known only from the provider's hints.
 - Authenticated malicious-provider responses rejected before healthy-provider retry.
 - Dual listeners, TCP-to-UDP fallback, option snapshots and IPv6 transfers.
 - A real UDP proxy dropping the first encrypted response, retransmission and
@@ -140,10 +143,9 @@ and requires the DLL, XML documentation, README, protocol document and license.
 - Concurrent UDP replies delivered in reverse order, digest correlation and
   rejection of an authentic response from an unpinned source endpoint.
 - Non-amplifying UDP cookies bound to source port and complete request digest.
-- Monotonic revisions and revision floors retained beyond newer-record expiry.
-- Bounded cache/record/file quotas, expiry reclamation, alias renewal through
-  cleanup, contact renewal and download-only maintenance behavior.
-- Malformed TCP frame rejection, capability gates, precancelled operations,
+- Bounded cache/announcement/file quotas, expiry reclamation, contact renewal and
+  reannouncement by maintenance.
+- Malformed TCP frame rejection, precancelled operations,
   lifetime cancellation, repeated stop/dispose and outstanding storage-read drainage.
 - TCP-only and UDP-only traversal registration and direct-route authentication
   towards peers known only at an address where nothing listens. After the
@@ -151,15 +153,14 @@ and requires the DLL, XML documentation, README, protocol document and license.
   downloads still succeed over the punched routes.
 - A registration that survives a stale observed port on the other transport, and
   introductions refused on a transport the target never registered.
-- Non-Traversal rejection, absent targets, disabled traversal, maintained Traversal
+- Absent targets, disabled traversal, maintained Traversal
   node quotas, invalid timing/size limits, caller cancellation and
   Stop drainage of polling/probes.
 - Authenticated protocol injection of forged tokens, invalid token lengths and a
   correct ticket from a substituted source endpoint; rejected probes cannot enable
   an ordinary transfer after the Traversal node stops, while the same content
   provider is verified via its real address.
-- Hosted traversal registration quotas, expiry reclamation and source-port
-  observation, and rejection by nodes lacking the Traversal capability.
+- Hosted traversal registration quotas and expiry reclamation.
 - The next Traversal node is tried when punching authenticates but the request over
   the punched path is discarded.
 

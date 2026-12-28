@@ -1,4 +1,4 @@
-# MajDHT v1 wire protocol
+# MajDHT v2 wire protocol
 
 **English** | [简体中文](PROTOCOL.zh-CN.md)
 
@@ -9,6 +9,12 @@ negative-length, noncanonical and trailing values before allocating. Times
 are Unix seconds. Identifiers are 64 lowercase hexadecimal characters. There
 is no implicit string normalization. Maximum encrypted envelope: 60,000 bytes.
 The reference implementation rejects unsupported version strings.
+
+A **digest** below is a byte array of exactly 32 bytes that stands for such an
+identifier. The design follows the BitTorrent DHT (BEP 5), its peer protocol
+(BEP 3) and its hole punching (BEP 55): every node has the same abilities, and
+content is found by its infohash alone. The messages are not compatible with
+BitTorrent, nor with MajDHT v1.
 
 The library exposes this protocol as a public API: the envelope, the operation
 codecs, the Merkle tree, the identity work and the socket transport live in the
@@ -29,21 +35,24 @@ Payload fields, in order:
 
 | Field | Type |
 | --- | --- |
-| Domain | string `MajDHT/1/contact` |
+| Domain | string `MajDHT/2/contact` |
 | Signing key | bytes, exactly 32 |
 | Agreement key | bytes, exactly 32 |
-| Capabilities | byte flags: Download=1, Provide=2, Traversal=4; other bits are rejected |
-| Reachability | byte: bits 0–1 state (0 Unknown, 1 Public, 2 Private; 3 is rejected), bit 2 endpoint-dependent mapping, other bits zero |
 | Sequence | integer, the owner's issue time in Unix **milliseconds**, strictly increasing per identity |
 | Expiry | Unix seconds, future and at most two days ahead at validation |
 | Hint count | integer 0..3, followed by that many hints |
+
+A contact states neither what its owner can do nor whether it can be reached:
+every node looks up, stores announcements, serves content and introduces other
+nodes to each other, and a node that cannot be reached is noticed because it
+does not answer.
 
 A contact never carries the owner's own endpoints. **Peers do not announce
 where they listen; the endpoint of a peer is whatever the node that exchanges
 packets with it observes.** A node learns a peer's endpoint as the socket
 source of an authenticated request it received from that peer, or as the
 destination that answered one of its own requests. When a node refers a peer to
-another node, in a Find response or in a hint, it sends the contact together
+another node, in a Find response, it sends the contact together
 with the endpoints it observed, as a **peer**:
 
 ```
@@ -62,83 +71,76 @@ Argon2id (version 0x13, 1,024 KiB memory, one iteration, parallelism one, 32-byt
 output) with the 32-byte node digest as password and the ASCII bytes of
 `MajDHT/1/identity-work` as salt. The work is a property of the signing key, so
 the contact carries no proof field. Nodes reject requests, responses, lookup
-referrals, provider entries, Traversal nodes, introductions and dial-back
-delegations whose identity work is below their configured `IdentityWorkBits`
+referrals, swarm peers, Traversal nodes and introductions whose identity work is
+below their configured `IdentityWorkBits`
 (default 12); every node of a network must use the same value. A node evaluates
 each identity once per process and at most 128 unknown identities per second; an
 identity beyond that budget counts as having no work until it is evaluated later.
 
-A **hint** names a Traversal node that the owner holds a live
-session with, as a peer: the hinted contact, of at most 1,024 encoded bytes,
-followed by the endpoints at which the owner observed it. Each hinted contact
-must be valid, unexpired, advertise Traversal with Public
-reachability and carry no hints of its own; it has at least one endpoint, and
-hints are distinct and differ from the owner. A requester that cannot reach the
-owner directly punches through a hinted Traversal node.
+A **hint** names a Traversal node that the owner holds a live session with:
 
-The signed payload is at most 2,048 bytes and an encoded contact at most 2,200
-bytes. Reachability constraints:
+```
+digest(nodeId), integer(endpointCount 1..2), endpointCount × (string(address), integer(tcpPort), integer(udpPort))
+```
 
-- **Public** means the owner accepts unsolicited packets at its observed
-  endpoint, confirmed by an independent dial-back or configured by the
-  application; public contacts carry no hints, so they stay usable as hints.
-- **Private** requires at least one hint, because the owner is reached only by
-  hole punching; its observed endpoints are NAT mappings that failed a dial-back
-  and are not dialed.
-- **Unknown** permits any hints, including none (a client-only node).
+Hints name distinct nodes other than the owner. A requester that cannot reach
+the owner directly asks a hinted node for its contact with Hello, checks that the
+answering node has the hinted identifier, and punches through it. A hint is
+therefore the owner's claim only, and a false one fails without harm.
 
-The owner's expiry must not exceed any hint's expiry. Receivers replace a stored
-contact only with a higher sequence. The implementation issues one-day leases
-for Public contacts and one-hour leases otherwise, re-signing immediately
-whenever the advertisement changes.
+The signed payload is at most 1,024 bytes and an encoded contact at most 1,100
+bytes. Receivers replace a stored contact only with a higher sequence. The
+implementation issues one-day leases, re-signs a contact in time and whenever its
+hints change.
 
-## Key and signed manifest
+## Manifest and infohash
 
-A key is `nodeFingerprint:name`; the first 64 characters are the owning signing
-key's fingerprint, followed by a colon and the name. The name is nonempty and
-at most 256 UTF-8 bytes with no control characters. Routing ID is SHA-256 of
-the complete UTF-8 key. Provider lookups route on the complete raw-file hash.
-
-A record is `bytes(payload), bytes(ed25519Signature(payload))` with payload:
+A manifest describes immutable content. It is not signed and does not expire:
 
 | Field | Type |
 | --- | --- |
-| Domain | string `MajDHT/1/record` |
-| Publisher signing key | bytes, exactly 32 |
-| Canonical key | string, owner fingerprint must match the signing key |
-| Flags | byte: Withdrawn=1, other bits zero |
-| File hash | string, SHA-256 of the complete raw file; empty for a withdrawal |
-| Merkle root | string, SHA-256 domain-separated tree root; empty for a withdrawal |
-| Length | integer 0..1073741824; zero for a withdrawal |
-| Block size | integer 1024..32768; zero for a withdrawal |
-| Revision | strictly positive integer |
-| Expiry | Unix seconds, future and at most seven days ahead |
+| Domain | string `MajDHT/2/manifest` |
+| Length | integer 0..1073741824 |
+| Block size | integer 1024..32768 |
+| Merkle root | digest, the domain-separated tree root |
 
-Maximum accepted serialized record: 2,200 bytes. Block count is
-`max(1, ceil(length / blockSize))`. Empty files have one zero-length block.
-Only the final block may be shorter than `blockSize`.
+The **infohash** is SHA-256 of this encoding. It is an identifier in the same
+256-bit space as node IDs and is the routing ID of the content. Whoever trusts an
+infohash can verify the manifest, and with it every block, no matter which peer
+sent them; there is no separate digest of the complete file. The encoding is
+canonical, and a manifest takes at most 96 bytes.
 
-A withdrawal is a record with the Withdrawn flag, empty file hash and Merkle root,
-and zero length and block size. It has no blocks and supersedes every lower
-revision of its key like any higher revision; equal revisions of a withdrawal and
-content are equivocation. Its expiry must cover the withdrawn publications, so a
-publisher signs it with an expiry no earlier than the latest one it supersedes.
+Block count is `max(1, ceil(length / blockSize))` and at most 262,144, so that
+the bitfield of a peer fits into one envelope. Empty content has one zero-length
+block. Only the final block may be shorter than `blockSize`.
 
 Leaves are `SHA256(0x00 || rawBlock)`. Parents are
 `SHA256(0x01 || leftDigest || rightDigest)`. Duplicate the last node at each odd
 level. A proof lists sibling digests from the leaf upward; odd indices place
 the sibling on the left and even indices place it on the right, dividing the
 index by two at every level. Proof depth must equal the depth implied by the
-signed block count. Verify exact raw-block length, proof depth and root before
-accepting a block. Independently verify complete-file SHA-256 after assembly.
+block count. Where the last node of an odd level is its own sibling, the proof
+must repeat that node, and any other digest is rejected: a node that accepted
+it could not prove the block to others. Verify exact raw-block length, proof
+depth and root before accepting a block.
+
+The protocol has no names, revisions or withdrawals. An application that wants
+to replace content publishes a new infohash and distributes it over a channel it
+trusts. As in BitTorrent, any node can announce any infohash; a false announcement
+costs a requester one failed question, but cannot make it accept false content.
+
+A **bitfield** has one bit per block, set for the blocks a peer can serve. The
+first block is the highest bit of the first byte. Its length must match the block
+count, and unused trailing bits must be zero.
 
 ## Encrypted envelope
 
 The outer envelope is `bytes(header), bytes(ciphertextWith16ByteTag)`.
 The header is the following canonical sequence:
 
-1. string `MajDHT/1/envelope`.
-2. One operation byte: Ping=1, Find=2, Store=3, Block=4, Traversal=6, Punch=7, Hello=8, Probe=9. The value 5 is unassigned and, like every other value, rejected. Set bit 7 for a response.
+1. string `MajDHT/2/envelope`.
+2. One operation byte: Ping=1, Find=2, Announce=3, Block=4, Have=5, Traversal=6,
+   Punch=7, Hello=8. Every other value is rejected. Set bit 7 for a response.
 3. Final recipient node-ID string.
 4. Fresh ephemeral X25519 public key, exactly 32 bytes.
 5. Fresh random nonce, exactly 12 bytes.
@@ -146,7 +148,7 @@ The header is the following canonical sequence:
 Generate a fresh ephemeral X25519 private key for every envelope, including
 responses. Compute X25519 with the final recipient's signed agreement public
 key; reject invalid/all-zero shared secrets. HKDF-SHA256 uses the shared
-secret as IKM, `SHA256(header)` as salt, ASCII `MajDHT/1/envelope` as info, and
+secret as IKM, `SHA256(header)` as salt, ASCII `MajDHT/2/envelope` as info, and
 32 output bytes. Encrypt using ChaCha20-Poly1305 with the nonce and complete
 canonical header as additional authenticated data.
 
@@ -182,99 +184,98 @@ long-lived TCP session.
 | Operation | Request body | Successful result |
 | --- | --- | --- |
 | Ping (1) | empty | empty; response envelope supplies the fresh contact |
-| Find (2) | byte mode, string target | bytes record-or-empty, peer list nearest, peer list providers |
-| Store (3) | bytes signed record | empty |
-| Block (4) | bytes signed record, integer block index | bytes raw block, integer proof count, proof-count byte arrays |
+| Find (2) | byte mode, digest target | peer list nearest nodes, peer list swarm peers |
+| Announce (3) | digest infohash | empty |
+| Block (4) | digest infohash, integer block index | bytes raw block, bytes proof (its sibling digests in one run) |
+| Have (5) | digest infohash | bytes manifest, bytes bitfield |
 | Traversal (6) | byte action, action-specific fields | see traversal |
 | Punch (7) | raw 16-byte introduction ticket | empty |
-| Hello (8) | empty | string observed source address, integer observed source port |
-| Probe (9) | bytes 16-byte dial-back nonce, integer candidate-port index | empty |
+| Hello (8) | empty | empty; response envelope supplies the contact |
+
+Every node serves every operation.
 
 A peer list is an integer count (0..16), followed by that many peers, each a
 signed contact followed by the referrer's observed endpoints of it. Each contact
 is independently verified. A responder reserves 488 bytes for every peer's
 endpoint list and writes at most 26,000 bytes of peers per list, so a Find
 response stays below the envelope limit even when contacts carry hints. A node
-lists itself in a provider list with its contact and no endpoints, because it
+lists itself among the swarm peers with its contact and no endpoints, because it
 does not know how others observe it; the requester pairs that entry with the
-endpoint it reached the responder at. Find mode 0 searches nodes near an
-identifier; mode 1 resolves a canonical key; mode 2 finds providers near a
-complete-file hash. Find includes a record only for mode 1 and only for the
-exact requested key. Mode 1 returns providers for the returned record; mode 2
-returns providers for its target hash. Other cases have an empty provider list.
+endpoint it reached the responder at.
 
-Store records an authenticated sender's provider claim and requires its Provide
-flag; it never trusts an unrelated provider supplied in the body. The claim
-keeps the sender's observed source endpoint. A withdrawal is accepted from any
-authenticated sender and records no provider claim; the receiver then drops
-provider claims and local content geometries that no unexpired, non-withdrawn
-record references, and Find mode 1 returns the withdrawal with an empty provider
-list. Indexes enforce size quotas, expiry, monotonic revisions and
-equal-revision content consistency. Receivers retain bounded revision floors
-past record expiry. Store success is not proof that the provider owns every
-block. For each file, a node keeps at most three provider claims whose
-announcements came from one globally routed IPv4 /24 or IPv6 /32, by observed
-source address; loopback, private and link-local sources are not limited.
+**Find** mode 0 searches nodes near an identifier, and its second list is empty;
+mode 1 also returns peers of the swarm whose infohash is the target. The peers are
+chosen at random among those the responder knows, so repeated questions reveal
+more of a large swarm. The responder lists itself first if it serves the content.
 
-Block requires the server's Provide flag and exact local Merkle geometry. The
-server reauthenticates stored bytes before responding. A receiver verifies a
-proof against its original signed record, not server-supplied replacement
-metadata.
+**Announce** lists the authenticated sender as a peer of a swarm at the source
+endpoint the receiver observed; the body cannot name another node or address. The
+completed TCP handshake or the UDP cookie already proved that address, so no
+token as in BEP 5 is needed. The entry lapses after an hour unless the sender
+repeats it. For each infohash a node keeps at most 64 peers, of which at most
+three announced from one globally routed IPv4 /24 or IPv6 /32; loopback, private
+and link-local sources are not limited. A node without room rejects the request.
+Success says nothing about whether the sender really has the content.
 
-Hello lets a node learn the signed contact listening at a configured bootstrap
-endpoint. The response also reports the requester's observed source endpoint,
-which feeds the external-address vote.
+**Have** returns the manifest and the blocks the responder can serve now. The
+requester checks that the manifest hashes to the requested infohash. A node that
+downloads the content itself answers with the blocks it verified so far. It may
+also ask the sender of a Have in return, because that sender takes part in the
+swarm.
+
+**Block** returns one block with its proof. The server reauthenticates stored
+bytes before responding and rejects a block it does not have. A receiver verifies
+the block against the manifest of its trusted infohash.
+
+Hello lets a node learn the signed contact listening at a configured endpoint or
+at the endpoint of a hint.
 
 ## Traversal
 
 A **Traversal** node coordinates direct connections: it observes the endpoints
-of its registrants, lets two registrants exchange those endpoints and a shared
-ticket for TCP or UDP hole punching, and arranges the dial-backs that probe
-whether a node accepts unsolicited packets. Every Traversal request starts with
-an action byte and requires the server's Traversal flag. A Traversal node never
-carries traffic between its registrants: like the BitTorrent DHT, the network has
-no relay, so two peers that can neither dial nor punch each other, in either
-direction, cannot communicate.
+of its registrants and lets two registrants exchange those endpoints and a shared
+ticket for TCP or UDP hole punching. Every node does this for others, within a
+limit on registrations. Every Traversal request starts with an action byte. A
+Traversal node never carries traffic between its registrants: like the BitTorrent
+DHT, the network has no relay, so two peers that can neither dial nor punch each
+other, in either direction, cannot communicate.
 
 Clients register and poll with action 0 and no further request fields. The
-response contains an endpoint (string canonical IP address, integer port), a
-byte indicating whether an introduction follows (0 or 1), and that introduction
-when present. The endpoint is observed from the actual authenticated socket,
-independently for TCP and UDP; it is never copied from a requester-supplied
-address. Clients keep using their listening socket/port for registration and
-probing.
+response contains a byte indicating whether an introduction follows (0 or 1), and
+that introduction when present. The registered endpoint is observed from the
+actual authenticated socket, independently for TCP and UDP; it is never copied
+from a requester-supplied address. Clients keep using their listening socket/port
+for registration and probing.
 
-Action 1 contains a target node ID. The requester and target must have live
-registrations on the receiving transport. The Traversal node queues an
+Action 1 contains a target node ID as a string. The requester and target must
+have live registrations on the receiving transport. The Traversal node queues an
 introduction for the target and returns the matching target introduction to the
-requester. An introduction contains bytes signed contact, the observed endpoint,
-bytes random 16-byte ticket, and integer expiry in Unix **milliseconds**. The
-ticket is shared only for this pair and transport. Its expiry is bounded by the
-Traversal node's traversal budget and both registration leases. Clients reject
-expired tickets, invalid contacts, unsupported transports and mismatched
-address families.
+requester. An introduction contains bytes signed contact, the observed endpoint
+(string canonical IP address, integer port), bytes random 16-byte ticket, and
+integer expiry in Unix **milliseconds**. The ticket is shared only for this pair
+and transport. Its expiry is bounded by the Traversal node's traversal budget and
+both registration leases. Clients reject expired tickets, invalid contacts,
+unsupported transports and mismatched address families.
 
-Both peers send Punch directly and concurrently from their listening ports.
-Punch's body is exactly the raw 16-byte ticket, without an inner length prefix.
-The receiver requires an active matching ticket, authenticated sender identity,
-transport and exact observed source endpoint before accepting a direct route; the
-only exception is a reverse connection, described below. Responses retain the ordinary encrypted status wrapper. A peer whose ticket
-arrives later may initially reject a probe; subsequent authenticated retries use
-fresh request IDs to avoid replaying that rejection. Registration polling is
+Both peers send Punch directly and concurrently from their listening ports. Punch's body
+is exactly the raw 16-byte ticket, without an inner length prefix. The receiver requires
+an active matching ticket, authenticated sender identity, transport and exact observed
+source endpoint before accepting a direct route; the only exception is a reverse
+connection, described below. Responses retain the ordinary encrypted status wrapper. A
+peer whose ticket arrives later may initially reject a probe; subsequent authenticated
+retries use fresh request IDs to avoid replaying that rejection. Registration polling is
 lifetime-owned and does not require inbound connectivity from the Traversal node.
 
-A **reverse connection** reaches a peer whose NAT mapping depends on the
-destination endpoint. The Traversal node observed another mapping of that peer
-than the one it uses towards the receiver, so the introduced endpoint is dead and
-only the peer's own Punch can open the path. It needs no message of its own: the
-receiver treats a Punch from a source other than the introduced endpoint as a
-reverse connection when all of the following hold, and rejects it otherwise:
+A **reverse connection** reaches a peer whose NAT mapping depends on the destination
+endpoint, from a node that accepts packets from any port. The Traversal node observed
+another mapping of that peer than the one it uses towards the receiver, so the
+introduced endpoint is dead and only the peer's own Punch can open the path. It needs no
+message of its own: the receiver treats a Punch from a source other than the introduced
+endpoint as a reverse connection when all of the following hold, and rejects it
+otherwise:
 
 - the ticket is active and the sender identity and transport match it, as for
   every Punch;
-- the receiver's own contact is Public, because only then can an unsolicited
-  packet from an unannounced port be honest;
-- the sender's signed contact sets the endpoint-dependent mapping bit;
 - the source address equals the introduced address, so that only the port differs.
 
 The receiver answers such a Punch with success but records no route. It abandons
@@ -314,70 +315,44 @@ seconds at both ends. A route whose keepalive fails twice in a row after reachin
 network is removed; a keepalive the node could not send because its outgoing
 exchange limit was reached does not count.
 
-## Reachability and dial-back
-
-A node records every endpoint observed for it by an authenticated Traversal
-or Hello response for ten minutes, except by a Traversal node it registered with
-only to punch, because the destination's hints choose that node. An address reported by
-observers in at least two distinct networks (IPv4 /24 or IPv6 /32 prefixes;
-loopback addresses compare exactly) becomes the confirmed external address of
-its family. Different observed ports for that address on one transport set the
-endpoint-dependent mapping bit. A change of a confirmed external address starts
-a new epoch, which discards that family's dial-back verification and all
-recorded dial-back failures.
-
-Traversal action 2 asks the Traversal node for a dial-back; it accepts at most
-three such requests per requester per minute:
-`byte(2), integer(portCount 0..2), integer(port) × portCount`. The candidate
-ports are the observed source port followed by the requested ports, deduplicated,
-at most three. The dial-back address is always the observed source address. The
-Traversal node selects a helper at random, one per network, among authenticated
-routed peers advertising Traversal with Public reachability and an observed
-endpoint for the transport and address family whose address is in a network
-distinct from the requester and the Traversal node. It generates a random 16-byte
-nonce and an expiry no later than its traversal budget, and sends the helper
-Traversal action 3:
-`byte(3), bytes(requesterContact), byte(transport: 0 TCP, 1 UDP),
-string(targetAddress), integer(portCount 1..3), integer(port) × portCount,
-bytes(nonce), integer(expiryUnixMilliseconds)`. The Traversal node tries at most
-three helpers. Once one accepts, it answers the requester with the observed
-endpoint, `string(helperNodeId), bytes(nonce), integer(expiryUnixMilliseconds),
-integer(portCount), integer(port) × portCount`; otherwise it rejects.
-
-A helper is itself a Traversal node and accepts action 3 only from a
-Traversal-capable sender; it rejects expired or distant expiries, link-local
-targets and loopback/private targets outside the scopes of its own listeners,
-and allows each delegating node ten delegations and each target address four
-dial-backs per minute. It answers immediately and then sends Probe requests,
-sealed to the requester's contact, from its own address to each candidate port
-until one is accepted, at most five rounds and never longer than its own
-traversal budget, because a delegating node can name any target. TCP probes open
-new connections; UDP probes use the ordinary cookie exchange.
-
-The requester accepts a Probe only for a pending nonce whose helper identity,
-transport and port index match and whose expiry has not passed; an accepted
-probe proves that the probed observed endpoint accepts unsolicited packets.
-Because the Traversal node chooses both the reported address and the helper, the
-contact becomes Public only while the probed address equals the external address
-confirmed by observers in two distinct networks. A node configured as publicly
-reachable advertises Public at once and skips its own dial-backs.
-A dial-back that times out records a failure for the Traversal node's network.
-Without a verified or configured public endpoint, failures from two distinct
-networks make the contact Private when at least one public Traversal node with a live
-session can be listed as a hint. Checks run after each new traversal
-registration, after an epoch change and every `ReachabilityCheckInterval`. A
-rejection, such as no available helper, is inconclusive and is not a failure.
+A node registers with its bootstrap nodes first. While fewer than two of its
+sessions are live, maintenance adds random routed nodes, all of which answered it
+directly before.
 
 A requester tries a destination's observed endpoints, most recently observed
-first, each with the preferred and then the other transport; it dials no
-endpoint of a Private contact. After direct failure it punches through each
-hinted Traversal node and then through other routed Traversal nodes, repeating
-the request over the first path that opens; a path that accepts probes but drops
-the request does not end the search. Punching needs a registration on the
-punched transport only: the requester registers right before asking for the
-introduction and need not keep a session with that Traversal node. A destination
-whose mapping is endpoint-dependent is asked for a reverse connection the same
-way when the requester's own contact is Public, and is skipped otherwise.
+first, each with the preferred and then the other transport. After direct failure
+of a Have or Block request it punches through each hinted Traversal node and then
+through the nodes it holds sessions with itself, repeating the request over the
+first path that opens; a path that accepts probes but drops the request does not
+end the search. Punching needs a registration on the punched transport only: the
+requester registers right before asking for the introduction and need not keep a
+session with that Traversal node. Find and Announce requests are never punched,
+because another node can always answer them instead. If both peers' mappings depend
+on the destination, punching fails and the requester uses other peers.
+
+## Downloading
+
+A requester looks up the swarm of an infohash with Find mode 1 and sends Have to
+several of its peers at once. The first manifest that matches the infohash
+describes the content; all answers together tell which peer has which block. The
+rest is up to the requester, because every block is verified on its own. The
+reference node
+
+- announces itself when it starts downloading and serves each block as soon as it
+  verified and stored it;
+- requests the block that the fewest known peers have, at random among equals, so
+  that rare blocks spread before their holders leave;
+- requests a block from a second peer once every block that some peer has is
+  requested, and discards the slower answer instead of cancelling the request;
+- repeats Have every two seconds to peers that lack blocks, and the lookup every 30
+  seconds, or after two seconds if it has no peer left;
+- ignores a peer that sent a false block or manifest for the rest of the download,
+  and drops one that refused three blocks or that no path reaches until it is found
+  again;
+- fails once no block arrived for a minute.
+
+There is no choking and no upload limit besides the general limit on concurrent
+requests.
 
 ## TCP
 
@@ -429,7 +404,7 @@ otherwise it is discarded as ambiguous. Its decrypted response must still match
 the original sender, operation and request ID.
 
 Every retry retains the same bound UDP socket, sealed application request and
-request ID. Defaults: three attempts and a five-second timeout per attempt.
+request ID. Defaults: three attempts, which share one timeout of five seconds.
 Punching uses shorter retries within one request budget. Losing a response
 retransmits the cookie-bearing request and receives cached identical encrypted
 response bytes. Each address family uses its own UDP socket. Ordinary outbound
@@ -449,7 +424,7 @@ After envelope authentication, coalesce identical sender-ID/request-ID pairs.
 Reusing the same ID with a different operation or body is rejected. A bounded
 reply cache holds completed ciphertext responses for up to two minutes, with
 early eviction allowed under capacity pressure. Operations are idempotent under
-retransmission; Store revision checks remain authoritative after eviction.
+retransmission.
 UDP sends a whole request again after loss; large blocks rely on IP fragmentation.
 
 ## Routing and refresh
@@ -457,43 +432,47 @@ UDP sends a whole request again after loss; large blocks rely on IP fragmentatio
 Use 256 XOR-distance buckets indexed by the most significant set bit of
 `localNodeId XOR remoteNodeId`. Each bucket retains at most k live contacts
 (default k=8), ordered by recent authenticated observation, each with the
-endpoints the node observed for it. A full live bucket is retained; unsuccessful
-queries remove failed peers. A contact is admitted only at an endpoint the node
-itself observed: the destination that answered a request sent to one of the
+endpoints the node observed for it. A contact is admitted only at an endpoint the
+node itself observed: the destination that answered a request sent to one of the
 contact's known endpoints, or the source of an inbound request once the sender
 answered a direct Ping at that source, at most 16 verifications at a time and
 eight per source network per minute. A routed sender that sends from a source
 the node never observed for it, such as after a restart on another port or
 behind a new NAT mapping, is verified at that source the same way, and the
-answered source is merged into its endpoints. A sender with Unknown reachability that
-holds a traversal registration with the node asked for NAT
-assistance, so it is not verified until a dial-back makes its contact public.
-Responses over punched routes and hosted registrations never admit a contact; they refresh a known one. A bucket admits at most two
-contacts and the table at most ten whose admission addresses share one globally
-routed IPv4 /24 or IPv6 /32. A higher contact sequence replaces the stored
-contact; a new observation of a known contact merges into its endpoints, at most
-one per address and four in total. Private contacts are never admitted and
-remove any earlier contact of the same node, so private nodes never appear as
-lookup referrals; they remain eligible as providers.
+answered source is merged into its endpoints. Nodes behind NAT can therefore appear
+in the tables of nodes they exchanged packets with, as in the BitTorrent DHT;
+lookups tolerate that they do not answer others. Responses over punched routes and
+hosted registrations never admit a contact; they refresh a known one.
+
+A contact that fails three requests in a row is removed; one answer resets the
+count. A full bucket admits a new contact only in place of one with failures. A
+bucket admits at most two contacts and the table at most ten whose admission
+addresses share one globally routed IPv4 /24 or IPv6 /32. A higher contact
+sequence replaces the stored contact; a new observation of a known contact merges
+into its endpoints, at most one per address and four in total.
 
 Iterative lookups split the nearest k routed peers round robin into
-`DisjointLookupPaths` paths (default 3). Each path queries its nearest unvisited
-k-set with alpha parallelism (default 3), merges closer referrals, removes failed
-candidates and terminates when its nearest set is exhausted or its share of the
-query budget (default 64 in total) is used. A node queried by one path is never
-queried by another, and referrals already claimed by another path are ignored.
-The lookup merges the paths: the highest valid record revision, the union of
-providers and the nearest responsive peers.
-Returned peers, provider sets and candidate counts are bounded. Local
-records are replicated near both key routing IDs and file hashes. A node can
-serve Find and Store independently of its download, provide and traversal
-roles, so any node can bootstrap a new participant.
+`DisjointLookupPaths` paths (default 3). Each path keeps alpha queries (default 3)
+to its nearest unqueried candidates in flight and sends the next one as soon as
+one is answered. A node that is silent for one second no longer counts as in
+flight: the path queries another node in addition, and tries the other transport
+of the silent one in parallel. Late answers still count. After the request timeout
+(default five seconds in total for all transports) the node counts as failed. A
+path ends when the nearest k candidates it knows have answered, failed or fallen
+silent, or when its share of the query budget (default 64 in total) is used. A node
+queried by one path is never queried by another, and referrals already claimed by
+another path are ignored. All lookups of a node together use at most half of its
+outgoing requests. The lookup merges the paths: the nearest nodes that answered and
+the union of the swarm peers.
 
-Maintenance refreshes contact signatures, prunes expired index entries, retries
-the configured bootstrap endpoints while the routing table is empty, schedules
-reachability checks, looks up the local node ID, and reannounces local content
-records. A changed advertisement triggers an extra reannouncement after five
-seconds. Maintenance does not extend publisher-signed record expiry. This v1
-implementation does not perform per-bucket random refresh, live-bucket eviction
-probing or persistent routing storage; use multiple independently trusted
-bootstrap endpoints when resilience to partitions or hostile peers is required.
+A node announces its content to the k nearest nodes the lookup of the infohash
+returned, repeats this every `RepublishInterval` (default 30 minutes, at most 45),
+which keeps the announcement alive and reaches nodes that joined near the infohash
+since, and once more five seconds after its hints changed.
+
+Maintenance renews the contact, prunes lapsed announcements, retries the configured
+bootstrap endpoints while the routing table is empty, looks up the local node ID,
+replaces lapsed Traversal sessions and reannounces local content. The implementation
+does not perform per-bucket random refresh or live-bucket eviction probing; use
+multiple independently trusted bootstrap endpoints when resilience to partitions or
+hostile peers is required.

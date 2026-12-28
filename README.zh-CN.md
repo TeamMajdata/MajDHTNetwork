@@ -3,10 +3,10 @@
 [English](README.md) | **简体中文**
 
 MajDHTNetwork 是一个独立的 **.NET Standard 2.1** 类库，命名空间为
-`MajDHTNetwork`。一个 `MajDHTNode` 同时是 DHT 参与者与内容提供者，还可以充当
-Traversal 节点，为 NAT 之后的节点协调直连。
+`MajDHTNetwork`。它像 BitTorrent 一样在对等节点之间分发文件：内容由 **infohash** 标识，DHT 负责
+找到拥有它的节点；每个 `MajDHTNode` 都能查找、发布、下载和提供内容，并帮助 NAT 之后的其他节点建立直连。
 本类库不依赖任何 Unity 程序集，也不会自行打开文件或目录：所有流都由调用方提供。
-这是 **MajDHT v1** 协议，并非 BitTorrent DHT。
+它使用自己的 **MajDHT v2** 协议，与 BitTorrent 网络和 MajDHT v1 均不兼容。
 
 线协议规范见 [PROTOCOL.md](PROTOCOL.md)（[中文](PROTOCOL.zh-CN.md)）。
 
@@ -19,7 +19,8 @@ Traversal 节点，为 NAT 之后的节点协调直连。
 - [快速开始](#快速开始)
 - [公共 API](#公共-api)
 - [用协议 API 实现自己的节点](#用协议-api-实现自己的节点)
-- [身份、密钥与完整性](#身份密钥与完整性)
+- [infohash 与完整性](#infohash-与完整性)
+- [下载](#下载)
 - [加密](#加密)
 - [引导与发现](#引导与发现)
 - [TCP、UDP 与 NAT 穿透](#tcpudp-与-nat-穿透)
@@ -34,19 +35,18 @@ Traversal 节点，为 NAT 之后的节点协调直连。
 
 ## 亮点
 
-- **可认证的内容。** 密钥绑定到发布者签名身份；每条发布记录、联系人和数据块在使用前
-  都会被签名或证明校验。
+- **节点对等。** 没有角色、tracker 或特权服务器。每个节点都能查找、发布、下载和提供内容，为他人保存
+  宣告，并为其他节点牵线。
+- **以 infohash 寻址。** infohash 可认证长度、块大小以及每一个数据块，无论它由哪个节点发送。
+- **swarm 下载。** 节点校验完一块就立即对外提供，优先请求最稀缺的块，并支持断点续传。
 - **加密的请求。** 每个 RPC 都使用全新的临时 X25519 协商、HKDF-SHA256 与
   ChaCha20-Poly1305，并用 Ed25519 签名覆盖信封转录与明文。
 - **两种传输层。** 长度前缀的 TCP，以及带非放大源地址 Cookie、重试与有界重放缓存的
   数据报 UDP。
 - **只有被观测到的端点。** 没有节点会宣告自己在哪里监听：一个节点的端点以与它交换数据包的
   对端所观测到的为准，推荐时随签名联系人一起携带的是推荐方的观测结果。
-- **只有 Traversal 角色，没有中继。** 声明 `Traversal` 的节点观测登记节点的端点、让双方交换
-  端点并协调 TCP/UDP 打洞。与 BitTorrent DHT 一样，没有节点替他人承载流量：每个请求都在
-  通信双方之间直接传输。
-- **面向家宽的可达性发现。** NAT 之后的节点通过独立的观测方得知自己的外部地址，用独立的
-  回拨探测验证它；无法验证时在签名联系人中携带指向 Traversal 节点的提示。
+- **能打洞，没有中继。** 与 BitTorrent 一样，任何节点都能为另外两个节点牵线，进行 TCP 或 UDP 打洞。没有节点
+  替他人承载流量：每个请求都在通信双方之间直接传输。
 - **双栈监听与端点引导。** 一个节点可以同时监听 IPv4 与 IPv6，并通过配置的引导端点
   加入网络。
 - **可插拔存储。** 数据块由 `IDHTContentStore` 承载；默认的 `MemoryDHTContentStore`
@@ -112,8 +112,7 @@ await using var provider = new MajDHTNode(new DHTNodeOptions
 {
     ListenAddresses = new List<IPAddress> { IPAddress.Loopback, IPAddress.IPv6Loopback },
     TcpPort = 42000,
-    UdpPort = 42000,
-    Capabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal
+    UdpPort = 42000
 });
 await provider.StartAsync(cancellationToken);
 
@@ -121,24 +120,22 @@ await provider.StartAsync(cancellationToken);
 await using var downloader = new MajDHTNode(new DHTNodeOptions
 {
     PreferredTransport = DHTTransport.Udp,
-    Capabilities = DHTCapabilities.Download,
     BootstrapEndpoints = { new IPEndPoint(IPAddress.Loopback, 42000) }
 });
 await downloader.StartAsync(cancellationToken);
 await downloader.BootstrapAsync(cancellationToken);
 
 using var source = new MemoryStream(Encoding.UTF8.GetBytes("verified file content"));
-var record = await provider.PublishAsync("songs/example", source, cancellationToken: cancellationToken);
-var alias = await provider.PublishAliasAsync("songs/another-name", record, cancellationToken: cancellationToken);
+var manifest = await provider.PublishAsync(source, cancellationToken);
 
-// 通过可信的应用通道把 alias.Key 交给接收方。
+// 通过可信的应用通道把 manifest.InfoHash 交给接收方。
 using var destination = new MemoryStream();
-await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancellationToken);
+await downloader.DownloadAsync(manifest.InfoHash, destination, cancellationToken);
 ```
 
 用 `DHTIdentity.Create(options.IdentityWorkBits)` 创建一次身份（它会搜索满足网络身份工作量的
-密钥，可能需要数秒），再用 `DHTIdentity(seed)` 从 `ExportSeed()` 的结果恢复，使节点 ID、发布者
-命名空间与工作量跨重启保持。构造节点时若不提供身份，节点会自行创建。当数据块需要比进程活得更久时，
+密钥，可能需要数秒），再用 `DHTIdentity(seed)` 从 `ExportSeed()` 的结果恢复，使节点 ID 与
+工作量跨重启保持。构造节点时若不提供身份，节点会自行创建。当数据块需要比进程活得更久时，
 实现 `IDHTContentStore`。
 
 ## 公共 API
@@ -150,27 +147,24 @@ await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancella
 | `MajDHTNode(DHTNodeOptions?, DHTIdentity?, IDHTContentStore?, IDHTRoutingTable?, IDHTRouteSelector?, IDHTContentFallback?)` | 创建节点；所有参数都可选，缺省时在内部创建默认实现。 |
 | `StartAsync(CancellationToken)` | 只绑定一次监听器；配置了引导端点时在后台开始引导；该令牌是生命周期令牌。 |
 | `StopAsync()`、`DisposeAsync()`、`Dispose()` | 幂等的关闭流程；已停止的实例不能重启。 |
-| `NodeId`、`LocalContact`、`LocalPeer`、`KnownPeers`、`ExternalAddresses` | 本地身份指纹、本地签名联系人、该联系人配上本地监听端点以便带外交接、当前路由中的对等节点及其被观测到的端点，以及由独立观测方确认的外部地址。 |
+| `NodeId`、`LocalContact`、`LocalPeer`、`KnownPeers` | 本地身份指纹、本地签名联系人、该联系人配上本地监听端点以便带外交接，以及当前路由中的对等节点及其被观测到的端点。 |
 | `BootstrapAsync(CancellationToken)` | 联系所有配置的引导端点，返回作出应答的端点数量。 |
 | `AddPeerAsync(IPEndPoint, DHTTransport? preferredTransport, CancellationToken)` | 按地址与端口联系一个节点，先尝试指定的传输，准入该节点并以作出应答的端点返回它。 |
 | `ExportRoutingTable()` | 导出当前路由联系人的身份与被观测到的端点以便持久化；随时可用。 |
 | `RestoreRoutingTableAsync(ReadOnlyMemory<byte>, CancellationToken)` | 重新联系导出路由表中的节点，准入仍以保存的身份作出应答的节点，并返回准入数量。 |
 | `FindNodesAsync(string routingId, CancellationToken)` | 迭代式 XOR 距离查找。 |
-| `PublishAsync(string, Stream, long revision, CancellationToken)` | 在本地发布者命名空间下发布一个流。 |
-| `PublishAsync(string, ReadOnlyMemory<byte> leaves, string fileHash, long length, long revision, CancellationToken)` | 用 Merkle 叶子、整文件哈希与长度为内容存储中已有的数据块签名并宣告记录，不读取数据块。 |
-| `PublishAliasAsync(string, DHTRecord, long revision, CancellationToken)` | 为已发布内容再发布一个名称。 |
-| `AnnounceAsync(DHTRecord, CancellationToken)` | 复制已有签名或任意撤销记录；返回远端副本数量。 |
-| `UnpublishAsync(string name, long revision, CancellationToken)` | 签名并复制本地发布者命名空间中某个密钥的撤销记录；修订号为 0 时自动取下一个。 |
-| `StopProviding(string fileHash)` | 本节点停止提供某个文件，不撤销任何密钥。 |
-| `ImportContentAsync(DHTRecord, Stream, CancellationToken)` | 用已有签名记录（可来自任意发布者）校验本地副本并开始提供，返回接受提供者声明的远端副本数。 |
-| `ImportContentAsync(DHTRecord, ReadOnlyMemory<byte> leaves, CancellationToken)` | 用与签名记录核对过的 Merkle 叶子开始提供内容存储中已有的数据块，不读取数据块；返回远端副本数。 |
-| `ResolveAsync(DHTKey, CancellationToken)` | 按密钥查找签名发布记录。 |
-| `FindProvidersAsync(string fileHash, CancellationToken)` | 按完整文件哈希查找提供者，与密钥无关。 |
-| `DownloadAsync(DHTKey, Stream, string? expectedFileHash, CancellationToken)` | 解析、下载并校验完整文件。 |
-| `DownloadAsync(DHTRecord, Stream, string? expectedFileHash, CancellationToken)` | 按已知签名记录下载。 |
-| `ReadBlockAsync(DHTRecord, DHTPeer, int index, CancellationToken)` | 经过校验的单块读取，用于应用自行管理续传。 |
-| `RegisterTraversalAsync(DHTPeer traversal, CancellationToken)` | 向 Traversal 节点登记本节点被观测到的端点并保持登记有效。 |
-| `TryPunchAsync(DHTPeer peer, DHTPeer traversal, DHTTransport, CancellationToken)` | 由 Traversal 节点协调，尝试 TCP 或 UDP 直连。 |
+| `FindPeersAsync(string infoHash, CancellationToken)` | 查找宣告过某内容的节点。 |
+| `GetManifestAsync(string infoHash, CancellationToken)` | 从本节点或 swarm 取得经过认证的清单；没有可达节点拥有它时返回 null。 |
+| `PublishAsync(Stream, CancellationToken)` | 存储、提供并宣告一个流，返回其 `DHTManifest`。 |
+| `PublishAsync(DHTManifest, ReadOnlyMemory<byte> leaves, CancellationToken)` | 用 Merkle 叶子提供并宣告内容存储中已有数据块的内容，不读取内容；返回接受宣告的节点数。 |
+| `ImportContentAsync(DHTManifest, Stream, CancellationToken)` | 按已知清单校验本地副本，然后提供并宣告；返回接受宣告的节点数。 |
+| `AnnounceAsync(string infoHash, CancellationToken)` | 立即重新宣告正在提供的内容；返回接受宣告的节点数。 |
+| `StopProviding(string infoHash)` | 停止提供和宣告某内容；返回此前是否在提供。 |
+| `DownloadAsync(string infoHash, Stream, CancellationToken)` | 下载并校验内容，返回其清单。 |
+| `StartDownload(string infoHash, Stream, byte[]? resumeState)` | 在后台开始或恢复下载，返回可查看进度、可导出状态的 `DHTDownload`。 |
+| `ReadBlockAsync(DHTManifest, DHTPeer, int index, CancellationToken)` | 从一个节点读取并校验单个数据块。 |
+| `RegisterTraversalAsync(DHTPeer traversal, CancellationToken)` | 向另一个节点登记，由它把其他节点引荐给本节点，并保持登记有效。 |
+| `TryPunchAsync(DHTPeer peer, DHTPeer traversal, DHTTransport, CancellationToken)` | 尝试与登记在指定节点上的对端建立 TCP 或 UDP 直连。 |
 | `PeerStatistics`、`GetPeerStatistics(string nodeId)` | 节点生命周期内按节点与路径收集的丢包统计。 |
 
 ### `DHTNodeOptions` 默认值
@@ -178,16 +172,14 @@ await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancella
 | 选项 | 默认值 |
 | --- | --- |
 | `ListenAddresses` | `{ IPAddress.Loopback }`（一到两项，每个地址族最多一项） |
-| `PubliclyReachable` | `false`（通过回拨探测发现可达性；`true` 则立即声明 Public 可达） |
 | `BootstrapEndpoints` | 空（最多十六项） |
 | `TcpPort`、`UdpPort` | `0`（由操作系统分配）；`null` 关闭对应监听器 |
 | `PreferredTransport` | `DHTTransport.Tcp` |
-| `Capabilities` | `Download \| Provide` |
 | `BucketSize` | `8` |
 | `LookupParallelism` | `3` |
 | `MaxLookupQueries` | `64` |
 | `MaxConcurrentRequests` | `32` |
-| `MaxRecords` | `1024` |
+| `MaxSwarms` | `1024`，即本节点为多少个 infohash 保存他人的宣告 |
 | `MaxFileSize` | `1 GiB` |
 | `BlockSize` | `16384`（允许 1 KiB–32 KiB） |
 | `MaxLocalLeaves` | 本地提供内容的 Merkle 叶子总数 `131072`（允许 1–16,777,216） |
@@ -195,17 +187,18 @@ await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancella
 | `DisjointLookupPaths` | `3`（允许 1–8） |
 | `MaxConcurrentBlockRequests` | `8`（允许 1–64） |
 | `MaxBlockRequestsPerPeer` | `2`（允许 1–16） |
+| `DownloadStallTimeout` | `60 秒`（允许 100 毫秒–1 小时；这么久没有新数据块时下载失败） |
+| `HaveRefreshInterval` | `2 秒`（允许 50 毫秒–5 分钟；多久向不完整的节点询问一次其拥有的块） |
+| `PeerRefreshInterval` | `30 秒`（允许 50 毫秒–1 小时；下载期间多久查找一次更多节点） |
 | `RequestTimeout` | `5 秒` |
-| `UdpAttempts` | `3` |
-| `RecordLifetime` | `24 小时`（允许 1 秒–7 天） |
+| `UdpAttempts` | `3`，合计不超过一个 `RequestTimeout` |
 | `MaintenanceInterval` | `5 分钟` |
 | `RepublishInterval` | `30 分钟`（允许 1 秒–45 分钟） |
-| `EnableNatTraversal` | `true`（向 Traversal 节点登记、检查可达性、打洞） |
+| `EnableNatTraversal` | `true`（向其他节点登记并打洞；无论是否开启都会为他人牵线） |
 | `NatTraversalTimeout` | `5 秒` |
 | `NatPollInterval` | `1 秒` |
 | `NatRegistrationLifetime` | `30 秒`（至少覆盖三个轮询间隔） |
 | `NatKeepAliveInterval` | `15 秒`（允许 50 毫秒–25 秒；打洞路由空闲多久后发送保活 Ping） |
-| `ReachabilityCheckInterval` | `30 分钟`（允许 1 分钟–1 天） |
 | `MaxNatRegistrations` | `256`（托管的穿透登记与保留的直连路径各自的上限） |
 | `MaxTraversalNodes` | `4`（允许 1–16） |
 | `Logger` | `NullLogger.Instance` |
@@ -215,29 +208,28 @@ await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancella
 | 类型 | 主要成员 |
 | --- | --- |
 | `DHTIdentity` | `DHTIdentity()`、`DHTIdentity(ReadOnlySpan<byte> seed)`、`NodeId`、`PublicKey`、`ExportSeed()`、`ExportSeed(Span<byte>)`、`IdentityWork`、`Create(int workBits, CancellationToken)` |
-| `DHTContact` | 签名联系人：`NodeId`、`Hints`、`Reachability`、`HasEndpointDependentMapping`、`Capabilities`、`IdentityWork`、`Sequence`、`ExpiresAt`、`IsExpired`、`Encoded`、`Create(...)`、`Parse(ReadOnlyMemory<byte>)`、`SameAdvertisement(DHTContact)` |
-| `DHTPeer` | 联系人配上为它观测到的端点：`Contact`、`Endpoints`、联系人的各成员、`DHTPeer(DHTContact, IReadOnlyList<DHTEndpoint>)`、`Observed(DHTContact, DHTTransport, IPEndPoint)`、`Create(DHTIdentity, IPAddress, int tcpPort, int udpPort, DHTCapabilities)`、`WithContact`、`WithEndpoint`、`Merge`、`SameEndpoints`、`WasObservedAt`、`Write`、`Read` |
+| `DHTManifest` | 描述内容：`InfoHash`、`Length`、`BlockSize`、`BlockCount`、`MerkleRoot`、`BlockLength(int)`、`Encoded`、`ToBytes()`、`Parse(ReadOnlySpan<byte>)`、`DHTManifest(long length, int blockSize, string merkleRoot)` |
+| `DHTDownload` | 进行中的下载：`Manifest`、`BlockCount`、`CompletedBlocks`、`Completion`、`ExportStateAsync(CancellationToken)`、`DisposeAsync()` |
+| `DHTContact` | 签名联系人：`NodeId`、`Hints`、`IdentityWork`、`Sequence`、`ExpiresAt`、`IsExpired`、`Encoded`、`Create(...)`、`Parse(ReadOnlyMemory<byte>)`、`SameAdvertisement(DHTContact)` |
+| `DHTPeer` | 联系人配上为它观测到的端点：`Contact`、`Endpoints`、联系人的各成员、`DHTPeer(DHTContact, IReadOnlyList<DHTEndpoint>)`、`Observed(DHTContact, DHTTransport, IPEndPoint)`、`Create(DHTIdentity, IPAddress, int tcpPort, int udpPort)`、`WithContact`、`WithEndpoint`、`Merge`、`SameEndpoints`、`WasObservedAt`、`Write`、`Read` |
+| `DHTTraversalNode` | 提示中指明的、能够引荐其登记者的节点：`NodeId`、`Endpoints`、`FromPeer(DHTPeer)` |
 | `DHTEndpoint` | 被观测到的端点：`DHTEndpoint(IPAddress, int tcpPort, int udpPort)`、`Observed(DHTTransport, IPEndPoint)`、`Address`、`TcpPort`、`UdpPort`、`Port(DHTTransport)`、`ToIPEndPoint(DHTTransport)`、`Merge`、`Write`、`Read` |
-| `DHTReachability` | `Unknown = 0`、`Public = 1`、`Private = 2` |
-| `DHTKey` | `DHTKey(string publisherId, string name)`、`Parse(string)`、`IsValid`、`PublisherId`、`Name`、`RoutingId`、相等比较与哈希 |
-| `DHTRecord` | `Key`、`IsWithdrawn`、`FileHash`、`MerkleRoot`、`Length`、`BlockSize`、`BlockCount`、`Revision`、`ExpiresAt`、`IsExpired`、`EncodedLength`、`CopyTo(Span<byte>)`、`ToBytes()`、`Parse(ReadOnlySpan<byte>)`、`Create(...)`、`CreateWithdrawal(...)` |
 | `IDHTContentStore` | `PutAsync(string blockHash, ReadOnlyMemory<byte>, CancellationToken)`、`GetAsync(string blockHash, CancellationToken)` |
-| `IDHTContentFallback` | `TryAcquireAsync(DHTRecord, CancellationToken)`；在本地尚无被请求内容时按需取得该内容 |
+| `IDHTContentFallback` | `TryAcquireAsync(string infoHash, CancellationToken)`；在本地尚无被请求内容时按需取得该内容 |
 | `MemoryDHTContentStore` | `MemoryDHTContentStore(long capacity = 64 MiB, int maxEntries = 65536)` |
-| `IDHTRoutingTable` | `Initialize(string localNodeId, int bucketSize)`、`Observe(DHTContact, DHTEndpoint? observed)`、`Remove(string nodeId)`、`Closest(string routingId, int count)` |
+| `IDHTRoutingTable` | `Initialize(string localNodeId, int bucketSize)`、`Observe(DHTContact, DHTEndpoint? observed)`、`ReportFailure(string nodeId)`、`Closest(string routingId, int count)` |
 | `KademliaDHTRoutingTable` | `KademliaDHTRoutingTable(int maxPerNetworkInBucket = 2, int maxPerNetwork = 10)`；默认路由表，256 个 XOR 距离桶，带按网络限额 |
-| `IDHTRouteSelector` | `SelectDirectRoutes(DHTPeer, DHTRouteContext)`、`SelectTraversalNodes(DHTPeer, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext)` |
+| `IDHTRouteSelector` | `SelectDirectRoutes(DHTPeer, DHTRouteContext)`、`SelectTraversalNodes(DHTPeer, IReadOnlyList<DHTTraversalNode> registeredTraversalNodes, DHTRouteContext)` |
 | `DefaultDHTRouteSelector` | 默认路径选择，见[自定义选路](#自定义选路) |
-| `DHTRouteContext` | `PreferredTransport`、`AlternateTransport`、`NatTraversalEnabled`、`IsPubliclyReachable`、`MaxPunchAttempts`、`IsRegisteredWith(string)`、`GetPeerStatistics(string)`、`PacketLossRate(string)`、`PacketLossRate(string, DHTDirectRoute)` |
+| `DHTRouteContext` | `PreferredTransport`、`AlternateTransport`、`NatTraversalEnabled`、`GetPeerStatistics(string)`、`PacketLossRate(string)`、`PacketLossRate(string, DHTDirectRoute)` |
 | `DHTPeerStatistics` | `NodeId`、`SentPackets`、`LostPackets`、`PacketLossRate`、`LastUpdated`、`Routes`、`GetRoute(IPEndPoint, DHTTransport)` |
 | `DHTRouteStatistics` | `Endpoint`、`Transport`、`SentPackets`、`LostPackets`、`PacketLossRate`、`LastUpdated` |
 | `DHTDirectRoute` | `Endpoint`、`Transport` |
-| `DHTCapabilities` | `Download = 1`、`Provide = 2`、`Traversal = 4` |
 | `DHTTransport` | `Tcp`、`Udp` |
 
 ## 用协议 API 实现自己的节点
 
-`MajDHTNode` 只是 MajDHT v1 协议的一种实现，并非必须使用。它用来参与协议的所有类型
+`MajDHTNode` 只是 MajDHT v2 协议的一种实现，并非必须使用。它用来参与协议的所有类型
 都是公开的，因此应用可以自行编写参与者——无论是最小化的客户端、专用的索引节点，还是
 节点逻辑的移植——并与参考节点互通。线格式由 [PROTOCOL.zh-CN.md](PROTOCOL.zh-CN.md)
 定义；下表中的类型实现了该格式，并且正是参考节点自身使用的同一份代码，因此自定义节点
@@ -247,21 +239,21 @@ await downloader.DownloadAsync(alias.Key, destination, record.FileHash, cancella
 
 | 类型（除注明外位于 `MajDHTNetwork.Protocol`） | 用途 |
 | --- | --- |
-| `Wire` | 基于池化缓冲区的规范编码器与零拷贝解码器：`PutByte`/`Byte`、`PutLong`/`Long`、`Put`/`Bytes(limit)`、`PutText`/`Text(limit)`、`PutRaw`、`PutHex`、`Tag`、`End`、`WrittenMemory`、`ToArray`、`MaxPacket`。 |
-| `Operation` | 操作字节：`Ping`、`Find`、`Store`、`Block`、`Traversal`、`Punch`、`Hello`、`Probe`；响应置位第 7 位。 |
+| `Wire` | 基于池化缓冲区的规范编码器与零拷贝解码器：`PutByte`/`Byte`、`PutLong`/`Long`、`Put`/`Bytes(limit)`、`PutText`/`Text(limit)`、`PutRaw`、`PutDigest`/`Digest`、`Tag`、`End`、`WrittenMemory`、`ToArray`、`MaxPacket`。 |
+| `Operation` | 操作字节：`Ping`、`Find`、`Announce`、`Block`、`Have`、`Traversal`、`Punch`、`Hello`；响应置位第 7 位。 |
 | `Packet` | 一条请求或响应：`Packet(sender, requestId, kind, body)`、`Seal(identity, recipient)`、`SealHello(identity)`、`Open(identity, envelope)`、`Sender`、`RequestId`、`Kind`、`Body`、`RequestIdLength`。 |
-| `ResponseStatus` | 每个响应体的状态包装：`WriteSuccess`、`WriteRejection`、`ReadResult`。 |
+| `ResponseStatus` | 每个响应体的状态包装：`WriteSuccess`、`WriteRejection`、`ReadResult`（对方拒绝时抛出 `RequestRejectedException`）。 |
 | `FindMessage`、`FindMode`、`FindRequest`、`FindResponse`、`PeerList` | Find 请求与结果的编解码，对等节点列表有界且逐个独立校验，每一项都是签名联系人加上应答方观测到的端点。 |
-| `StoreMessage`、`BlockMessage`、`BlockRequest` | Store 与 Block 的编解码；`BlockMessage.ReadResponse` 按请求方自己持有的记录校验块长度、位置与 Merkle 证明。 |
-| `HelloMessage`、`ObservedEndpoint` | Hello 结果，以及与 Traversal 登记共用的被观测端点编码。 |
-| `TraversalMessage`、`TraversalAction`、`TraversalIntroduction`、`TraversalPollResponse`、`DialBackArrangement`、`DialBackDelegation`、`PunchMessage`、`ProbeMessage`、`ProbeRequest` | 登记、引荐、回拨、打洞与探测的编解码，用于由 Traversal 节点协调的直连与可达性。 |
-| `MerkleTree` | 带域分隔的叶子与父节点哈希：`Leaf`、`AppendLeaf`、`Root`、`Count`、`LeafId`、`WriteProof`、`Proof`、`Verify`、`VerifyLocal`。 |
+| `AnnounceMessage`、`HaveMessage`、`HaveResponse`、`Bitfield` | Announce 与 Have 的编解码；`HaveMessage.ReadResponse` 核对清单与所请求的 infohash、位图与清单是否一致。 |
+| `BlockMessage`、`BlockRequest`、`BlockResponse` | Block 的编解码；`BlockMessage.ReadResponse` 按请求方的清单校验块长度、位置与 Merkle 证明。 |
+| `TraversalMessage`、`TraversalAction`、`TraversalIntroduction`、`PunchMessage`、`ObservedEndpoint` | 登记、引荐与打洞的编解码，用于穿过 NAT 建立直连。 |
+| `MerkleTree` | 带域分隔的叶子与父节点哈希：`Leaf`、`AppendLeaf`、`Root`、`Count`、`LeafId`、`WriteProof`、`Proof`、`Verify`、`VerifyLocal`；`MerkleTree(DHTManifest)` 从空树开始，用 `Add` 逐块学习。 |
 | `Crypto` | `Hash`、`HashPrefixed`、`Hex`、`HexTo`、`ParseHash`、`IsHash`、`AsciiEquals`、`Random`、`Fill`、`Shuffle`、`Verify`、`Hkdf`，以及摘要、协商密钥、nonce 与标签长度常量。 |
 | `IdentityPuzzle` | Argon2id 身份工作量：`Evaluate`、`Work`、`Remember`、`Search` 及其参数。 |
 | `ProtocolTags`、`NetworkScope`、`XorDistanceComparer` | 规范标签、地址作用域与网络前缀规则、XOR 距离排序。 |
 | `OwnedMemory`、`OwnedPacket`、`PooledBuffer` | 接收信封所借用的池化帧的所有权。 |
 | `MajDHTNetwork.Transport.SocketTransport`、`DHTEnvelopeHandler`、`TransmissionCounter` | TCP 分帧、UDP Cookie 与重试、监听器与会话：`SocketTransport(options, handler)`、`Bind`、`Run`、`ExchangeAtAsync`、`PunchAsync`、`TcpPort`、`UdpPort`、`PortFor`、`Stop`、`DisposeAsync`。 |
-| `DHTContact`、`DHTPeer`、`DHTEndpoint`、`DHTRecord`、`DHTIdentity`、`DHTNodeOptions`（根命名空间） | `DHTContact.Create`、`Parse`、`Encoded`、`NodeHash`、`SigningKey`、`AgreementKey`、`SameAdvertisement`；`DHTPeer.Write`、`Read`、`Observed`；`DHTEndpoint.Write`、`Read`；`DHTRecord.Create`、`CreateWithdrawal`、`ParseCached`、`Encoded`、`SameContent`；`DHTIdentity.Sign`、`SignTo`、`AgreementPublicKey`、`NodeHash`、`NextSequence`；`DHTNodeOptions.Snapshot`。 |
+| `DHTContact`、`DHTPeer`、`DHTEndpoint`、`DHTManifest`、`DHTIdentity`、`DHTNodeOptions`（根命名空间） | `DHTContact.Create`、`Parse`、`Encoded`、`NodeHash`、`SigningKey`、`AgreementKey`、`SameAdvertisement`；`DHTPeer.Write`、`Read`、`Observed`；`DHTEndpoint.Write`、`Read`；`DHTManifest.Encoded`、`Parse`；`DHTIdentity.Sign`、`SignTo`、`AgreementPublicKey`、`NodeHash`、`NextSequence`；`DHTNodeOptions.Snapshot`。 |
 
 节点实现通过 `DHTEnvelopeHandler` 接收信封，用 `Packet.Open` 打开，用对应操作的编解码器
 读取请求体，把结果连同 `ResponseStatus` 包装写入一个 `Wire`，再把回复封装给已认证的发送
@@ -295,11 +287,8 @@ var transport = new SocketTransport(new DHTNodeOptions { UdpPort = null }, (enve
         switch ((Operation)request.Kind)
         {
             case Operation.Ping:
-                reader.End();
-                break;
             case Operation.Hello:
-                HelloMessage.ReadRequest(reader);
-                HelloMessage.WriteResponse(result, source);
+                reader.End();
                 break;
             default:
                 throw new IOException("Unsupported operation.");
@@ -314,73 +303,110 @@ var transport = new SocketTransport(new DHTNodeOptions { UdpPort = null }, (enve
     return Task.FromResult<ReadOnlyMemory<byte>>(reply.Seal(identity, request.Sender));
 });
 transport.Bind();
-self = DHTPeer.Create(identity, IPAddress.Loopback, transport.TcpPort, 0, DHTCapabilities.Download);
+self = DHTPeer.Create(identity, IPAddress.Loopback, transport.TcpPort, 0);
 transport.Run();
 ```
 
 测试工程中的 `MinimalProtocolNode` 是一个仅基于这组 API 的完整示例：它提供一个文件、
 索引他人的发布通告、从参考节点下载，也能被参考节点发现并下载。
 
-## 身份、密钥与完整性
+## infohash 与完整性
 
-`DHTIdentity` 持有一个 32 字节的秘密种子。用先前保存的 `ExportSeed()` 构造它，即可在重启后
-保留节点 ID 与发布者命名空间。调用方必须借助应用自身的存储层安全持久化这个秘密。签名联系人
-只包含公开材料。
+`DHTIdentity` 持有一个 32 字节的秘密种子。用先前保存的 `ExportSeed()` 构造它，即可在重启后保留节点 ID。
+调用方必须借助应用自身的存储层安全持久化这个秘密。签名联系人只包含公开材料。身份用于认证节点，而不是它
+发布的内容。
 
-规范化密钥的形式是 `发布者-sha256-指纹:区分大小写的名称`。名称非空、最多 256 个严格 UTF-8
-字节，且不能包含控制字符。指纹是 Ed25519 公钥的 SHA-256。例如用
-`new DHTKey(trustedPublisherId, "songs/example")` 构造查找密钥，或用 `DHTKey.Parse`
-还原规范化字符串。DHT 路由标识符是 UTF-8 规范化密钥的 SHA-256。不同的名称或不同的发布者
-命名空间可以绑定同一个完整文件 SHA-256 哈希。
+`DHTManifest` 描述内容：长度、块大小以及各数据块的 Merkle 根。清单编码的 SHA-256 就是 **infohash**，即 64 个
+小写十六进制字符；它标识内容，并决定由哪些节点保存其宣告。相同的字节在相同的块大小下总是得到相同的
+infohash，与由谁发布无关。
 
-`DHTKey` 是不可变值类型。相等比较与哈希只比较其发布者与名称，不分配规范化字符串。默认值
-满足 `IsValid == false`，格式化为空字符串，不能用于查找；读取其组成部分会抛出
-`InvalidOperationException`。使用前请构造或解析密钥。
+接收方先按 infohash 核对清单，再在写入每个块之前校验其精确长度与 Merkle 位置，因此既不需要信任其他节点，也
+不需要完整文件的哈希。节点在提供数据块之前会再次校验自己的内容存储。**infohash 本身必须来自可信渠道**，
+例如应用服务器、签名列表或配置文件：谁决定了 infohash，谁就决定了内容。
 
-可信密钥中的发布者指纹就是该映射的权威来源。一个全局无主的人类可读名称会让攻击者同时替换
-文件哈希与其元数据。因此 MajDHT 把名称限定在某个签名身份之下；应用需在带外认证密钥或
-发布者指纹。
+### 名称、更新与下架
 
-每条 `DHTRecord` 都会对密钥、原始文件 SHA-256、域分隔的 Merkle 根、文件长度、块大小、
-正整数修订号和绝对过期时间签名。导入记录时会校验签名及其所有者指纹。接收方在写入每个块之前
-校验其精确长度与 Merkle 位置，在下载完成前校验完整原始文件的 SHA-256。可选的
-`expectedFileHash` 会在写出任何数据之前固定来自独立渠道的可信内容。提供者在提供数据块之前
-会再次校验自己的块存储。
+网络中没有名称，也没有版本。需要它们的应用应自行维护名称到 infohash 的映射并认证该映射。更新文件时，发布
+新内容并分发新的 infohash；旧 infohash 仍然代表旧内容。
 
-更高的签名修订号会取代更低的修订号；同一修订号但内容冲突会被拒绝。内存中的修订高水位会
-在记录过期后继续保留七天加上信封时钟偏移容差，不同密钥数量上限定为 `MaxRecords` 的四倍。
-这样可避免在新短租约过期后，仍有效的旧记录重新浮现。DHT 与全新客户端都无法证明某个不可达的
-发布者没有再发布更高修订号。需要跨进程重启保证新鲜度的应用必须自行保留并强制其最后信任的
-修订号，或改为固定完整文件哈希。发布修订号必须递增，而且必须由发布者持久化。新发布的默认
-租约为一天，可配置为一秒到七天；维护流程只重新宣告已有签名，不会延长其过期时间。续期的方式
-是发布更高的修订号，包括通过 `PublishAliasAsync` 发布。
+`StopProviding(infoHash)` 使本节点停止提供和宣告某内容，其他节点会在一小时内忘记它的宣告。没有办法从整个
+网络中撤下内容：与 BitTorrent 相同，其他节点会继续保留并提供自己的副本。
 
-### 撤销发布
+### 提供已有内容
 
-`UnpublishAsync(name)` 会签名一条撤销记录：同一密钥、更高修订号、置位 `IsWithdrawn` 且不含内容。
-它的修订号高于本地已知以及在 DHT 中找到的所有修订号，租约至少与被撤销的最新发布一样长，因此撤销
-记录过期后旧签名也无法再被宣告。节点会把它复制到密钥附近以及被撤销文件哈希附近，维护流程会持续
-重新宣告，直到它过期。任何节点都可以用 `AnnounceAsync` 复制撤销记录。遵守协议的节点收到后会把该
-密钥解析为已撤销（`ResolveAsync` 返回撤销记录，`DownloadAsync(key)` 抛出
-`FileNotFoundException`），删除不再被其他有效发布引用的提供者声明与本地内容，并借助修订号下限继续
-拒绝旧修订号。再次发布该名称需要高于撤销记录的修订号。
+`ImportContentAsync(manifest, stream)` 读取本地副本（例如跨重启保留的文件），按清单校验后开始提供并宣告本
+节点，整个过程无需下载。`PublishAsync(manifest, leaves)` 则用持久化的 Merkle 叶子为内容存储中已有的数据块做
+同样的事，不读取它们（见[批量发布](#批量发布)）。用 `manifest.ToBytes()` 持久化清单，用
+`DHTManifest.Parse` 恢复。
 
-撤销针对的是"密钥 → 内容"的绑定，而不是内容本身：已下载文件的节点仍保有副本，其他密钥或发布者
-可以绑定同一个文件哈希，不诚实的节点也可以无视撤销。`StopProviding(fileHash)` 只是让本节点停止
-提供某个文件；其他节点会保留它之前的提供者声明直到过期，并改由其他提供者获取。
+构造节点时传入 `IDHTContentFallback` 后，每当有节点请求本地没有提供的 infohash，本节点都会询问它；回退实现
+可以导入本地副本或下载文件，之后请求即得到应答。请求只在自身超时内等待，因此回退实现应限制等待时间、让较长
+的工作在后台继续，否则对方会转向其他节点。**任何节点都能请求任意 infohash**，因此实现在做任何工作之前，必须
+先廉价地拒绝自己不认识的 infohash。实现还必须线程安全，并应合并同一内容的并发请求。
 
-### 提供其他发布者的内容
+## 下载
 
-节点可以提供并非由自己发布的内容。`ImportContentAsync(record, stream)` 读取本地副本（例如
-副本节点跨重启保留的文件），按已有发布记录中签名的长度、Merkle 根与完整文件哈希进行校验，
-注册后宣告本节点为提供者，整个过程无需下载。`ImportContentAsync(record, leaves)` 则用持久化的
-Merkle 叶子登记内容存储中已有数据块的同一内容，不读取数据块（见[批量发布](#批量发布)）。
-构造节点时传入 `IDHTContentFallback` 后，每当
-对端请求本地尚未注册的已签名内容的数据块时，节点都会询问它；回退实现可以导入本地副本或下载
-文件，之后节点即提供该数据块。对端可以用 `ReadBlockAsync(record, replicaPeer, index)` 直接向
-这种回源副本请求。请求只在自身超时内等待，因此回退实现应限制等待时间、让较长的工作在后台
-继续，否则对端会切换到其他提供者。实现必须线程安全，应合并同一内容的并发请求，并自行决定
-信任哪些发布者。
+`DownloadAsync(infoHash, stream)` 找到 swarm、取得清单，并同时向多个节点请求数据块。数据块会以任意顺序到达，
+因此目标流必须可写且**可定位**；内容从流的当前位置开始写入，结束后位置在内容末尾。没有节点能提供清单时抛出
+`IOException`。
+
+- **边下边传。** 节点在下载开始时宣告自己，每个数据块一经校验并存储就对外提供。下载失败或取消后不再提供该
+  内容。
+- **稀缺优先。** 优先请求拥有者最少的数据块，数量相同时随机选择。所有可获得的块都已请求后，再向第二个节点
+  重复请求最后几块，使慢节点不会拖延收尾。
+- **选择节点。** 总共最多有 `MaxConcurrentBlockRequests` 个数据块在途，每个节点最多
+  `MaxBlockRequestsPerPeer` 个。在有空闲名额的节点中，优先选择测得丢包率更低、在途请求更少、失败次数更少的。
+  TCP 的一条连接同一时间只承载一个请求，因此并行主要来自同时使用多个节点。
+- **错误与失联的节点。** 发送过错误数据块的节点在本次下载中不再使用。拒绝过三个块或无法访问的节点会被移除，
+  直到再次被发现。
+- **等待。** 每隔 `HaveRefreshInterval` 向不完整的节点询问新的块，每隔 `PeerRefreshInterval` 查找更多节点。
+  `DownloadStallTimeout` 内没有收到任何数据块时，以 `IOException` 失败。
+
+同一节点同一时间只能下载一次同一个 infohash，重复下载会抛出 `InvalidOperationException`。
+
+除 `MaxConcurrentRequests` 外没有上传限制，也没有 BitTorrent 的 choking 或 tit-for-tat。
+
+### 进度与断点续传
+
+`StartDownload` 在后台下载。导出其状态并与目标文件一起保存，之后把两者交给 `StartDownload` 即可继续：
+
+```csharp
+await using (var download = node.StartDownload(infoHash, file))
+{
+    // 期间可显示 download.CompletedBlocks / download.BlockCount。
+    await Task.WhenAny(download.Completion, stopRequested);
+    if (!download.Completion.IsCompletedSuccessfully && download.Manifest != null)
+    {
+        await SaveStateAsync(await download.ExportStateAsync());
+    }
+}
+
+// 之后以可读写方式重新打开同一文件，并停在同一起始位置：
+await using var resumed = node.StartDownload(infoHash, file, await LoadStateAsync());
+var manifest = await resumed.Completion;
+```
+
+`ExportStateAsync` 会先刷新目标流，因此状态中不会出现尚未写入的块；下载进行中与结束后都可以调用，只要流仍然
+打开。若要应对崩溃，请定期导出。状态不含内容，每个数据块约占 32 到 64 字节。
+
+恢复时流还必须可读，并停在内容的起始位置。节点会读回状态中列出的块，校验后立即提供其中完好的，只下载缺失或
+被改动的。状态损坏或属于其他 infohash 时，`StartDownload` 抛出 `InvalidDataException`，此时请不带状态重新
+开始。
+
+需要自行管理传输的应用可以组合使用 `GetManifestAsync`、`FindPeersAsync` 与 `ReadBlockAsync`：
+
+```csharp
+var block = await downloader.ReadBlockAsync(manifest, peer, 0, cancellationToken);
+```
+
+### 节点统计
+
+节点在整个生命周期内，按节点以及按路径（端点与传输）记录发出的请求传输次数，以及在单次尝试
+超时前没有收到响应的次数。每次 UDP 重传和每次 TCP 尝试都会计入；打洞探测不计入。
+`GetPeerStatistics(nodeId)` 与 `PeerStatistics` 返回不可变的
+`DHTPeerStatistics` 快照，其中 `PacketLossRate` 为 `LostPackets / SentPackets`，按路径的明细见
+`Routes` 与 `GetRoute(endpoint, transport)`。最多保留 4,096 个节点、每个节点 16 条路径，超出时
+淘汰最久未更新的条目。选路与下载调度都会使用这些丢包率。
 
 ## 加密
 
@@ -392,91 +418,61 @@ Ed25519 签名覆盖信封转录与明文。接收方的签名联系人会把其
 本设计面向长期接收方密钥加密，**不提供**针对身份种子日后泄露的完全前向保密。发送方使用
 全新的临时密钥也不会改变这一性质。本实现尚未经过独立的密码学审计。
 
-当直连失败时，节点请求 Traversal 节点引入一条 TCP 或 UDP 直连路径（见
+当直连失败时，节点请求第三个节点引入一条 TCP 或 UDP 直连路径（见
 [TCP、UDP 与 NAT 穿透](#tcpudp-与-nat-穿透)），再经该路径发送请求。任何第三方节点都不会收到请求或
-响应，即使是加密形式；Traversal 节点只会得知哪些节点想要互连以及它们的端点。这不是匿名路由，也不
-防御 Sybil/eclipse 攻击。
-
-需要应用自行管理续传时，请使用底层的、经过校验的数据块 API：
-
-```csharp
-var block = await downloader.ReadBlockAsync(record, providerPeer, 0, cancellationToken);
-```
-
-提供者声明只是可用性提示；单独一份签名联系人并不能证明其确实持有数据。一次下载会同时向多个
-提供者请求数据块：总共最多有 `MaxConcurrentBlockRequests` 个数据块在途，每个提供者最多
-`MaxBlockRequestsPerPeer` 个。每个数据块交给有空闲名额且排名最佳的提供者：本节点优先，其次是
-测得丢包率更低、在途请求更少、失败次数更少的提供者。无效或不可用的数据块会回到队列，改由其他
-提供者获取；只有所有提供者都无法提供某个数据块时，下载才会失败。经过校验的数据块按顺序写入
-目标流、摘要与存储；重排窗口为 `MaxConcurrentBlockRequests` 的两倍，用于限制提前到达的数据块
-占用的内存。TCP 的一条连接同一时间只承载一个请求，因此并行主要来自同时使用多个提供者。
-
-### 节点统计
-
-节点在整个生命周期内，按节点以及按路径（端点与传输）记录发出的请求传输次数，以及在单次尝试
-超时前没有收到响应的次数。每次 UDP 重传和每次 TCP 尝试都会计入；打洞与回拨探测不计入。`GetPeerStatistics(nodeId)` 与 `PeerStatistics` 返回不可变的
-`DHTPeerStatistics` 快照，其中 `PacketLossRate` 为 `LostPackets / SentPackets`，按路径的明细见
-`Routes` 与 `GetRoute(endpoint, transport)`。最多保留 4,096 个节点、每个节点 16 条路径，超出时
-淘汰最久未更新的条目。选路与下载调度都会使用这些丢包率。
+响应，即使是加密形式；它只会得知哪些节点想要互连以及它们的端点。这不是匿名路由。
 
 ## 引导与发现
 
 任何运行中的节点都可以充当引导节点。不存在特权引导角色、中心目录或内置硬编码服务器。把已知
 节点的端点列在 `DHTNodeOptions.BootstrapEndpoints` 中：`StartAsync` 会在后台联系它们，
 路由表为空时维护流程会重试，`BootstrapAsync` 则显式联系它们并返回作出应答的端点数量。每个
-端点对一个签名的 Hello 请求作出应答，返回自己的签名联系人以及它观测到的调用方端点。引导只负责
+端点对一个签名的 Hello 请求作出应答，返回自己的签名联系人。引导只负责
 引入已知联系人，随后由有界的迭代 XOR 距离查找发现更多节点。离线节点可以在本地发布；等有节点
-可用后，`AnnounceAsync` 或自动维护会复制其记录。即使没有任何远端副本接受，发布也会返回签名
-记录，并通过可选日志上报一条警告。`AnnounceAsync` 返回远端副本数量。
+可用后，`AnnounceAsync` 或自动维护会宣告其内容。即使没有任何其他节点接受宣告，发布也会返回清单，
+并通过可选日志上报一条警告。
 
 `AddPeerAsync(endpoint, preferredTransport)` 对运行时得到的单个端点做同样的事，例如用户输入的
 地址或应用通过自己的渠道收到的地址：先通过指定的传输发送 Hello（为 null 时使用节点的
-`PreferredTransport`），若无应答再在同一端口上尝试另一种传输，准入作出应答的节点，若它是 Traversal
-节点则向其登记，随后发现邻居，并以作出应答的端点返回该节点。两种传输都无应答时抛出
+`PreferredTransport`），若无应答再在同一端口上尝试另一种传输，准入作出应答的节点并向其登记以便引荐，
+随后发现邻居，并以作出应答的端点返回该节点。两种传输都无应答时抛出
 `IOException`。
 
 端点并不标识某个节点：在配置或手动添加的端点上作出应答的任何一方都会成为第一个联系人。请只从
-可信来源配置引导端点和添加节点。声明 `Traversal` 能力的节点协调直连与可达性检查。
+可信来源配置引导端点和添加节点。
+
+一次查找沿多条路径进行，每条路径保持 `LookupParallelism` 个在途查询。沉默满一秒的节点不再阻碍所在路径，但迟到
+的应答仍然有效，因此路由表中少数不可达的节点只会使查找多花约一秒，而不是耗尽它们的全部请求超时。
 
 ### 持久化路由表
 
 `ExportRoutingTable()` 返回一份小型快照，包含当前路由联系人的身份与被观测到的端点，按离本节点由近
 到远排列；它在节点启动前和停止后都可以调用，本库自身从不把它写到任何地方。重启后，在运行中的节点上
 调用 `RestoreRoutingTableAsync(snapshot)`：它向每个保存的端点发送 Hello（同时最多联系十六个
-联系人），准入仍以保存的身份作出应答的节点，在启用 NAT 穿透时向作出应答的 Traversal 节点
-登记，然后发现
-当前的邻居，并返回准入的联系人数量。不再应答的端点，或者现在以另一身份应答的端点，都会被跳过，
+联系人），准入仍以保存的身份作出应答的节点，在启用 NAT 穿透时向其中最先应答的
+节点登记，然后发现当前的邻居，并返回准入的联系人数量。不再应答的端点，或者现在以另一身份应答的端点，都会被跳过，
 因此一份过期快照只会耗费几次请求超时。格式错误的快照会抛出 `InvalidDataException`。联系人租约
 最多一天，所以快照保存的是端点而不是签名联系人。恢复与引导可以同时使用：同时拥有快照和引导
 端点的节点会联系两者。
 
 ### 批量发布
 
-多个发布会并发地读取、哈希并存储各自的流；每个节点只在登记签名记录的那一刻串行化，若此时有另一个
-发布或撤销已经推进了该密钥的修订号，则以 `ArgumentException` 拒绝。每次复制会同时查找密钥附近
-与文件哈希附近的节点，并并行发送 Store 请求。复制按槽位准入，使其请求连同其他工作一起不超过
-`MaxConcurrentRequests` 个出站交换：只有两次查找合计不超出预算时才会同时进行，同时进行的复制
-数量为 `MaxConcurrentRequests` 除以该占用量，至少为一（默认值下为一；需要更多时请调高
-`MaxConcurrentRequests`）。维护流程以同样的上限重新宣告记录，因此大量发布的维护也会在预算允许
-的范围内并行进行，但不会从发布手中抢占槽位。节点每个 `MaintenanceInterval` 启动一轮重新宣告（上一轮
-仍在进行时不启动），只纳入以当前修订号最后一次送达副本已满 `RepublishInterval`（默认 30 分钟）的
-记录，因此长时间的批量发布期间维护不会重复刚做过的宣告。只要有发布、导入、续签或撤销正在等待或
-占用复制槽位，以及最后一个结束后的一秒内，这一轮都会让路，不启动任何重新宣告。某条记录上次被接受
-的宣告满 45 分钟后不再让路，因为它的提供者声明携带本节点的联系人，而可达性未经验证的联系人租约
-只有一小时；一轮中最接近这一时限的记录先处理，等待期间已被发布宣告过的记录会被跳过。这一轮与维护
-循环分开运行，维护循环照常续签联系人并清理索引。联系人变更仍会立即重新宣告全部记录。对 35,000 条
-记录而言，默认的 `RepublishInterval` 每秒约需 20 次重新宣告，而五分钟的间隔约需 120 次。
-记录、修订号、提供者声明与本地 Merkle 树的索引在缓存或登记记录的路径上每秒最多
-清理一次，配额看似用尽时则立即清理；本地 Merkle 叶子总数随树的登记、替换与移除同步维护，登记内容时
-检查叶子配额无需遍历所有树。因此发布或接收大量记录的耗时与记录数成线性关系。
+多个发布会并发地读取、哈希并存储各自的流。每次宣告先查找 infohash 附近的节点，再并行向它们发送 Announce
+请求。宣告按槽位准入，使其请求连同其他工作一起不超过 `MaxConcurrentRequests` 个出站交换。同时进行的宣告数量为
+`MaxConcurrentRequests` 除以 `DisjointLookupPaths` 与 `LookupParallelism` 的乘积，默认值下为三；需要更多时请调高
+`MaxConcurrentRequests`。
 
-拥有大量文件的发布者在重启后不必再次读取它们。除了数据块本身，节点提供一个文件所需的只有它的
-叶子：`MerkleTree.Leaf` 计算出的 32 字节块摘要，按块顺序拼接。把数据块保存在持久化的
-`IDHTContentStore` 中，并为每个文件持久化叶子、整文件哈希与长度的应用，可以在签名记录尚未过期时用
-`ImportContentAsync(record, leaves)` 恢复提供，在记录过期后用
-`PublishAsync(name, leaves, fileHash, length, revision)` 签名新的修订号；两者都不读取内容。两者都会把
-叶子与记录的块数和 Merkle 根核对，或与配置块大小下的长度核对，并执行与基于流的同名方法相同的过期与
-叶子配额检查；但都不检查数据块是否存在，因此缺失或被改动的数据块只会让针对该块的请求失败。
+其他节点在一小时后就会忘记一次宣告。因此节点每个 `MaintenanceInterval` 启动一轮重新宣告（上一轮仍在进行时不
+启动），只纳入上次宣告已满 `RepublishInterval`（默认 30 分钟）的内容，所以长时间的批量发布期间不会重复刚做过的
+宣告。只要有发布、导入或显式宣告正在等待或占用槽位，以及最后一个结束后的一秒内，这一轮都会让路，不启动任何
+重新宣告。上次被接受的宣告满 45 分钟的内容不再让路；一轮中最接近这一时限的内容先处理，等待期间已被宣告过的
+内容会被跳过。这一轮与维护循环分开运行，维护循环照常续签联系人并清理索引。本节点的提示变化时，会在五秒后
+重新宣告全部内容。对 35,000 个文件而言，默认的 `RepublishInterval` 每秒约需 20 次重新宣告。
+
+拥有大量文件的发布者在重启后不必再次读取它们。除了数据块本身，节点提供一个文件所需的只有它的清单与叶子：
+`MerkleTree.Leaf` 计算出的 32 字节块摘要，按块顺序拼接。把数据块保存在持久化的 `IDHTContentStore` 中，并同时
+持久化这两者的应用，可以用 `PublishAsync(manifest, leaves)` 恢复提供，它不读取内容。它会把叶子与清单的块数和
+Merkle 根核对，但不检查数据块是否存在。之后发现缺失或被改动的数据块不再对外提供，直到内容被重新发布或导入。
 
 `ListenAddresses` 接受一个地址，或者一个 IPv4 地址加一个 IPv6 地址，以便在相同的配置端口上
 双栈监听；允许使用通配地址。支持任意 TCP/UDP 端口、相同或不同的 TCP/UDP 端口号，TCP 与
@@ -492,9 +488,9 @@ UDP 监听器也可以独立启用。签名联系人从不写明节点自己的�
 
 - **身份工作量。** 身份的 `IdentityWork` 是对其节点摘要做内存困难的 Argon2id 哈希（1 MiB）后的前导
   零位数。这里没有独立的 nonce：工作量属于密钥本身，因此创建身份就是不断生成密钥直到某个合格；
-  想把节点 ID 刷到某个密钥附近，每个候选密钥都要付出一次完整的谜题成本。节点自身的身份必须达到
+  想把节点 ID 刷到某个 infohash 附近，每个候选密钥都要付出一次完整的谜题成本。节点自身的身份必须达到
   `IdentityWorkBits`（默认 12，一次性耗时数秒到数十秒，并随种子持久保存），节点也会拒绝低于该值的
-  请求、响应、推荐联系人、Traversal 节点与引入。每个身份在一个进程内只计算一次；每秒最多计算 128 个未知
+  请求、响应、推荐联系人与引入。每个身份在一个进程内只计算一次；每秒最多计算 128 个未知
   身份，因此大量新身份的洪泛无法耗尽 CPU。同一网络的所有节点必须使用相同的值。
 - **经验证的准入。** 联系人只会在本节点自己观测到的端点上进入路由表：应答了请求的那个端点，或者
   入站请求的源——前提是发送方随后应答了发往该源的 Ping，同时最多 16 次验证、每个源网络每分钟最多
@@ -502,27 +498,27 @@ UDP 监听器也可以独立启用。签名联系人从不写明节点自己的�
   被推荐的端点只会被尝试，绝不凭推荐方的一句话准入。只能经打洞路径访问的
   节点可以使用，但不会推荐给其他节点。
 - **网络多样性。** 路由表中同一 IPv4 /24 或 IPv6 /32 在每个桶内最多两个联系人、整张表最多十个；
-  每个文件按观测到的源地址，同一网络最多保留三个提供者声明。回环、私有与链路本地地址不受限，
-  局域网可以照常工作。
-- **随机化选择。** 回拨协助者在每个网络中随机抽取一个；路由中的 Traversal 节点从最近
-  的候选中随机抽取；下载时提供者以随机顺序开始。靠近目标刷出的身份无法稳定地占据这些角色。
+  节点为每个 infohash 最多保存 64 个节点，按观测到的源地址，同一网络最多三个。回环、私有与链路本地地址
+  不受限，局域网可以照常工作。
+- **随机化选择。** 查找返回 swarm 中的随机节点，节点也随机选择路由表中的节点登记以便引荐，因此靠近目标刷出的
+  身份无法稳定地占据这些位置。
 - **不相交查找。** 每次查找沿 `DisjointLookupPaths` 条路径进行，各路径从不查询同一节点，并各自
   分得 `MaxLookupQueries` 的一部分，最后合并结果。Sybil 推荐可以耗尽它占据的路径，但只要有一条
-  诚实路径找到了记录或提供者，结果就仍能找到。
+  诚实路径找到了某个节点，结果中就仍会有它。
 
 ## TCP、UDP 与 NAT 穿透
 
-**Traversal** 节点协助无法直接互达的节点。登记的节点向它刷新自己被观测到的 TCP 与 UDP 端点，请求
-它把自己引荐给另一个登记者，并朝它分发的端点打洞。它还安排回拨，用来探测某节点是否能接受未经请求的
-入站包。它从不中继流量。
+NAT 之后的节点无需任何配置，本库也不对它们分类：节点无法直接访问时不会应答，由此即可得知。此时会尝试打洞，任何
+第三个节点都可以充当 **Traversal** 节点。它知道向自己登记的节点被观测到的 TCP 与 UDP 端点，并把其中两个互相引荐，
+使双方同时向对方发送数据包。它从不中继流量。
 
-通过声明 `Traversal` 能力的节点进行引导时，会自动为每种共同启用的传输向它登记。Traversal 节点会观测每个已认证
-请求的实际源地址与端口；UDP 请求保留其 Cookie 校验，TCP 登记则来自监听端口。客户端会刷新这些
-短寿命登记，并持续轮询待处理的引入，直到关闭为止。节点也可以显式登记并请求指定的直连传输：
+每个节点都向自己的引导节点保持登记；有效会话少于两个时，再向路由表中的随机节点登记。它的签名联系人把其中最多
+三个列为提示，使请求方知道谁能引荐它。登记方从监听端口发送，对方则观测每个已认证请求的实际源地址与端口。登记
+每秒刷新一次，同时取回待处理的引荐。无法直连某个节点的请求方，会在请求引荐之前即时向被提示的节点登记，这不占用
+`MaxTraversalNodes` 名额。下载会自动完成这一切，应用也可以针对指定的传输显式进行：
 
 ```csharp
 await provider.RegisterTraversalAsync(traversalPeer, cancellationToken);
-await downloader.RegisterTraversalAsync(traversalPeer, cancellationToken);
 var connected = await downloader.TryPunchAsync(providerPeer, traversalPeer,
     DHTTransport.Udp, cancellationToken);
 ```
@@ -536,48 +532,22 @@ TCP 会话不会在两次传输之间过期。连续两次不响应保活的路�
 会话循环、保活与未完成的探测会在 `StopAsync` 期间排空。
 
 打洞要求被穿透的传输存在本地监听器，因为出站探测必须复用该监听器的端口。将
-`EnableNatTraversal` 设为 `false` 可关闭客户端登记与自动穿透；声明 `Traversal`
-的节点仍会在其登记配额内响应请求。默认值为：五秒穿透预算、一秒轮询间隔、30 秒租约、
-每个客户端最多保持四个 Traversal 节点、每个节点托管最多 256 个登记。
-引入队列以 `MaxConcurrentRequests` 为界，活跃票据数量上限为该值的四倍。
+`EnableNatTraversal` 设为 `false` 可关闭登记与打洞；节点仍会在登记配额内为他人牵线。默认值为：五秒穿透预算、
+一秒轮询间隔、30 秒租约、每个客户端最多保持四个 Traversal 节点、每个节点托管最多 256 个登记。
+引入队列以 `MaxConcurrentRequests` 为界，活跃票据数量上限为该值的四倍。查找与宣告从不打洞，因为其他节点可以
+代为应答。
 
-位于端点相关映射（对称 NAT）之后的节点无法被打洞，因为它访问每个目的端点时使用不同的端口。若请求方的
-联系人为 `Public`，同样的引荐会让该节点**反向连接**：由它主动连接请求方。请求方只在身份、票据、传输与地址都
-与引荐一致，且对方签名的联系人声明了 `HasEndpointDependentMapping` 时，才接受意料之外的源端口；随后向该来源
-回发自己的探测，得到对方应答后才使用这条路径，因此重放的探测既不能引导流量，也不能劫持路由。下载过程与
-`TryPunchAsync` 都会自动采用这种方式。
+位于端点相关映射（对称 NAT）之后的节点无法被打洞，因为它访问每个目的端点时使用不同的端口。若请求方能接受来自
+任意端口的数据包，同样的引荐会让该节点**反向连接**：由它主动连接请求方。请求方只在身份、票据、传输与地址都与引荐
+一致时，才接受意料之外的源端口；随后向该来源回发自己的探测，得到对方应答后才使用这条路径，因此重放的探测既不能
+引导流量，也不能劫持路由。
 
 这是尽力而为的穿透：端点相关的 NAT 映射、被阻断的 UDP、拒绝同时打开的 TCP 协议栈或防火墙、
 以及路由器策略都可能阻止直连。若经某个 Traversal 节点打洞失败，或打洞成功但随后的请求
-失败，请求方会改用另一种传输，再尝试下一个 Traversal 节点。都无法打通可用路径时请求失败：**在两个
-方向上都无法直连或打洞的两个节点不能通信**，常见于一方位于对称 NAT 之后、另一方也不是公网节点的情形。它们只能从自己可达的提供者获取内容，
-因此网络中应当有可公开访问的提供者。
-
-### 家宽网络中的可达性
-
-家用路由器之后的节点通常没有固定、可达的地址。此时请不要开启 `PubliclyReachable`，并保持
-`EnableNatTraversal` 开启，节点会自行判定可达性：
-
-1. **外部地址。** 穿透登记与 Hello 响应会报告每个远端节点观测到的端点。若至少两个处于
-   不同网络（IPv4 /24 或 IPv6 /32 前缀不同）的观测方报告同一地址，它就成为已确认的外部地址，可通过
-   `ExternalAddresses` 读取。若观测方为该地址观测到不同端口，联系人会置位
-   `HasEndpointDependentMapping`：公网请求方会请求该节点反向连接，其他请求方则跳过打洞。外部地址变化（例如 PPPoE 重拨）会开启
-   新纪元，丢弃之前的验证结果并重新检查可达性。
-2. **回拨探测。** 每次新建穿透登记以及每隔 `ReachabilityCheckInterval`，节点都会请求其 Traversal
-   节点安排一次回拨。Traversal 节点把回拨委托给另一网络中独立的公网 Traversal 节点，协助者只探测
-   被观测到的地址。探测被接受且该地址与已确认的外部地址一致后，联系人成为 `Public`，因此单个
-   Traversal 节点无法让节点声称外来地址。
-3. **私有联系人。** 当经由两个不同网络 Traversal 节点的回拨都超时，只要能提示一个持有有效登记的公网
-   Traversal 节点，联系人就成为 `Private`：它把最多三个这样的节点嵌入为 `Hints`，并附上本节点为
-   它们观测到的端点。请求方不拨打它的任何端点，而是经被提示的 Traversal 节点打洞。请求方不必事先与
-   该节点有联系：只为这次引荐临时登记，不占用 `MaxTraversalNodes` 名额，也不采信它报告的外部地址，
-   因为它是由提示选定的。
-
-私有节点以 DHT 客户端身份参与网络：它可以查找、下载与提供内容，但不会被加入路由表，也不会
-作为查找跳点返回。联系人变化会立即重新签名，本地发布会在五秒后重新宣告，使提供者索引持有新
-联系人。私有与未验证联系人的租约为一小时，公网联系人为一天。每个 Traversal 节点每分钟最多接受
-同一请求方的三次回拨请求；每个协助者每分钟最多接受同一委托方的十次委托，并最多向同一目标地址
-回拨四次，每次委托最多发送五轮探测。
+失败，请求方会改用另一种传输，再尝试下一个 Traversal 节点。都无法打通可用路径时，下载改用其他节点继续：**在两个
+方向上都无法直连或打洞的两个节点不能通信**，常见于双方都位于对称 NAT 之后的情形。它们只能从自己可达的其他节点
+获取内容，因此网络中应当有一些开放端口的节点。要开放端口，只需在路由器上转发它，并把 `TcpPort` 与 `UdpPort` 设为
+该端口，不需要其他配置。
 
 ## 自定义选路
 
@@ -590,25 +560,24 @@ await using var node = new MajDHTNode(options, identity, store,
 
 - **`IDHTRoutingTable`** 决定把哪些已认证联系人保留为查找跳点，以及哪些对等节点（连同被观测到的
   端点）作为离目标最近的节点返回。节点只会调用一次 `Initialize`，因此每个节点都要传入新的路由表。
-  节点只把已认证且非私有的联系人交给 `Observe`，同时传入本节点与该联系人交换过已认证数据包的端点；
-  仅刷新已知联系人时传入 null。节点在请求失败或节点变为私有时调用 `Remove`，并丢弃 `Closest`
-  返回的过期、私有、重复以及本节点自身的条目。默认的 `KademliaDHTRoutingTable` 维护 256 个 XOR
-  距离桶，每桶最多 `BucketSize` 个联系人，不会淘汰仍然有效的条目，会把新的观测合并进联系人的端点；
-  同一公网网络在每个桶中最多两个、整张表最多十个。
+  节点只把已认证的联系人交给 `Observe`，同时传入本节点与该联系人交换过已认证数据包的端点；
+  仅刷新已知联系人时传入 null。节点不应答时调用 `ReportFailure`，并丢弃 `Closest`
+  返回的过期、重复以及本节点自身的条目。默认的 `KademliaDHTRoutingTable` 维护 256 个 XOR
+  距离桶，每桶最多 `BucketSize` 个联系人；联系人连续失败三次后被移除，桶满时只替换有失败记录的联系人，
+  新的观测会合并进联系人的端点；同一公网网络在每个桶中最多两个、整张表最多十个。
 - **`IDHTRouteSelector`** 决定如何访问目标节点。它返回按顺序排列的直连尝试（端点与传输），
-  以及直连全部失败后依次经哪些 Traversal 节点打洞。`DHTRouteContext` 提供首选传输、是否启用 NAT 穿透、本节点是否为公网节点，以及本节点已登记的 Traversal 节点。
+  以及直连全部失败后依次经哪些 Traversal 节点打洞。`DHTRouteContext` 提供首选传输、是否启用 NAT 穿透以及丢包统计。
   同一个路径选择实现可以在多个节点间共享。
 
-`DefaultDHTRouteSelector` 按从新到旧的观测顺序拨打目标被观测到的端点，私有目标的端点一律不拨打。
-随后先经目标提示的 Traversal 节点打洞，再经最多 `BucketSize` 个路由中的 Traversal 节点打洞；目标
-映射依赖目的端点时，仅当本节点为公网节点才选择它们，以便目标反向连接。在上述每一层内，测得丢包率更低的路径与 Traversal 节点排在前面；未尝试过的路径按无丢包
+`DefaultDHTRouteSelector` 按从新到旧的观测顺序拨打目标被观测到的端点。随后先经目标提示的 Traversal 节点打洞，
+再经本节点自己登记过的节点打洞。在上述每一层内，测得丢包率更低的路径与 Traversal 节点排在前面；未尝试过的路径按无丢包
 计算，丢包率相同时保持首选传输与路由顺序在前。自定义的路径选择可以通过
 `DHTRouteContext.GetPeerStatistics` 与 `DHTRouteContext.PacketLossRate` 读取同样的测量结果。
 
 两种实现都必须线程安全、快速返回，并且不得进行网络 I/O。路径只是尝试，而非信任决策：无论经由
 哪条路径，每个响应都会按目标身份进行认证。经打洞或托管的穿透登记得到的已认证路径
-总是先于所选的直连路径尝试。节点最多尝试十六条直连路径和三十二个 Traversal 节点，并跳过其中的本节点、目标
-本身、过期联系人以及不具备 `Traversal` 能力的节点。
+总是先于所选的直连路径尝试。节点最多尝试十六条直连路径和三十二个 Traversal 节点，并跳过其中的本节点与目标
+本身。
 
 ## 存储、配额与生命周期
 
@@ -617,18 +586,18 @@ await using var node = new MajDHTNode(options, identity, store,
 即使使用自定义存储，节点也会独立校验从存储读回的数据。
 
 默认的 `MemoryDHTContentStore` 是上限为 64 MiB、65,536 条目的 LRU 缓存。它会淘汰旧块，
-因此提供者可能变成部分提供者。若需要持久发布或文件大于该缓存，请提供应用自有的持久化存储。
+被淘汰的块不再对外提供。若需要持久发布或文件大于该缓存，请提供应用自有的持久化存储。
 在 MajdataPlay 宿主中，可用 `MajdataPlay.IO.Storage.FileSystem` 实现它。本库只使用
 `System.IO.Stream` 与内存流；从不使用 `System.IO.File`、`System.IO.Directory` 或
 `FileStream` 访问文件系统。请通过既有门面打开应用流，例如
 `FileSystem.File.Open(sourceLocation).OpenRead()`，再交给节点。仅持久化数据块并不能恢复
-内存中的发布索引或 Merkle 树：进程重启后需要用应用保留的身份与下一个修订号重新发布原始流。
+内存中正在提供的内容列表：进程重启后需要重新导入（见[提供已有内容](#提供已有内容)）。
 
 其他默认值包括：256 个距离桶、每桶八个节点、三次并行查找查询、每次查找查询 64 个节点、
-32 个并发入站处理、1,024 条活跃记录、每个内容哈希最多 16 个提供者、本地索引的 Merkle 叶子
-总数 131,072（`MaxLocalLeaves`）。可配置的文件上限为最多 1 GiB；使用较小数据块时可能先触及叶子配额。所有加密
+32 个并发入站处理、1,024 个 swarm（每个最多 64 个节点）、本地内容的 Merkle 叶子
+总数 131,072（`MaxLocalLeaves`）。可配置的文件上限为最多 1 GiB，一份清单最多描述 262,144 个数据块；使用较小数据块时可能先触及叶子配额。所有加密
 信封上限为 60,000 字节。16 KiB 的默认块与 32 KiB 的最大块为证明与嵌套加密留出余量。较大的
-UDP 数据报依赖 IP 分片；丢包会重传整个请求。v1 没有 MTU 感知的应用层分片、拥塞控制、流式
+UDP 数据报依赖 IP 分片；丢包会重传整个请求。本库没有 MTU 感知的应用层分片、拥塞控制、流式
 多路复用或带宽调度。数据报分片不适用时请使用 TCP。
 
 UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 69 字节的 hello 与 challenge
@@ -641,8 +610,8 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 在异步宿主中请使用异步释放。公共操作会把显式取消与节点生命周期关联起来。调用方的流以及传入
 的身份/存储仍归调用方所有。忽略取消令牌的自定义存储或流可能延迟关闭。
 
-下载成功意味着整个请求的文件都已被校验。失败可能留下部分输出与缓存块；请借助 `FileSystem`
-使用暂存文件，只在任务成功后再提交。节点不会代替调用方做原子文件替换。
+下载成功意味着每个数据块都已校验并写入。失败可能留下部分输出与缓存块；请借助 `FileSystem`
+使用暂存文件，只在任务成功后再提交，或将其与导出的状态一起保留以便续传。节点不会代替调用方做原子文件替换。
 
 ## 日志
 
@@ -657,9 +626,8 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 ## 内存所有权与内存分配
 
 `DHTIdentity(ReadOnlySpan<byte>)`、`DHTIdentity.PublicKey`、
-`DHTIdentity.ExportSeed(Span<byte>)`、`DHTRecord.Parse(ReadOnlySpan<byte>)` 与
-`DHTRecord.CopyTo(Span<byte>)` 让同步调用方使用自己的缓冲区。`EncodedLength` 给出清单
-导出的容量。`ExportSeed()` 与 `ToBytes()` 仍是显式便利方法，返回独立数组。
+`DHTIdentity.ExportSeed(Span<byte>)`、`DHTManifest.Parse(ReadOnlySpan<byte>)` 与
+`DHTManifest.Encoded` 让同步调用方避免复制。`ExportSeed()` 与 `ToBytes()` 仍是显式便利方法，返回独立数组。
 
 异步传输使用 `ReadOnlyMemory<byte>`，因为 span 不能跨越 await 存活。`ReadBlockAsync` 返回
 经过校验的只读数据块，只要结果被保留，其托管持有者就保持存活。默认存储写入时只复制一次，并
@@ -673,7 +641,7 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 接收到的帧是**池化**的。TCP 读取循环与 UDP 接收循环把每一帧作为自有视图交给它的消费者，消费者
 在复制或读完需要保留的内容后释放该帧：下载的数据块在存储复制完成、目标流接收完成后才释放其帧；
 服务端的请求帧在处理程序返回后释放（因超时而被放弃的处理程序会保留其帧直到自身结束）；从帧中
-解析出的联系方式、记录、介绍票据和随机数都会在帧归还池之前被复制。公共的 `ReadBlockAsync`
+解析出的联系人、清单与引入票据都会在帧归还池之前被复制。公共的 `ReadBlockAsync`
 会在释放帧之前把远程数据块复制出来，因此池化内存绝不会作为公共结果逃逸。
 
 本库面向对垃圾回收停顿敏感的宿主（例如 Unity 的 gameplay 线程）编写：
@@ -684,8 +652,8 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 - SHA-256、带前缀的叶子哈希和认证加密器按线程缓存并在每次使用时重新初始化；HKDF-SHA256 完全
   在栈上运行，并已对照 RFC 5869 与提供程序的生成器验证；X25519 直接在原始标量上运行，秘密使用
   池化并清零的缓冲区；UDP cookie 的 HMAC 每个传输只创建一次。
-- 已验证的联系方式与记录按其精确字节的摘要缓存，有界且检查过期，因此每个请求的发送方和每个
-  数据块请求携带的清单只需验证签名并分配一次。重放缓存以内联摘要为键，不再使用字符串。
+- 已验证的联系人按其精确字节的摘要缓存，有界且检查过期，因此每个请求的发送方只需验证签名并分配
+  一次。重放缓存以内联摘要为键，不再使用字符串。
 - 重放缓存、路由副本、TCP 帧长度前缀、每数据块的下载状态和统计键都避免了逐请求的字符串、
   列表与地址解析。
 - 接收到的 TCP 帧直接读入池化缓冲区；UDP 数据报落在每个套接字一份的可复用接收缓冲区中，只有
@@ -707,12 +675,12 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 | SHA-256 十六进制格式化 | 1,376 B/op | 152 B/op | 152 B/op |
 | 32 KiB 加密包往返 | 700,807 B/op | 约 95,000 B/op | 约 46,000 B/op |
 | 64 字节加密包往返 | — | — | 约 13,000 B/op |
-| 经 TCP 端到端下载一个 32 KiB 数据块（两个节点合计） | 约 253,000 B/块 | 约 140,000 B/块 | 约 104,000 B/块 |
-| 经 UDP 端到端下载一个 32 KiB 数据块（两个节点合计） | 约 256,000 B/块 | 约 142,000 B/块 | 约 106,000 B/块 |
+| 经 TCP 端到端下载一个 32 KiB 数据块（两个节点合计） | 约 253,000 B/块 | 约 140,000 B/块 | 约 106,000 B/块 |
+| 经 UDP 端到端下载一个 32 KiB 数据块（两个节点合计） | 约 256,000 B/块 | 约 142,000 B/块 | 约 108,000 B/块 |
 | 已缓存的 32 KiB 数据块读取 | — | 0 B/op | 0 B/op |
 | 被禁用的日志事件 | — | 0 B/op | 0 B/op |
 
-单操作行使用 `GC.GetAllocatedBytesForCurrentThread`；端到端行在两个回环节点之间完整下载一个
+端到端两行的“现在”改为在 macOS（Arm64）的 .NET 11 上测得。单操作行使用 `GC.GetAllocatedBytesForCurrentThread`；端到端行在两个回环节点之间完整下载一个
 下载方未见过的文件，用 `GC.GetTotalAllocatedBytes` 统计，涵盖双方的请求封装、传输分帧、认证、
 数据块校验与存储。所有测量都在测量前预热池与提供程序，不含原生分配与网络 I/O。它们是分配
 回归基线，而不是吞吐量或跨运行时结论。端到端行中，“最初”列是该测试的首次测量；“上一轮”已经
@@ -723,18 +691,17 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 
 - 接收方密钥是长期密钥，因此本协议**不提供**完全前向保密；身份种子泄露会暴露历史流量。
 - 本实现**尚未**经过独立审计。
-- 通信双方能看到彼此的端点，Traversal 节点能看到它所引荐节点的端点。这不是匿名路由，也不抵御 Sybil 或
-  eclipse 攻击。
-- 提供者通告只是提示；只有签名记录、Merkle 证明与完整文件哈希具有权威性。
-- 应用必须在带外认证密钥与发布者指纹，只从可信来源配置引导端点，并安全持久化身份种子与
-  修订号。Hello 请求有签名但不加密。
-- 可达性证据依赖独立的观测方与协助者。单个 Traversal 节点无法设定外部地址，也无法让节点在外来地址上
-  声称公开可达；跨两个网络串通的节点可以做到，串通的 Traversal 节点也可以让节点看起来是私有的。被推荐
-  的端点只是推荐方的主张，只会被尝试而不会被信任。这些都只影响可达性，不影响内容完整性。
+- 通信双方能看到彼此的端点，为它们牵线的节点能看到双方的端点。任何人都能查到哪些节点宣告过某个 infohash。这不是
+  匿名路由。
+- 任何节点都能宣告任意 infohash，也能把任意节点写入提示。这会让其他节点多一些失败的请求，但不能使它们接受错误的
+  内容。宣告只登记在它到来的地址上，因此不能把 swarm 的流量引向第三方。
+- 只有 infohash 以及由它认证的清单与 Merkle 证明具有权威性。应用必须从可信渠道取得 infohash，只从可信来源配置引导
+  端点，并安全持久化身份种子。
+- 某个 infohash 是否仍是最新版本由应用判断：网络中没有新旧或下架的概念。
+- Hello 请求有签名但不加密。
+- 被推荐的端点只是推荐方的主张，只会被尝试而不会被信任。
 - Sybil 身份的成本被提高、影响被限制（见 [Sybil 抵御](#sybil-抵御)），但无法杜绝：拥有足够
-  CPU 且掌握多个网络地址的攻击者仍可加入身份。查找结果与提供者声明仍然只是提示；签名、Merkle
-  证明与文件哈希才具有权威性。
-- 超出租约的新鲜度由应用负责；当内容必须永不变更时，请固定完整文件哈希。
+  CPU 且掌握多个网络地址的攻击者仍可加入身份，并向他人隐瞒 swarm 中的节点。这影响可用性，不影响内容完整性。
 
 ## 测试与验证
 
@@ -747,10 +714,9 @@ dotnet test src/MajDHTNetwork.Tests/MajDHTNetwork.Tests.csproj --configuration R
 dotnet test src/MajDHTNetwork.Tests/MajDHTNetwork.Tests.csproj --configuration Release --filter 'Category=Allocation'
 ```
 
-覆盖范围包括：协议测试向量与畸形输入、已认证信封与身份冒充、Merkle 几何、三节点发现与下载、
-双传输、IPv6 与双栈传输、端点引导、UDP 丢包/重放、穿透登记与打洞、
-外部地址投票、回拨探测与经提示访问的私有节点、丢包统计与按丢包率选路、多提供者并发下载、配额与
-生命周期限制，以及热身分配预算。
+覆盖范围包括：协议测试向量与畸形输入、已认证信封与身份冒充、Merkle 几何与逐块填充的树、三节点发现与下载、越过
+沉默节点的查找、双传输、IPv6 与双栈传输、端点引导、UDP 丢包/重放、穿透登记、打洞与反向连接、丢包统计与按丢包率
+选路、稀缺优先调度、互相补全的节点、错误数据块、停滞与续传的下载、配额与生命周期限制，以及热身分配预算。
 
 .NET Standard 只是 API 目标，并不代表已经成功集成 Unity、Mono、IL2CPP、Player、移动端、
 NAT、WAN 或硬件。上述宿主与网络条件在部署前需要各自进行验证。
@@ -792,5 +758,5 @@ MIT，见 [LICENSE](LICENSE)。
 
 ## 协议
 
-- [PROTOCOL.md](PROTOCOL.md) — MajDHT v1 线协议（英文）。
-- [PROTOCOL.zh-CN.md](PROTOCOL.zh-CN.md) — MajDHT v1 线协议（中文）。
+- [PROTOCOL.md](PROTOCOL.md) — MajDHT v2 线协议（英文）。
+- [PROTOCOL.zh-CN.md](PROTOCOL.zh-CN.md) — MajDHT v2 线协议（中文）。

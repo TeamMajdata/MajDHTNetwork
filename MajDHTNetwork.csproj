@@ -18,7 +18,7 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <PackageId>MajDHTNetwork</PackageId>
     <Authors>MajdataPlay contributors</Authors>
-    <Description>An authenticated DHT file distribution library with verified blocks, observed peer endpoints, end-to-end encryption and Traversal-coordinated TCP/UDP hole punching.</Description>
+    <Description>A peer-to-peer file distribution library: a DHT finds content by infohash, swarms of equal peers exchange verified blocks, and downloads resume after interruptions. Includes end-to-end encryption and TCP/UDP hole punching.</Description>
     <PackageTags>dht;p2p;file-distribution;encryption;netstandard</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>

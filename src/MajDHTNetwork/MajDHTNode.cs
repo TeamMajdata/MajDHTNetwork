@@ -45,7 +45,7 @@ namespace MajDHTNetwork
         private readonly ContentAnnouncer _announcer;
         /// <summary>The renewal of local announcements.</summary>
         private readonly ContentReannouncer _reannouncer;
-        /// <summary>The publication and withdrawal of local content.</summary>
+        /// <summary>Publishes, imports and stops providing local content.</summary>
         private readonly ContentPublisher _publisher;
         /// <summary>The requests for manifests and served blocks.</summary>
         private readonly SwarmClient _swarm;
