@@ -159,9 +159,10 @@ namespace MajDHTNetwork
             _assistants = new AssistantClient(link, _sessions, requester, _punches, _reachability);
             _punching = new PunchCoordinator(_context, requester, _assistants, _punches);
             var planner = new RoutePlanner(link, _sessions, _peers, routeSelector ?? new DefaultDHTRouteSelector());
-            var direct = new DirectExchanger(link, hosted, _routes, planner);
+            var slots = new LookupSlots(settings);
+            var direct = new DirectExchanger(link, hosted, _routes, planner, slots);
             var requests = new RequestClient(link, _peers, planner, direct, _punching);
-            _discovery = new PeerDiscovery(link, _peers, _index, _assistants, requests);
+            _discovery = new PeerDiscovery(link, _peers, _index, _assistants, requests, slots);
             _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants);
             _replicator = new RecordReplicator(link, _index, _discovery, requests);
             _reannouncer = new RecordReannouncer(_context, _index, _replicator);
@@ -691,6 +692,7 @@ namespace MajDHTNetwork
                 work.Add(_reachability.WorkLocked);
                 work.Add(_reannouncer.ContactAnnouncementLocked);
                 work.AddRange(_peers.VerificationWorkLocked());
+                work.AddRange(_discovery.WorkLocked());
                 work.Add(_keepAlive.Work);
                 foreach (var session in _sessions.SessionsLocked())
                 {

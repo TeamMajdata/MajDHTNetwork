@@ -235,6 +235,12 @@ namespace MajDHTNetwork.Tests
             }
 
             /// <inheritdoc />
+            public void ReportFailure(string nodeId)
+            {
+                _inner.ReportFailure(nodeId);
+            }
+
+            /// <inheritdoc />
             public void Remove(string nodeId)
             {
                 _inner.Remove(nodeId);

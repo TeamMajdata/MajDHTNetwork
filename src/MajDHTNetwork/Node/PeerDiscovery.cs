@@ -32,6 +32,12 @@ namespace MajDHTNetwork.Node
         private readonly AssistantClient _assistants;
         /// <summary>The authenticated requests to peers.</summary>
         private readonly RequestClient _requests;
+        /// <summary>The exchanges reserved for lookups.</summary>
+        private readonly LookupSlots _slots;
+        /// <summary>The maximum silent nodes that ended lookups keep waiting for.</summary>
+        private const int MaxStragglers = 4;
+        /// <summary>The queries of ended lookups that still wait for their silent nodes, whose verdict the routing table needs.</summary>
+        private readonly List<LookupQuery> _stragglers = new List<LookupQuery>();
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
@@ -39,7 +45,9 @@ namespace MajDHTNetwork.Node
         /// <param name="index">The signed records, provider claims and local content trees.</param>
         /// <param name="assistants">The registrations with Traversal nodes.</param>
         /// <param name="requests">The authenticated requests to peers.</param>
-        internal PeerDiscovery(PeerLink link, PeerDirectory peers, ContentIndex index, AssistantClient assistants, RequestClient requests)
+        /// <param name="slots">The exchanges reserved for lookups.</param>
+        internal PeerDiscovery(PeerLink link, PeerDirectory peers, ContentIndex index, AssistantClient assistants, RequestClient requests,
+            LookupSlots slots)
         {
             _context = link.Context;
             _transport = link.Transport;
@@ -49,6 +57,7 @@ namespace MajDHTNetwork.Node
             _index = index;
             _assistants = assistants;
             _requests = requests;
+            _slots = slots;
         }
 
         /// <inheritdoc cref="MajDHTNode.BootstrapAsync(CancellationToken)" />
@@ -249,13 +258,26 @@ namespace MajDHTNetwork.Node
             {
                 pathSeeds[index % pathCount].Add(seeds[index]);
             }
-            var budget = new LookupBudget(_context.Options.MaxLookupQueries, pathCount);
-            var paths = new Task<LookupResult>[pathCount];
+            var plan = new LookupPlan(_context.Options, _context.NodeId, routingId, pathCount, _slots.SilenceLimit);
+            var paths = new LookupPath[pathCount];
+            var walks = new Task<LookupResult>[pathCount];
             for (var path = 0; path < pathCount; path++)
             {
-                paths[path] = LookupPathAsync(mode, target, routingId, pathSeeds[path], budget, path, cancellationToken);
+                paths[path] = new LookupPath(plan, path, pathSeeds[path], query => AskAsync(query, mode, target), _context.Lifetime);
+                walks[path] = paths[path].RunAsync(cancellationToken);
             }
-            var results = await Task.WhenAll(paths).ConfigureAwait(false);
+            LookupResult[] results;
+            try
+            {
+                results = await Task.WhenAll(walks).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var path in paths)
+                {
+                    KeepStragglers(path.Unanswered);
+                }
+            }
             DHTRecord? best = null;
             var closest = new Dictionary<string, DHTPeer>();
             var providers = new Dictionary<string, DHTPeer>();
@@ -326,142 +348,109 @@ namespace MajDHTNetwork.Node
             throw new IOException("The endpoint did not answer a Hello request.", last);
         }
 
-        /// <summary>Queries closer peers of one lookup path in bounded parallel rounds until its nearest set is exhausted.</summary>
-        /// <param name="mode">Zero for neighbors, one for a key, or two for content providers.</param>
-        /// <param name="target">The routing identifier or canonical key.</param>
-        /// <param name="routingId">The routing identifier of the target.</param>
-        /// <param name="seeds">The path's initial contacts.</param>
-        /// <param name="budget">The node claims shared by every path and the per-path query budgets.</param>
-        /// <param name="path">The index of this path in the budget.</param>
-        /// <param name="cancellationToken">The lookup lifetime.</param>
-        /// <returns>The path's responsive nearest contacts, best record and providers.</returns>
-        /// <exception cref="InvalidDataException">A publisher signed conflicting content at the same revision.</exception>
-        private async Task<LookupResult> LookupPathAsync(byte mode, string target, string routingId, List<DHTPeer> seeds, LookupBudget budget, int path,
-            CancellationToken cancellationToken)
+        /// <summary>Lists the queries that outlived their lookups for shutdown draining.</summary>
+        /// <returns>A snapshot of the pending replies.</returns>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        internal List<Task> WorkLocked()
         {
-            var candidates = new Dictionary<string, DHTPeer>();
-            var providers = new Dictionary<string, DHTPeer>();
-            var responsive = new HashSet<string>();
-            DHTRecord? best = null;
-            foreach (var peer in seeds)
+            var work = new List<Task>(_stragglers.Count);
+            foreach (var query in _stragglers)
             {
-                candidates[peer.NodeId] = peer;
+                work.Add(query.Reply);
             }
-            while (!budget.Exhausted(path))
+            return work;
+        }
+
+        /// <summary>
+        /// Lets a few silent queries of an ended lookup run until their request timeout, so that dead nodes are counted as
+        /// failed and slow ones are not, and gives the remaining ones up to free their exchanges.
+        /// </summary>
+        /// <param name="unanswered">The unanswered queries of one ended path.</param>
+        private void KeepStragglers(IReadOnlyList<LookupQuery> unanswered)
+        {
+            lock (_context.Gate)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var ordered = new List<DHTPeer>(candidates.Values);
-                XorDistanceComparer.Sort(ordered, routingId);
-                if (ordered.Count > _context.Options.BucketSize)
+                _stragglers.RemoveAll(query => query.Reply.IsCompleted);
+                foreach (var query in unanswered)
                 {
-                    ordered.RemoveRange(_context.Options.BucketSize, ordered.Count - _context.Options.BucketSize);
-                }
-                var batch = new List<Task<LookupResult?>>();
-                var queried = new List<DHTPeer>();
-                foreach (var peer in ordered)
-                {
-                    // A node claimed by another path is never queried again, which keeps the paths disjoint.
-                    if (!budget.TryClaim(path, peer.NodeId))
+                    var isAlreadyAwaited = _stragglers.Exists(straggler => straggler.Peer.NodeId == query.Peer.NodeId);
+                    if (_stragglers.Count < MaxStragglers && !isAlreadyAwaited)
                     {
-                        continue;
+                        _stragglers.Add(query);
                     }
-                    queried.Add(peer);
-                    batch.Add(QueryLookupAsync(peer, mode, target, cancellationToken));
-                    if (batch.Count >= _context.Options.LookupParallelism || budget.Exhausted(path))
+                    else
                     {
-                        break;
-                    }
-                }
-                if (batch.Count == 0)
-                {
-                    break;
-                }
-                var replies = await Task.WhenAll(batch).ConfigureAwait(false);
-                for (var replyIndex = 0; replyIndex < replies.Length; replyIndex++)
-                {
-                    var reply = replies[replyIndex];
-                    if (reply == null)
-                    {
-                        candidates.Remove(queried[replyIndex].NodeId);
-                        continue;
-                    }
-                    responsive.Add(queried[replyIndex].NodeId);
-                    foreach (var peer in reply.Peers)
-                    {
-                        var isReachableRemote = peer.NodeId != _context.NodeId && peer.Reachability != DHTReachability.Private;
-                        var isOwnedByPath = isReachableRemote && (!budget.IsClaimed(peer.NodeId) || responsive.Contains(peer.NodeId));
-                        var fitsCandidates = isOwnedByPath
-                            && (candidates.Count < _context.Options.MaxLookupQueries * 16 || candidates.ContainsKey(peer.NodeId));
-                        if (fitsCandidates)
-                        {
-                            if (!candidates.TryGetValue(peer.NodeId, out var existing) || peer.Sequence > existing.Sequence)
-                            {
-                                candidates[peer.NodeId] = peer;
-                            }
-                        }
-                    }
-                    if (reply.Record != null && mode == 1 && reply.Record.Key.ToString() == target)
-                    {
-                        if (_index.IsCurrentRevision(reply.Record))
-                        {
-                            best = ContentIndex.Newer(best, reply.Record);
-                        }
-                    }
-                    foreach (var provider in reply.Providers)
-                    {
-                        if ((provider.Capabilities & DHTCapabilities.Provide) != 0 && providers.Count < _context.Options.MaxLookupQueries * 16)
-                        {
-                            providers[provider.NodeId] = provider;
-                        }
+                        query.Abandon();
                     }
                 }
             }
-            var closest = new List<DHTPeer>();
-            foreach (var candidate in candidates.Values)
+        }
+
+        /// <summary>Asks one node of a lookup once an exchange is free, and reports a node that did not answer usefully.</summary>
+        /// <param name="query">The query, whose silence is measured from the moment it is sent.</param>
+        /// <param name="mode">The lookup mode.</param>
+        /// <param name="target">The canonical lookup target.</param>
+        /// <returns>The validated response, or null for an unusable node or an abandoned query.</returns>
+        private async Task<LookupResult?> AskAsync(LookupQuery query, byte mode, string target)
+        {
+            try
             {
-                if (responsive.Contains(candidate.NodeId))
+                await _slots.AcquireAsync(query.Token).ConfigureAwait(false);
+                try
                 {
-                    closest.Add(candidate);
+                    query.MarkSent();
+                    return await QueryAsync(query.Peer, mode, target, query.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _slots.Release();
                 }
             }
-            return new LookupResult(closest, best, new List<DHTPeer>(providers.Values));
+            catch (OperationCanceledException) when (query.Token.IsCancellationRequested)
+            {
+                return null;
+            }
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
+            {
+                var isOwnLimit = exception is OutgoingLimitException || exception.InnerException is OutgoingLimitException;
+                if (!query.IsAbandoned && !isOwnLimit)
+                {
+                    _peers.ReportFailure(query.Peer.NodeId);
+                }
+                _context.Log(LogLevel.Debug, "Lookup peer was unusable: ", exception);
+                return null;
+            }
         }
 
         /// <summary>Performs one authenticated lookup and validates all signed returned values.</summary>
         /// <param name="peer">The queried node.</param>
         /// <param name="mode">The lookup mode.</param>
         /// <param name="target">The canonical lookup target.</param>
-        /// <param name="cancellationToken">The lookup lifetime.</param>
-        /// <returns>The validated response, or null for an unusable peer.</returns>
-        private async Task<LookupResult?> QueryLookupAsync(DHTPeer peer, byte mode, string target, CancellationToken cancellationToken)
+        /// <param name="cancellationToken">The query lifetime.</param>
+        /// <returns>The validated response.</returns>
+        /// <exception cref="IOException">The node did not answer.</exception>
+        /// <exception cref="InvalidDataException">The node answered with unrelated or invalid values.</exception>
+        private async Task<LookupResult> QueryAsync(DHTPeer peer, byte mode, string target, CancellationToken cancellationToken)
         {
             using var body = new Wire();
             FindMessage.WriteRequest(body, (FindMode)mode, target);
-            try
+            using var response = await _requests.RequestAsync(peer, Operation.Find, body.WrittenMemory, cancellationToken, RequestRouting.DirectOnly)
+                .ConfigureAwait(false);
+            using var reader = new Wire(response.Bytes);
+            var found = FindMessage.ReadResponse(reader);
+            var record = found.Record;
+            var peers = found.Peers;
+            peers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact) || referred.Reachability == DHTReachability.Private);
+            AttachResponderEndpoints(peers, peer);
+            var providers = found.Providers;
+            providers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact) || (referred.Capabilities & DHTCapabilities.Provide) == 0);
+            AttachResponderEndpoints(providers, peer);
+            if (record != null && (mode != 1 || record.Key.ToString() != target || record.Length > _context.Options.MaxFileSize))
             {
-                using var response = await _requests.RequestAsync(peer, Operation.Find, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
-                using var reader = new Wire(response.Bytes);
-                var found = FindMessage.ReadResponse(reader);
-                var record = found.Record;
-                var peers = found.Peers;
-                peers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
-                AttachResponderEndpoints(peers, peer);
-                var providers = found.Providers;
-                providers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
-                AttachResponderEndpoints(providers, peer);
-                if (record != null && (mode != 1 || record.Key.ToString() != target || record.Length > _context.Options.MaxFileSize))
-                {
-                    throw new InvalidDataException("Lookup returned a record for an unrelated key or excessive size.");
-                }
-                return new LookupResult(peers, record, providers);
+                throw new InvalidDataException("Lookup returned a record for an unrelated key or excessive size.");
             }
-            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _peers.Forget(peer.NodeId);
-                _context.Log(LogLevel.Debug, "Lookup peer was unusable: ", exception);
-                return null;
-            }
+            var isCurrent = record != null && _index.IsCurrentRevision(record);
+            return new LookupResult(peers, isCurrent ? record : null, providers);
         }
 
         /// <summary>

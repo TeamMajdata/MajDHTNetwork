@@ -14,6 +14,8 @@ namespace MajDHTNetwork
     /// </summary>
     public sealed class KademliaDHTRoutingTable : IDHTRoutingTable
     {
+        /// <summary>The failures in a row after which a contact is removed.</summary>
+        private const int MaxConsecutiveFailures = 3;
         /// <summary>Protects the routing entries and count.</summary>
         private readonly object _gate = new object();
         /// <summary>The sparse distance buckets; empty buckets allocate no lists.</summary>
@@ -96,7 +98,8 @@ namespace MajDHTNetwork
 
         /// <summary>
         /// Refreshes a known contact and merges a newly observed endpoint, or admits a new contact at an observed endpoint when
-        /// its bucket has room and its network is below the per-bucket and per-table limits; a full live bucket is never displaced.
+        /// its bucket has room and its network is below the per-bucket and per-table limits. A full bucket only makes room by
+        /// dropping the contact that failed most often in a row; contacts without failures are never displaced.
         /// </summary>
         /// <param name="contact">The authenticated contact.</param>
         /// <param name="observed">The endpoint this node exchanged an authenticated packet with, or null to refresh only.</param>
@@ -131,17 +134,47 @@ namespace MajDHTNetwork
                     // Keep the newest contact, merge the observation and move the entry to the most recent position.
                     var newest = known.Contact.Sequence > contact.Sequence ? known.Contact : contact;
                     var endpoints = observed == null ? known.Endpoints : DHTPeer.Merge(known.Endpoints, observed);
-                    bucket.Add(new Entry(newest, endpoints, known.Address));
+                    bucket.Add(new Entry(newest, endpoints, known.Address)
+                    {
+                        Failures = observed == null ? known.Failures : 0
+                    });
                     _count++;
                     return;
                 }
-                if (observed == null || bucket.Count >= _capacity || !HasNetworkRoomLocked(bucket, observed.NetworkAddress))
+                if (observed == null)
                 {
                     return;
+                }
+                var displaced = bucket.Count >= _capacity ? MostFailed(bucket) : null;
+                var isFull = bucket.Count >= _capacity && displaced == null;
+                if (isFull || !HasNetworkRoomLocked(bucket, observed.NetworkAddress))
+                {
+                    return;
+                }
+                if (displaced != null)
+                {
+                    bucket.Remove(displaced);
+                    _count--;
                 }
                 bucket.Add(new Entry(contact, new[] { observed }, observed.NetworkAddress));
                 _count++;
             }
+        }
+
+        /// <summary>Finds the contact of a bucket that failed most often in a row.</summary>
+        /// <param name="bucket">The bucket.</param>
+        /// <returns>The contact's entry, or null when no contact has failures.</returns>
+        private static Entry? MostFailed(List<Entry> bucket)
+        {
+            Entry? worst = null;
+            foreach (var entry in bucket)
+            {
+                if (entry.Failures > (worst?.Failures ?? 0))
+                {
+                    worst = entry;
+                }
+            }
+            return worst;
         }
 
         /// <summary>Checks the per-bucket and per-table network limits for a new admission address.</summary>
@@ -187,7 +220,36 @@ namespace MajDHTNetwork
             return count;
         }
 
-        /// <summary>Removes an unreachable peer using stack-based identifier parsing.</summary>
+        /// <summary>Counts a failure of a known contact and removes it after three in a row.</summary>
+        /// <param name="nodeId">The canonical peer ID.</param>
+        /// <exception cref="InvalidOperationException">The table has not been initialized.</exception>
+        public void ReportFailure(string nodeId)
+        {
+            Span<byte> id = stackalloc byte[32];
+            Crypto.ParseHash(nodeId, id);
+            var index = Bucket(id);
+            if (index < 0)
+            {
+                return;
+            }
+            lock (_gate)
+            {
+                var bucket = _buckets[index];
+                var position = bucket == null ? -1 : bucket.FindIndex(entry => entry.Contact.NodeId == nodeId);
+                if (position < 0)
+                {
+                    return;
+                }
+                bucket![position].Failures++;
+                if (bucket[position].Failures >= MaxConsecutiveFailures)
+                {
+                    bucket.RemoveAt(position);
+                    _count--;
+                }
+            }
+        }
+
+        /// <summary>Removes a peer using stack-based identifier parsing.</summary>
         /// <param name="nodeId">The canonical peer ID.</param>
         /// <exception cref="InvalidOperationException">The table has not been initialized.</exception>
         public void Remove(string nodeId)
@@ -280,6 +342,8 @@ namespace MajDHTNetwork
             internal IReadOnlyList<DHTEndpoint> Endpoints => Peer.Endpoints;
             /// <summary>Gets the address of the first observation, which counts towards the network limits.</summary>
             internal IPAddress Address { get; }
+            /// <summary>Gets or sets the failures since the contact last answered at an observed endpoint.</summary>
+            internal int Failures { get; set; }
 
             /// <summary>Creates an entry.</summary>
             /// <param name="contact">The contact.</param>

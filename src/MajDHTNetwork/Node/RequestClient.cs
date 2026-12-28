@@ -49,11 +49,11 @@ namespace MajDHTNetwork.Node
         /// <param name="operation">The operation.</param>
         /// <param name="body">The encoded operation arguments.</param>
         /// <param name="cancellationToken">The operation lifetime.</param>
-        /// <param name="allowPunching">Whether direct failure may fall back to hole punching through hinted and routed Traversal nodes.</param>
+        /// <param name="routing">How much effort to spend on reaching the recipient.</param>
         /// <returns>The authenticated response body, which the caller releases by disposing it after copying whatever it keeps.</returns>
         /// <exception cref="IOException">All permitted routes failed or a peer rejected the request.</exception>
         internal async Task<OwnedMemory> RequestAsync(DHTPeer peer, Operation operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
-            bool allowPunching = true)
+            RequestRouting routing = RequestRouting.DirectOrPunched)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)operation, body);
@@ -62,11 +62,13 @@ namespace MajDHTNetwork.Node
             DHTEndpoint? observed = null;
             try
             {
-                var direct = await _direct.ExchangeDirectAsync(peer, envelope, cancellationToken).ConfigureAwait(false);
+                var direct = routing == RequestRouting.DirectOnly
+                    ? await ExchangeWithinBudgetAsync(peer, envelope, cancellationToken).ConfigureAwait(false)
+                    : await _direct.ExchangeDirectAsync(peer, envelope, routing, cancellationToken).ConfigureAwait(false);
                 response = _exchange.AuthenticateResponse(direct.Response, peer.Contact, request);
                 observed = direct.Observed;
             }
-            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && allowPunching)
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && routing == RequestRouting.DirectOrPunched)
             {
                 response = await ExchangePunchedAsync(peer, envelope, request, cancellationToken).ConfigureAwait(false);
             }
@@ -80,6 +82,27 @@ namespace MajDHTNetwork.Node
                 throw;
             }
             return PeerExchange.TakeResponseBody(response);
+        }
+
+        /// <summary>Races the direct routes to a peer within one request timeout in total.</summary>
+        /// <param name="peer">The final recipient at its observed endpoints.</param>
+        /// <param name="envelope">The final recipient's ciphertext.</param>
+        /// <param name="cancellationToken">The operation lifetime.</param>
+        /// <returns>The first encrypted response.</returns>
+        /// <exception cref="IOException">No direct route answered in time.</exception>
+        /// <exception cref="OperationCanceledException">The operation was cancelled.</exception>
+        private async Task<DirectExchange> ExchangeWithinBudgetAsync(DHTPeer peer, ReadOnlyMemory<byte> envelope, CancellationToken cancellationToken)
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            budget.CancelAfter(_context.Options.RequestTimeout);
+            try
+            {
+                return await _direct.ExchangeDirectAsync(peer, envelope, RequestRouting.DirectOnly, budget.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && !_context.Lifetime.IsCancellationRequested)
+            {
+                throw new IOException("No direct route answered within the request timeout.", exception);
+            }
         }
 
         /// <summary>
@@ -104,7 +127,7 @@ namespace MajDHTNetwork.Node
                     {
                         if (await _punching.TryPunchAsync(destination, traversal, transport, cancellationToken).ConfigureAwait(false))
                         {
-                            var direct = await _direct.ExchangeDirectAsync(destination, envelope, cancellationToken).ConfigureAwait(false);
+                            var direct = await _direct.ExchangeDirectAsync(destination, envelope, RequestRouting.DirectOrPunched, cancellationToken).ConfigureAwait(false);
                             return _exchange.AuthenticateResponse(direct.Response, destination.Contact, request);
                         }
                     }

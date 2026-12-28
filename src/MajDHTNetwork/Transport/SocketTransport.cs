@@ -641,7 +641,7 @@ namespace MajDHTNetwork.Transport
             lifetime.Token.ThrowIfCancellationRequested();
             if (!_outgoingSlots.Wait(0))
             {
-                throw new IOException("The bounded outgoing exchange limit was reached.");
+                throw new OutgoingLimitException();
             }
             try
             {
@@ -720,11 +720,13 @@ namespace MajDHTNetwork.Transport
                 var hello = UdpCookies.Hello(digest);
                 using var request = new PooledBuffer(packet.Length + UdpCookies.CorrelatedPrefixLength);
                 var hasRequest = false;
+                // All attempts share one request timeout, like a TCP exchange, so that a silent endpoint costs the same on both transports.
+                var attemptTimeout = punch ? s_punchInterval : TimeSpan.FromTicks(_options.RequestTimeout.Ticks / _options.UdpAttempts);
                 for (var attempt = 0; punch || attempt < _options.UdpAttempts; attempt++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeout.CancelAfter(punch ? s_punchInterval : _options.RequestTimeout);
+                    timeout.CancelAfter(attemptTimeout);
                     try
                     {
                         if (!hasRequest)

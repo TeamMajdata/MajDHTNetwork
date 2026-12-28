@@ -452,6 +452,11 @@ namespace MajDHTNetwork.Tests
             }
 
             /// <inheritdoc />
+            public void ReportFailure(string nodeId)
+            {
+            }
+
+            /// <inheritdoc />
             public void Remove(string nodeId)
             {
             }

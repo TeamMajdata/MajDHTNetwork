@@ -131,11 +131,11 @@ namespace MajDHTNetwork.Node
             ScheduleVerification(DHTPeer.Observed(sender, transport, source));
         }
 
-        /// <summary>Removes a peer that proved unusable as a lookup hop.</summary>
+        /// <summary>Counts a failure of a peer that proved unusable as a lookup hop.</summary>
         /// <param name="nodeId">The peer's node identifier.</param>
-        internal void Forget(string nodeId)
+        internal void ReportFailure(string nodeId)
         {
-            _routing.Remove(nodeId);
+            _routing.ReportFailure(nodeId);
         }
 
         /// <summary>Lists the verifications of inbound senders for shutdown draining.</summary>

@@ -36,7 +36,15 @@ namespace MajDHTNetwork
         /// </param>
         void Observe(DHTContact contact, DHTEndpoint? observed);
 
-        /// <summary>Removes a node after it failed or became private.</summary>
+        /// <summary>
+        /// Records that a node did not answer usefully at its observed endpoints. A table should give a node that answered
+        /// before a few chances, prefer newly verified nodes over failing ones, and forget the failures once the node is
+        /// observed at an endpoint again.
+        /// </summary>
+        /// <param name="nodeId">The node identifier.</param>
+        void ReportFailure(string nodeId);
+
+        /// <summary>Removes a node that became private.</summary>
         /// <param name="nodeId">The node identifier.</param>
         void Remove(string nodeId);
 

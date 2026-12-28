@@ -185,7 +185,7 @@ namespace MajDHTNetwork.Node
         {
             try
             {
-                using var acceptance = await _requests.RequestAsync(peer, Operation.Store, request, cancellationToken).ConfigureAwait(false);
+                using var acceptance = await _requests.RequestAsync(peer, Operation.Store, request, cancellationToken, RequestRouting.DirectOnly).ConfigureAwait(false);
                 return true;
             }
             catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
