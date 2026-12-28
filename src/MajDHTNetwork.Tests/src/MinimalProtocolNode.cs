@@ -14,8 +14,8 @@ namespace MajDHTNetwork.Tests
 {
     /// <summary>
     /// A complete MajDHT participant written only against the library's public protocol API, without <see cref="MajDHTNode"/>:
-    /// it listens on TCP, answers Hello, Ping, Find, Store and Block, serves one in-memory file, indexes records it is asked to
-    /// store, and can query other nodes. It demonstrates and verifies that third parties can implement their own node.
+    /// it listens on TCP, answers Hello, Ping, Find, Announce, Have and Block, serves one in-memory file, remembers the peers
+    /// that announce content to it, and can query other nodes. It demonstrates and verifies that third parties can implement their own node.
     /// </summary>
     internal sealed class MinimalProtocolNode : IAsyncDisposable
     {
@@ -29,9 +29,8 @@ namespace MajDHTNetwork.Tests
         private readonly MerkleTree _tree;
         /// <summary>Protects the index and the request log.</summary>
         private readonly object _gate = new object();
-        /// <summary>The records this node indexes, keyed by canonical key, with the providers that announced them.</summary>
-        private readonly Dictionary<string, (DHTRecord Record, List<DHTPeer> Providers)> _index =
-            new Dictionary<string, (DHTRecord, List<DHTPeer>)>(StringComparer.Ordinal);
+        /// <summary>The peers that announced content to this node, keyed by infohash.</summary>
+        private readonly Dictionary<string, List<DHTPeer>> _swarms = new Dictionary<string, List<DHTPeer>>(StringComparer.Ordinal);
         /// <summary>The contacts learned from authenticated requests, keyed by node identifier.</summary>
         private readonly Dictionary<string, DHTPeer> _known = new Dictionary<string, DHTPeer>(StringComparer.Ordinal);
         /// <summary>The operations received so far.</summary>
@@ -43,15 +42,14 @@ namespace MajDHTNetwork.Tests
         internal DHTPeer LocalPeer { get; }
         /// <summary>Gets the bound TCP listener endpoint.</summary>
         internal IPEndPoint Endpoint { get; }
-        /// <summary>Gets the signed record of the served file.</summary>
-        internal DHTRecord Record { get; }
+        /// <summary>Gets the manifest of the served file.</summary>
+        internal DHTManifest Manifest { get; }
 
         /// <summary>Binds a node that serves one file.</summary>
         /// <param name="address">The loopback listener address.</param>
-        /// <param name="name">The published name in this identity's key namespace.</param>
         /// <param name="content">The file to serve.</param>
         /// <param name="blockSize">The publication block size.</param>
-        internal MinimalProtocolNode(IPAddress address, string name, byte[] content, int blockSize = 1024)
+        internal MinimalProtocolNode(IPAddress address, byte[] content, int blockSize = 1024)
         {
             _identity = new DHTIdentity();
             _content = (byte[])content.Clone();
@@ -75,8 +73,7 @@ namespace MajDHTNetwork.Tests
                 MerkleTree.AppendLeaf(leaves, Block(index, blockSize));
             }
             _tree = new MerkleTree(leaves.WrittenSpan);
-            Record = DHTRecord.Create(_identity, name, Crypto.Hex(Crypto.Hash(_content)), _tree.Root, _content.Length, blockSize, 1,
-                DateTimeOffset.UtcNow.AddHours(1));
+            Manifest = new DHTManifest(_content.Length, blockSize, _tree.Root);
             _transport.Run();
         }
 
@@ -128,42 +125,51 @@ namespace MajDHTNetwork.Tests
             return FindMessage.ReadResponse(reader);
         }
 
-        /// <summary>Announces a record to a peer, which records this node as a provider.</summary>
-        /// <param name="peer">The index node.</param>
-        /// <param name="record">The signed record.</param>
+        /// <summary>Announces to a peer that this node provides content.</summary>
+        /// <param name="peer">The node that remembers the announcement.</param>
+        /// <param name="infoHash">The infohash of the content.</param>
         /// <param name="token">The exchange deadline.</param>
         /// <returns>Completion after the peer accepted the announcement.</returns>
-        internal async Task StoreAsync(DHTPeer peer, DHTRecord record, CancellationToken token)
+        internal async Task AnnounceAsync(DHTPeer peer, string infoHash, CancellationToken token)
         {
             using var body = new Wire();
-            StoreMessage.WriteRequest(body, record);
-            await RequestAsync(peer, Operation.Store, body.WrittenMemory, token);
+            AnnounceMessage.WriteRequest(body, infoHash);
+            await RequestAsync(peer, Operation.Announce, body.WrittenMemory, token);
+        }
+
+        /// <summary>Asks a peer for the manifest of content and the blocks it holds.</summary>
+        /// <param name="peer">The content provider.</param>
+        /// <param name="infoHash">The infohash of the content.</param>
+        /// <param name="token">The exchange deadline.</param>
+        /// <returns>The verified manifest and the held blocks.</returns>
+        internal async Task<HaveResponse> HaveAsync(DHTPeer peer, string infoHash, CancellationToken token)
+        {
+            using var body = new Wire();
+            HaveMessage.WriteRequest(body, infoHash);
+            var result = await RequestAsync(peer, Operation.Have, body.WrittenMemory, token);
+            using var reader = new Wire(result);
+            return HaveMessage.ReadResponse(reader, infoHash);
         }
 
         /// <summary>Downloads and verifies a complete file block by block from one provider.</summary>
         /// <param name="provider">The content provider.</param>
-        /// <param name="record">The trusted signed record.</param>
+        /// <param name="manifest">The verified manifest.</param>
         /// <param name="token">The download deadline.</param>
         /// <returns>The verified file bytes.</returns>
-        /// <exception cref="InvalidDataException">A block or the complete file failed verification.</exception>
-        internal async Task<byte[]> DownloadAsync(DHTPeer provider, DHTRecord record, CancellationToken token)
+        /// <exception cref="InvalidDataException">A block failed verification.</exception>
+        internal async Task<byte[]> DownloadAsync(DHTPeer provider, DHTManifest manifest, CancellationToken token)
         {
             using var destination = new MemoryStream();
-            for (var index = 0; index < record.BlockCount; index++)
+            for (var index = 0; index < manifest.BlockCount; index++)
             {
                 using var body = new Wire();
-                BlockMessage.WriteRequest(body, record, index);
+                BlockMessage.WriteRequest(body, manifest.InfoHash, index);
                 var result = await RequestAsync(provider, Operation.Block, body.WrittenMemory, token);
                 using var reader = new Wire(result);
-                var block = BlockMessage.ReadResponse(reader, record, index);
+                var block = BlockMessage.ReadResponse(reader, manifest, index);
                 destination.Write(block.Span);
             }
-            var file = destination.ToArray();
-            if (Crypto.Hex(Crypto.Hash(file)) != record.FileHash)
-            {
-                throw new InvalidDataException("The assembled file does not match the signed file hash.");
-            }
-            return file;
+            return destination.ToArray();
         }
 
         /// <summary>Sends one encrypted request to a peer's first TCP endpoint and authenticates the response.</summary>
@@ -244,17 +250,22 @@ namespace MajDHTNetwork.Tests
                 case Operation.Find:
                     DispatchFind(FindMessage.ReadRequest(request), packet.Sender, result);
                     return;
-                case Operation.Store:
-                    DispatchStore(StoreMessage.ReadRequest(request), sender);
+                case Operation.Announce:
+                    DispatchAnnounce(AnnounceMessage.ReadRequest(request), sender);
+                    return;
+                case Operation.Have:
+                    RequireContent(HaveMessage.ReadRequest(request));
+                    HaveMessage.WriteResponse(result, Manifest, Bitfield.Full(Manifest.BlockCount));
                     return;
                 case Operation.Block:
                 {
                     var block = BlockMessage.ReadRequest(request);
-                    if (block.Record.FileHash != Record.FileHash || block.Record.BlockSize != Record.BlockSize)
+                    RequireContent(block.InfoHash);
+                    if (block.Index >= Manifest.BlockCount)
                     {
-                        throw new InvalidDataException("This node does not hold the requested content.");
+                        throw new InvalidDataException("The requested block does not exist.");
                     }
-                    BlockMessage.WriteResponse(result, Block(block.Index, Record.BlockSize), _tree, block.Index);
+                    BlockMessage.WriteResponse(result, Block(block.Index, Manifest.BlockSize), _tree, block.Index);
                     return;
                 }
                 default:
@@ -262,60 +273,60 @@ namespace MajDHTNetwork.Tests
             }
         }
 
-        /// <summary>Answers a lookup from the local index and the peers learned so far, each at the endpoints observed for it.</summary>
+        /// <summary>Requires a request to name the served file.</summary>
+        /// <param name="infoHash">The requested infohash.</param>
+        /// <exception cref="InvalidDataException">This node does not hold the content.</exception>
+        private void RequireContent(string infoHash)
+        {
+            if (infoHash != Manifest.InfoHash)
+            {
+                throw new InvalidDataException("This node does not hold the requested content.");
+            }
+        }
+
+        /// <summary>Answers a lookup from the announcements and the peers learned so far, each at the endpoints observed for it.</summary>
         /// <param name="find">The lookup arguments.</param>
         /// <param name="sender">The requester, which is never referred back to itself.</param>
         /// <param name="result">The result encoder.</param>
         private void DispatchFind(FindRequest find, DHTContact sender, Wire result)
         {
-            DHTRecord? record = null;
             var providers = new List<DHTPeer>();
-            var peers = new List<DHTPeer>();
+            var nodes = new List<DHTPeer>();
             lock (_gate)
             {
-                if (find.Mode == FindMode.Record && find.Target == Record.Key.ToString())
-                {
-                    record = Record;
-                    providers.Add(LocalPeer);
-                }
-                else if (find.Mode == FindMode.Record && _index.TryGetValue(find.Target, out var indexed))
-                {
-                    record = indexed.Record;
-                    providers.AddRange(indexed.Providers);
-                }
-                else if (find.Mode == FindMode.Providers && find.Target == Record.FileHash)
+                if (find.Mode == FindMode.Peers && find.Target == Manifest.InfoHash)
                 {
                     providers.Add(LocalPeer);
+                }
+                if (find.Mode == FindMode.Peers && _swarms.TryGetValue(find.Target, out var announced))
+                {
+                    providers.AddRange(announced);
                 }
                 foreach (var peer in _known.Values)
                 {
                     if (peer.NodeId != sender.NodeId && !peer.IsExpired)
                     {
-                        peers.Add(peer);
+                        nodes.Add(peer);
                     }
                 }
             }
-            FindMessage.WriteResponse(result, record, peers, providers);
+            FindMessage.WriteResponse(result, nodes, providers);
         }
 
-        /// <summary>Indexes an announced record and its provider at the source the announcement came from.</summary>
-        /// <param name="record">The announced record.</param>
+        /// <summary>Remembers an announcing peer at the source the announcement came from.</summary>
+        /// <param name="infoHash">The announced infohash.</param>
         /// <param name="provider">The authenticated announcing peer at its observed source.</param>
-        private void DispatchStore(DHTRecord record, DHTPeer provider)
+        private void DispatchAnnounce(string infoHash, DHTPeer provider)
         {
             lock (_gate)
             {
-                var key = record.Key.ToString();
-                if (!_index.TryGetValue(key, out var indexed) || indexed.Record.Revision < record.Revision)
+                if (!_swarms.TryGetValue(infoHash, out var peers))
                 {
-                    indexed = (record, new List<DHTPeer>());
-                    _index[key] = indexed;
+                    peers = new List<DHTPeer>();
+                    _swarms[infoHash] = peers;
                 }
-                indexed.Providers.RemoveAll(peer => peer.NodeId == provider.NodeId);
-                if (!record.IsWithdrawn)
-                {
-                    indexed.Providers.Add(provider);
-                }
+                peers.RemoveAll(peer => peer.NodeId == provider.NodeId);
+                peers.Add(provider);
             }
         }
 

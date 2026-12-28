@@ -94,7 +94,7 @@ namespace MajDHTNetwork.Node
                 _context.Log(LogLevel.Warning, "No saved routing contact answered under its saved identity.");
                 return 0;
             }
-            await _discovery.LookupAsync(0, _context.NodeId, cancellation.Token).ConfigureAwait(false);
+            await _discovery.LookupAsync(FindMode.Nodes, _context.NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Routing table restored and neighbor discovery completed.");
             return restored;
         }

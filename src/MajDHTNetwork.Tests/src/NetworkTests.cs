@@ -14,72 +14,47 @@ using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
-    /// <summary>Exercises real TCP-only and UDP-only discovery, aliases and verified transfers.</summary>
+    /// <summary>Exercises real TCP-only and UDP-only discovery and verified transfers.</summary>
     public sealed class NetworkTests
     {
-        /// <summary>Discovers the genuine provider and preserves exact multi-block content through an alias.</summary>
+        /// <summary>Discovers the genuine provider through a node that only introduced it and preserves exact multi-block content.</summary>
         /// <param name="transport">The only transport enabled on all three nodes.</param>
         /// <returns>Completion after the regression assertions and node cleanup.</returns>
         [Theory]
         [InlineData(DHTTransport.Tcp)]
         [InlineData(DHTTransport.Udp)]
-        public async Task IndirectDiscoveryDownloadsAliasesAndPinsContentHashes(DHTTransport transport)
+        public async Task IndirectDiscoveryDownloadsVerifiedContent(DHTTransport transport)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             await using var network = await ThreeNodeNetwork.CreateAsync(transport, token);
-            var bootstrap = network.Bootstrap;
-            var provider = network.Provider;
             var downloader = network.Downloader;
-            var providerIdentity = network.ProviderIdentity;
-            var input = network.Input;
-            var record = network.Record;
-            var alias = network.Alias;
-            Assert.True(record.FileHash == alias.FileHash && !record.Key.Equals(alias.Key), "Several keys must share one content hash.");
+            var infoHash = network.Manifest.InfoHash;
             Assert.True(downloader.KnownPeers.Count >= 2, "A bootstrap must introduce other nodes.");
-            var found = await downloader.ResolveAsync(alias.Key, token);
-            Assert.True(found != null && found.FileHash == record.FileHash, "An indirect join must resolve a replicated alias.");
-            var providers = await downloader.FindProvidersAsync(record.FileHash, token);
-            Assert.True(providers.Count == 1 && providers[0].NodeId == provider.NodeId, "The bootstrap node must not claim content it does not hold.");
+            var found = await downloader.GetManifestAsync(infoHash, token);
+            Assert.Equal(infoHash, found?.InfoHash);
+            var peers = await downloader.FindPeersAsync(infoHash, token);
+            Assert.True(peers.Count == 1 && peers[0].NodeId == network.Provider.NodeId, "The bootstrap node must not claim content it does not hold.");
             using var destination = new MemoryStream();
-            await downloader.DownloadAsync(alias.Key, destination, record.FileHash, token);
-            Assert.True(BytesEqual(input, destination.ToArray()), "Multi-block network download must match exact file bytes.");
-            using var wrongHashDestination = new MemoryStream();
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => downloader.DownloadAsync(record, wrongHashDestination, new string('0', 64), token));
-            Assert.True(wrongHashDestination.Length == 0, "Trusted hash mismatch must fail before writing content.");
-            Assert.True((await downloader.FindNodesAsync(Crypto.Hex(Crypto.Random(32)), token)).Count >= 1, "XOR lookup must return reachable contacts.");
+            await downloader.DownloadAsync(infoHash, destination, token);
+            Assert.True(BytesEqual(network.Input, destination.ToArray()), "Multi-block network download must match exact file bytes.");
+            Assert.True((await downloader.FindNodesAsync(NodeHash(), token)).Count >= 1, "XOR lookup must return reachable contacts.");
         }
 
-        /// <summary>Rejects rollback announcements and conflicting revisions after a newer signed binding is observed.</summary>
-        /// <param name="transport">The only transport enabled on all three nodes.</param>
-        /// <returns>Completion after the regression assertions and node cleanup.</returns>
-        [Theory]
-        [InlineData(DHTTransport.Tcp)]
-        [InlineData(DHTTransport.Udp)]
-        public async Task NewerSignedRevisionsRejectOldAnnouncements(DHTTransport transport)
+        /// <summary>Fails without writing anything when no node provides the requested infohash.</summary>
+        /// <returns>Completion after the failed download.</returns>
+        [Fact]
+        public async Task UnknownContentFailsWithoutWriting()
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var network = await ThreeNodeNetwork.CreateAsync(transport, token);
-            var bootstrap = network.Bootstrap;
-            var provider = network.Provider;
-            var downloader = network.Downloader;
-            var providerIdentity = network.ProviderIdentity;
-            var input = network.Input;
-            var record = network.Record;
-            var alias = network.Alias;
-            using var updateSource = new MemoryStream(Encoding.UTF8.GetBytes("new content revision"));
-            var updated = await provider.PublishAsync("songs/test", updateSource, 2, token);
-            Assert.True((await downloader.ResolveAsync(record.Key, token))!.Revision == 2, "A higher signed revision must win.");
-            using var announcement = new Wire();
-            announcement.Put(record.ToBytes());
-            var replay = new Packet(provider.LocalPeer, Crypto.Random(16), (byte)Operation.Store, announcement.ToArray()).Seal(providerIdentity, bootstrap.LocalPeer);
-            await using (var raw = new SocketTransport(Options(transport).Snapshot(), (bytes, ct) => Task.FromResult(bytes), NullLogger.Instance))
-            {
-                await raw.ExchangeAsync(bootstrap.LocalPeer, replay, token);
-            }
-            Assert.True((await bootstrap.ResolveAsync(updated.Key, token))!.Revision == 2, "An old signed binding must not roll back an observed higher revision.");
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => provider.PublishAliasAsync("songs/test", updated, 2, token));
+            await using var network = await ThreeNodeNetwork.CreateAsync(DHTTransport.Tcp, token);
+            var unknown = NodeHash();
+            Assert.Null(await network.Downloader.GetManifestAsync(unknown, token));
+            using var destination = new MemoryStream();
+            await Assert.ThrowsAnyAsync<IOException>(() => network.Downloader.DownloadAsync(unknown, destination, token));
+            Assert.Equal(0, destination.Length);
+            await Assert.ThrowsAnyAsync<ArgumentException>(() => network.Downloader.DownloadAsync("not-a-hash", destination, token));
         }
 
         /// <summary>Rejects authenticated corrupt content and recovers by retrying a healthy provider.</summary>
@@ -95,7 +70,7 @@ namespace MajDHTNetwork.Tests
             await client.JoinAsync(honest.LocalPeer, token);
             var input = Crypto.Random(40000);
             using var source = new MemoryStream(input);
-            var record = await honest.PublishAsync("corruption", source, cancellationToken: token);
+            var manifest = await honest.PublishAsync(source, cancellationToken: token);
             var identity = new DHTIdentity();
             DHTPeer? maliciousPeer = null;
             var corruptBlocks = 0;
@@ -105,19 +80,19 @@ namespace MajDHTNetwork.Tests
                 using var operation = new Wire();
                 if (packet.Kind == (byte)Operation.Find)
                 {
-                    operation.Put(Array.Empty<byte>());
-                    operation.PutLong(0);
-                    operation.PutLong(0);
+                    FindMessage.WriteResponse(operation, Array.Empty<DHTPeer>(), Array.Empty<DHTPeer>());
+                }
+                else if (packet.Kind == (byte)Operation.Have)
+                {
+                    HaveMessage.WriteResponse(operation, manifest, Bitfield.Full(manifest.BlockCount));
                 }
                 else if (packet.Kind == (byte)Operation.Block)
                 {
                     Interlocked.Increment(ref corruptBlocks);
                     using var request = new Wire(packet.Body);
-                    var manifest = DHTRecord.Parse(request.Bytes(2200).Span);
-                    var index = (int)request.Long();
-                    var length = (int)Math.Min(manifest.BlockSize, manifest.Length - ((long)index * manifest.BlockSize));
-                    operation.Put(new byte[length]);
-                    operation.PutLong(0);
+                    var index = BlockMessage.ReadRequest(request).Index;
+                    operation.Put(new byte[manifest.BlockLength(index)]);
+                    operation.Put(ReadOnlySpan<byte>.Empty);
                 }
                 using var body = new Wire();
                 body.PutByte(0);
@@ -128,14 +103,14 @@ namespace MajDHTNetwork.Tests
             malicious.Bind();
             maliciousPeer = DHTPeer.Create(identity, IPAddress.Loopback, malicious.TcpPort, 0);
             malicious.Run();
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => client.ReadBlockAsync(record, maliciousPeer, 0, cancellationToken: token));
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => client.ReadBlockAsync(manifest, maliciousPeer, 0, cancellationToken: token));
             using var announcement = new Wire();
-            announcement.Put(record.ToBytes());
-            var announce = new Packet(maliciousPeer, Crypto.Random(16), (byte)Operation.Store, announcement.ToArray()).Seal(identity, honest.LocalPeer);
+            AnnounceMessage.WriteRequest(announcement, manifest.InfoHash);
+            var announce = new Packet(maliciousPeer, Crypto.Random(16), (byte)Operation.Announce, announcement.ToArray()).Seal(identity, honest.LocalPeer);
             await malicious.ExchangeAsync(honest.LocalPeer, announce, token);
-            Assert.True((await client.FindProvidersAsync(record.FileHash, token)).Count == 2, "Provider lookup must support independent seeders for one hash.");
+            Assert.True((await client.FindPeersAsync(manifest.InfoHash, token)).Count == 2, "Provider lookup must support independent seeders for one hash.");
             using var destination = new MemoryStream();
-            await client.DownloadAsync(record, destination, record.FileHash, token);
+            await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(BytesEqual(input, destination.ToArray()) && corruptBlocks >= 2, "Download must reject corrupt blocks and retry the healthy provider.");
         }
     }

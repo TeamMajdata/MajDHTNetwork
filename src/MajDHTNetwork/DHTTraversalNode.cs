@@ -100,9 +100,7 @@ namespace MajDHTNetwork
         /// <param name="writer">The destination encoder.</param>
         public void Write(Wire writer)
         {
-            Span<byte> digest = stackalloc byte[Crypto.DigestLength];
-            Crypto.ParseHash(NodeId, digest);
-            writer.Put(digest);
+            writer.PutDigest(NodeId);
             writer.PutLong(_endpoints.Length);
             foreach (var endpoint in _endpoints)
             {
@@ -116,9 +114,9 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidDataException">The digest, count or an endpoint is invalid, or addresses repeat.</exception>
         public static DHTTraversalNode Read(Wire reader)
         {
-            var digest = reader.Bytes(Crypto.DigestLength);
+            var nodeId = reader.Digest();
             var count = reader.Long();
-            if (digest.Length != Crypto.DigestLength || count < 1 || count > MaxEndpoints)
+            if (count < 1 || count > MaxEndpoints)
             {
                 throw new InvalidDataException("Invalid Traversal node.");
             }
@@ -129,7 +127,7 @@ namespace MajDHTNetwork
             }
             try
             {
-                return new DHTTraversalNode(Crypto.Hex(digest.Span), endpoints);
+                return new DHTTraversalNode(nodeId, endpoints);
             }
             catch (ArgumentException exception)
             {

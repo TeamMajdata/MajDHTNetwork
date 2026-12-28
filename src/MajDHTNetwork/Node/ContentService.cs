@@ -10,71 +10,78 @@ using MajDHTNetwork.Protocol;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Answers lookup, store and block requests of peers from the local index and store.</summary>
+    /// <summary>Answers the lookup, announcement, bitfield and block requests of peers.</summary>
     internal sealed class ContentService
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
+        /// <summary>The signed local contact.</summary>
+        private readonly LocalContactState _contact;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
-        /// <summary>The signed records, provider claims and local content trees.</summary>
-        private readonly ContentIndex _index;
+        /// <summary>The peers that announced content to this node.</summary>
+        private readonly SwarmIndex _swarms;
+        /// <summary>The content this node serves.</summary>
+        private readonly LocalContentTable _contents;
         /// <summary>The reader of locally stored blocks.</summary>
         private readonly LocalBlockReader _blocks;
 
         /// <summary>Associates the component with the parts it uses.</summary>
-        /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
+        /// <param name="link">The parts needed to exchange authenticated requests.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
-        /// <param name="index">The signed records, provider claims and local content trees.</param>
+        /// <param name="swarms">The peers that announced content to this node.</param>
+        /// <param name="contents">The content this node serves.</param>
         /// <param name="blocks">The reader of locally stored blocks.</param>
-        internal ContentService(NodeContext context, PeerDirectory peers, ContentIndex index, LocalBlockReader blocks)
+        internal ContentService(PeerLink link, PeerDirectory peers, SwarmIndex swarms, LocalContentTable contents, LocalBlockReader blocks)
         {
-            _context = context;
+            _context = link.Context;
+            _contact = link.Contact;
             _peers = peers;
-            _index = index;
+            _swarms = swarms;
+            _contents = contents;
             _blocks = blocks;
         }
 
-        /// <summary>Answers a lookup with the known record or providers and the nearest lookup hops.</summary>
+        /// <summary>Answers a lookup with the nearest lookup hops and, on request, peers of the target's swarm.</summary>
         /// <param name="request">The operation arguments.</param>
         /// <param name="response">The encoder receiving the result.</param>
         /// <exception cref="InvalidDataException">The request is malformed.</exception>
         internal void DispatchFind(Wire request, Wire response)
         {
             var find = FindMessage.ReadRequest(request);
-            var target = find.Target;
-            var routingId = find.Mode == FindMode.Record ? DHTKey.Parse(target).RoutingId : target;
-            Crypto.ParseHash(routingId);
-            var record = find.Mode == FindMode.Record ? _index.FindLiveRecord(target) : null;
-            IReadOnlyList<DHTPeer> providers;
-            if (find.Mode == FindMode.Providers)
+            IReadOnlyList<DHTPeer> peers = Array.Empty<DHTPeer>();
+            if (find.Mode == FindMode.Peers)
             {
-                providers = _index.LocalProviders(target);
+                peers = SwarmPeers(find.Target);
             }
-            else if (record == null || record.IsWithdrawn)
-            {
-                providers = Array.Empty<DHTPeer>();
-            }
-            else
-            {
-                providers = _index.LocalProviders(record.FileHash);
-            }
-            FindMessage.WriteResponse(response, record, _peers.RoutedPeers(routingId, _context.Options.BucketSize), providers);
+            FindMessage.WriteResponse(response, _peers.RoutedPeers(find.Target, _context.Options.BucketSize), peers);
         }
 
-        /// <summary>Caches an announced record together with the claim of its provider.</summary>
+        /// <summary>Lists the sender as a peer that serves an infohash, at the source this node observed.</summary>
         /// <param name="packet">The authenticated announcement.</param>
         /// <param name="request">The operation arguments.</param>
         /// <param name="transport">The receiving transport.</param>
-        /// <param name="source">The socket source endpoint, at which the provider was observed.</param>
-        /// <exception cref="IOException">The record quota is full.</exception>
-        /// <exception cref="InvalidDataException">The record is malformed, expired or superseded.</exception>
-        internal void DispatchStore(Packet packet, Wire request, DHTTransport transport, IPEndPoint source)
+        /// <param name="source">The socket source endpoint, at which the peer was observed.</param>
+        /// <exception cref="IOException">The swarm index has no room for the sender.</exception>
+        /// <exception cref="InvalidDataException">The request is malformed.</exception>
+        internal void DispatchAnnounce(Packet packet, Wire request, DHTTransport transport, IPEndPoint source)
         {
-            var record = StoreMessage.ReadRequest(request);
-            // A withdrawal is signed by its publisher and claims no content.
-            var provider = record.IsWithdrawn ? null : DHTPeer.Observed(packet.Sender, transport, source);
-            _index.CacheRecord(record, provider, source.Address);
+            var infoHash = AnnounceMessage.ReadRequest(request);
+            _swarms.Announce(infoHash, DHTPeer.Observed(packet.Sender, transport, source), source.Address);
+        }
+
+        /// <summary>Answers with the manifest of served content and the blocks this node can serve.</summary>
+        /// <param name="request">The operation arguments.</param>
+        /// <param name="response">The encoder receiving the result.</param>
+        /// <param name="cancellationToken">The handler lifetime.</param>
+        /// <returns>Completion after the result was written.</returns>
+        /// <exception cref="IOException">The content is not available.</exception>
+        /// <exception cref="InvalidDataException">The request is malformed.</exception>
+        internal async Task DispatchHaveAsync(Wire request, Wire response, CancellationToken cancellationToken)
+        {
+            var infoHash = HaveMessage.ReadRequest(request);
+            var content = await _blocks.FindServedAsync(infoHash, cancellationToken).ConfigureAwait(false);
+            HaveMessage.WriteResponse(response, content.Manifest, Bitfield.Full(content.Manifest.BlockCount));
         }
 
         /// <summary>Serves one block of locally available content.</summary>
@@ -83,16 +90,29 @@ namespace MajDHTNetwork.Node
         /// <param name="cancellationToken">The handler lifetime.</param>
         /// <returns>Completion after the block was written.</returns>
         /// <exception cref="IOException">The content is not available.</exception>
-        /// <exception cref="InvalidDataException">The request is malformed or exceeds the file limit.</exception>
+        /// <exception cref="InvalidDataException">The request is malformed or names a block outside the content.</exception>
         internal async Task DispatchBlockAsync(Wire request, Wire response, CancellationToken cancellationToken)
         {
             var block = BlockMessage.ReadRequest(request);
-            if (block.Record.Length > _context.Options.MaxFileSize)
+            var content = await _blocks.FindServedAsync(block.InfoHash, cancellationToken).ConfigureAwait(false);
+            var bytes = await _blocks.ReadBlockAsync(content, block.Index, cancellationToken).ConfigureAwait(false);
+            BlockMessage.WriteResponse(response, bytes.Span, content.Tree, block.Index);
+        }
+
+        /// <summary>Selects the peers to name for a swarm: this node if it serves the content, and random peers that announced it.</summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <returns>
+        /// At most <see cref="PeerList.MaxPeers"/> peers. This node lists itself without endpoints, which requesters fill in.
+        /// </returns>
+        private List<DHTPeer> SwarmPeers(string infoHash)
+        {
+            var isServed = _contents.Find(infoHash) != null;
+            var peers = _swarms.Peers(infoHash, isServed ? PeerList.MaxPeers - 1 : PeerList.MaxPeers);
+            if (isServed)
             {
-                throw new InvalidDataException("The requested file exceeds the node's file limit.");
+                peers.Insert(0, new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()));
             }
-            var result = await _blocks.ReadServedBlockAsync(block.Record, block.Index, cancellationToken).ConfigureAwait(false);
-            BlockMessage.WriteResponse(response, result.Bytes.Span, result.Tree, block.Index);
+            return peers;
         }
     }
 }

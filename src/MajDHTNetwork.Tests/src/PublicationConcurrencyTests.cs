@@ -12,7 +12,7 @@ using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
-    /// <summary>Checks that publications read, register and replicate concurrently without exceeding the request budget.</summary>
+    /// <summary>Checks that publications read, register and announce concurrently without exceeding the request budget.</summary>
     public sealed class PublicationConcurrencyTests
     {
         /// <summary>A publication blocked on its source stream does not delay another publication.</summary>
@@ -27,52 +27,15 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(provider.StartAsync(token), reader.StartAsync(token));
             await reader.JoinAsync(provider.LocalPeer, token);
             using var gated = new GatedStream(Crypto.Random(20000));
-            var slow = provider.PublishAsync("songs/slow", gated, cancellationToken: token);
+            var slow = provider.PublishAsync(gated, cancellationToken: token);
             await gated.Entered.Task.WaitAsync(token);
             using var source = new MemoryStream(Crypto.Random(3000));
-            var fast = await provider.PublishAsync("songs/fast", source, cancellationToken: token);
+            var fast = await provider.PublishAsync(source, cancellationToken: token);
             Assert.False(slow.IsCompleted, "A publication must not wait for another publication's stream.");
             gated.Release();
-            var record = await slow;
-            Assert.NotNull(await reader.ResolveAsync(fast.Key, token));
-            Assert.NotNull(await reader.ResolveAsync(record.Key, token));
-        }
-
-        /// <summary>Two concurrent publications of one key at one revision register exactly one of them.</summary>
-        /// <returns>Completion after the winner was resolved and the loser was rejected.</returns>
-        [Fact]
-        public async Task ConcurrentPublicationsOfOneKeyAdmitExactlyOneRevision()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var token = deadline.Token;
-            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp));
-            await provider.StartAsync(token);
-            using var firstSource = new GatedStream(Crypto.Random(2000));
-            using var secondSource = new GatedStream(Crypto.Random(2000));
-            var first = provider.PublishAsync("songs/raced", firstSource, 1, token);
-            var second = provider.PublishAsync("songs/raced", secondSource, 1, token);
-            // Both publications passed the early revision check and are reading; only the first registration may win.
-            await Task.WhenAll(firstSource.Entered.Task, secondSource.Entered.Task).WaitAsync(token);
-            firstSource.Release();
-            secondSource.Release();
-            var outcomes = await Task.WhenAll(OutcomeAsync(first), OutcomeAsync(second));
-            DHTRecord? winner = null;
-            var rejections = 0;
-            foreach (var (record, failure) in outcomes)
-            {
-                if (record != null)
-                {
-                    winner = record;
-                }
-                else if (failure is ArgumentException)
-                {
-                    rejections++;
-                }
-            }
-            Assert.NotNull(winner);
-            Assert.Equal(1, rejections);
-            var resolved = await provider.ResolveAsync(winner!.Key, token);
-            Assert.True(resolved != null && resolved.FileHash == winner.FileHash, "The registered publication must be the one that won.");
+            var manifest = await slow;
+            Assert.NotNull(await reader.GetManifestAsync(fast.InfoHash, token));
+            Assert.NotNull(await reader.GetManifestAsync(manifest.InfoHash, token));
         }
 
         /// <summary>
@@ -104,14 +67,14 @@ namespace MajDHTNetwork.Tests
                 }
                 Assert.Equal(peers.Count, publisher.KnownPeers.Count);
                 var sources = new List<MemoryStream>();
-                var publications = new List<Task<DHTRecord>>();
+                var publications = new List<Task<DHTManifest>>();
                 for (var index = 0; index < 24; index++)
                 {
                     var source = new MemoryStream(Crypto.Random(1500 + index));
                     sources.Add(source);
-                    publications.Add(publisher.PublishAsync("songs/bulk-" + index, source, cancellationToken: token));
+                    publications.Add(publisher.PublishAsync(source, cancellationToken: token));
                 }
-                var records = await Task.WhenAll(publications);
+                var manifests = await Task.WhenAll(publications);
                 foreach (var source in sources)
                 {
                     source.Dispose();
@@ -120,11 +83,11 @@ namespace MajDHTNetwork.Tests
                 lock (messages)
                 {
                     Assert.DoesNotContain(messages, message => message.Contains("Lookup peer was unusable")
-                        || message.Contains("Replica announcement failed") || message.Contains("no remote replica accepted"));
+                        || message.Contains("Announcement was not accepted") || message.Contains("no remote node accepted"));
                 }
-                foreach (var record in records)
+                foreach (var manifest in manifests)
                 {
-                    Assert.NotNull(await peers[0].ResolveAsync(record.Key, token));
+                    Assert.NotNull(await peers[0].GetManifestAsync(manifest.InfoHash, token));
                 }
             }
             finally
@@ -137,13 +100,13 @@ namespace MajDHTNetwork.Tests
         }
 
         /// <summary>
-        /// Leaves a record that reached a replica less than one republish interval ago out of the maintenance pass, so the
+        /// Leaves content whose announcement was accepted less than one republish interval ago out of the maintenance pass, so the
         /// passes during a long bulk publication do not repeat its announcements, while a contact change still reannounces
         /// it; once the interval has passed without another accepted announcement, maintenance includes it again.
         /// </summary>
         /// <returns>Completion after the selections were checked.</returns>
         [Fact]
-        public async Task MaintenanceSkipsRecordsAnnouncedWithinOneRepublishInterval()
+        public async Task MaintenanceSkipsContentAnnouncedWithinOneRepublishInterval()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
@@ -151,15 +114,15 @@ namespace MajDHTNetwork.Tests
             options.RepublishInterval = TimeSpan.FromSeconds(1);
             await using var publisher = new MajDHTNode(options);
             var peer = new MajDHTNode(Options(DHTTransport.Tcp));
-            DHTRecord record;
+            DHTManifest manifest;
             try
             {
                 await Task.WhenAll(publisher.StartAsync(token), peer.StartAsync(token));
                 await publisher.JoinAsync(peer.LocalPeer, token);
                 using var source = new MemoryStream(Crypto.Random(100));
-                record = await publisher.PublishAsync("songs/recent", source, cancellationToken: token);
-                Assert.DoesNotContain(publisher.LocalRecordsToReannounce(true), listed => listed.Record.Key.Equals(record.Key));
-                Assert.Contains(publisher.LocalRecordsToReannounce(false), listed => listed.Record.Key.Equals(record.Key));
+                manifest = await publisher.PublishAsync(source, cancellationToken: token);
+                Assert.DoesNotContain(publisher.ContentToReannounce(true), listed => listed.InfoHash == manifest.InfoHash);
+                Assert.Contains(publisher.ContentToReannounce(false), listed => listed.InfoHash == manifest.InfoHash);
             }
             finally
             {
@@ -167,22 +130,7 @@ namespace MajDHTNetwork.Tests
             }
             // Without the peer no later announcement is accepted, so the last accepted one ages past the interval.
             await Task.Delay(TimeSpan.FromSeconds(1.5), token);
-            Assert.Contains(publisher.LocalRecordsToReannounce(true), listed => listed.Record.Key.Equals(record.Key));
-        }
-
-        /// <summary>Awaits a publication and captures its record or failure.</summary>
-        /// <param name="publication">The publication.</param>
-        /// <returns>The record, or the failure.</returns>
-        private static async Task<(DHTRecord? Record, Exception? Failure)> OutcomeAsync(Task<DHTRecord> publication)
-        {
-            try
-            {
-                return (await publication, null);
-            }
-            catch (Exception exception)
-            {
-                return (null, exception);
-            }
+            Assert.Contains(publisher.ContentToReannounce(true), listed => listed.InfoHash == manifest.InfoHash);
         }
 
         /// <summary>A readable stream whose reads wait until the test releases them.</summary>

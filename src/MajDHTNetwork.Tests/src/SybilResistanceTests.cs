@@ -96,20 +96,19 @@ namespace MajDHTNetwork.Tests
             Assert.InRange(CountIn(narrow.Closest(NodeHash(), 1000), crowded), 1, 11);
         }
 
-        /// <summary>Limits provider claims for one file from one globally routed network.</summary>
+        /// <summary>Limits the announcements of one swarm from one globally routed network.</summary>
         [Fact]
-        public void ProviderClaimsAreLimitedPerNetwork()
+        public void AnnouncementsAreLimitedPerNetwork()
         {
-            var claims = new Dictionary<string, ProviderClaim>();
-            for (var index = 0; index < ContentIndex.MaxProvidersPerNetwork; index++)
+            var claims = new List<SwarmClaim>();
+            for (var index = 0; index < SwarmIndex.MaxPeersPerNetwork; index++)
             {
-                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("203.0.113." + (index + 1)), 1000, 0);
-                claims[peer.NodeId] = new ProviderClaim(peer, IPAddress.Parse("203.0.113." + (index + 1)));
+                var address = IPAddress.Parse("203.0.113." + (index + 1));
+                claims.Add(new SwarmClaim(DHTPeer.Create(new DHTIdentity(), address, 1000, 0), address, long.MaxValue));
             }
-            Assert.False(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("203.0.113.200")));
-            Assert.True(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("198.51.100.1")));
-            Assert.True(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("192.168.1.1")));
-            Assert.True(ContentIndex.HasProviderRoom(claims, null));
+            Assert.False(SwarmIndex.HasNetworkRoom(claims, IPAddress.Parse("203.0.113.200")));
+            Assert.True(SwarmIndex.HasNetworkRoom(claims, IPAddress.Parse("198.51.100.1")));
+            Assert.True(SwarmIndex.HasNetworkRoom(claims, IPAddress.Parse("192.168.1.1")));
         }
 
         /// <summary>
@@ -219,10 +218,10 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>
         /// A Sybil node answers lookups with many unreachable referrals closer to the target than the honest holder; a single
-        /// path spends its budget on them, while a disjoint honest path still reaches the record.
+        /// path spends its budget on them, while a disjoint honest path still reaches the holder.
         /// </summary>
         /// <param name="paths">The number of disjoint lookup paths.</param>
-        /// <param name="expectFound">Whether the record must be found.</param>
+        /// <param name="expectFound">Whether the content must be found.</param>
         /// <returns>Completion after the lookup assertion.</returns>
         [Theory]
         [InlineData(1, false)]
@@ -235,9 +234,9 @@ namespace MajDHTNetwork.Tests
             await using var holder = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(gateway.StartAsync(token), holder.StartAsync(token));
             using var source = new MemoryStream(Crypto.Random(512));
-            var record = await holder.PublishAsync("sybil/target", source, cancellationToken: token);
+            var manifest = await holder.PublishAsync(source, cancellationToken: token);
             await holder.JoinAsync(gateway.LocalPeer, token);
-            var fakes = CloserContacts(record.Key.RoutingId, holder.NodeId, 16, ClosedPort());
+            var fakes = CloserContacts(manifest.InfoHash, holder.NodeId, 16, ClosedPort());
             await using var sybil = new ScriptedPeer(IPAddress.Parse("127.0.0.5"));
             sybil.Script((packet, origin) => packet.Kind == (byte)Operation.Find ? ((byte)0, FindReply(fakes)) : ((byte)0, Array.Empty<byte>()));
             var clientOptions = Options(DHTTransport.Tcp);
@@ -248,7 +247,7 @@ namespace MajDHTNetwork.Tests
             await client.StartAsync(token);
             await client.JoinAsync(sybil.Peer, token);
             await client.JoinAsync(gateway.LocalPeer, token);
-            var resolved = await client.ResolveAsync(record.Key, token);
+            var resolved = await client.GetManifestAsync(manifest.InfoHash, token);
             Assert.Equal(expectFound, resolved != null);
         }
 
@@ -267,19 +266,13 @@ namespace MajDHTNetwork.Tests
             }
         }
 
-        /// <summary>Encodes a Find result without a record, with the given nearest peers and no providers.</summary>
+        /// <summary>Encodes a Find result with the given nearest nodes and no swarm peers.</summary>
         /// <param name="peers">The referred peers at the endpoints the referrer claims for them.</param>
         /// <returns>The result body.</returns>
         private static byte[] FindReply(IReadOnlyList<DHTPeer> peers)
         {
             using var body = new Wire();
-            body.Put(ReadOnlySpan<byte>.Empty);
-            body.PutLong(peers.Count);
-            foreach (var peer in peers)
-            {
-                peer.Write(body);
-            }
-            body.PutLong(0);
+            FindMessage.WriteResponse(body, peers, Array.Empty<DHTPeer>());
             return body.ToArray();
         }
 

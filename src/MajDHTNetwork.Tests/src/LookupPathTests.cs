@@ -44,7 +44,7 @@ namespace MajDHTNetwork.Tests
                 gate.TrySetResult(Answer());
             }
             var result = await walk;
-            Assert.Equal(4, result.Peers.Count);
+            Assert.Equal(4, result.Nodes.Count);
             Assert.Empty(path.Unanswered);
         }
 
@@ -61,7 +61,7 @@ namespace MajDHTNetwork.Tests
             var clock = Stopwatch.StartNew();
             var result = await path.RunAsync(timeout.Token);
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), "Silent nodes must not hold the path until their request timeout.");
-            Assert.Equal(alive, Assert.Single(result.Peers).NodeId);
+            Assert.Equal(alive, Assert.Single(result.Nodes).NodeId);
             Assert.Equal(4, path.Unanswered.Count);
             silent.SetResult(null);
         }
@@ -80,7 +80,25 @@ namespace MajDHTNetwork.Tests
             await Task.Delay(s_silenceLimit + s_silenceLimit, timeout.Token);
             Assert.False(walk.IsCompleted);
             late.SetResult(Answer(referred));
-            Assert.Equal(2, (await walk).Peers.Count);
+            Assert.Equal(2, (await walk).Nodes.Count);
+        }
+
+        /// <summary>Collects the swarm peers of every answer once and never queries them as nodes.</summary>
+        /// <returns>Completion of the path.</returns>
+        [Fact]
+        public async Task SwarmPeersOfAllAnswersAreCollected()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var nodes = Peers(2);
+            var swarm = Peers(3);
+            var path = Path(nodes, 1, query =>
+            {
+                var named = query.Peer.NodeId == nodes[0].NodeId ? swarm.GetRange(0, 2) : swarm.GetRange(1, 2);
+                return Task.FromResult<LookupResult?>(new LookupResult(new List<DHTPeer>(), named));
+            });
+            var result = await path.RunAsync(timeout.Token);
+            Assert.Equal(3, result.Peers.Count);
+            Assert.Equal(2, result.Nodes.Count);
         }
 
         /// <summary>Abandons the pending queries of a cancelled path.</summary>
@@ -151,7 +169,7 @@ namespace MajDHTNetwork.Tests
         /// <returns>The answer.</returns>
         private static LookupResult Answer(params DHTPeer[] peers)
         {
-            return new LookupResult(new List<DHTPeer>(peers), null, new List<DHTPeer>());
+            return new LookupResult(new List<DHTPeer>(peers), new List<DHTPeer>());
         }
 
         /// <summary>Counts the entries of a list shared with query callbacks.</summary>

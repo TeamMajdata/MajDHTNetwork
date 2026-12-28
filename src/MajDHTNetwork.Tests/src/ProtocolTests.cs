@@ -67,24 +67,22 @@ namespace MajDHTNetwork.Tests
                 "A failed authentication must zero the ciphertext region instead of leaving partial plaintext.");
             var forged = message.Seal(new DHTIdentity(), recipient);
             Assert.ThrowsAny<CryptographicException>(() => Packet.Open(remote, forged));
-            foreach (var kind in new byte[] { 0, 5, 10 })
+            foreach (var kind in new byte[] { 0, 9, 10 })
             {
                 var unassigned = new Packet(sender, Crypto.Random(16), kind, Array.Empty<byte>()).Seal(identity, recipient);
                 Assert.ThrowsAny<InvalidDataException>(() => Packet.Open(remote, unassigned));
             }
         }
 
-        /// <summary>Rejects oversized wire fields, unspecified listen addresses and invalid key names.</summary>
+        /// <summary>Rejects oversized wire fields, and unspecified listen addresses.</summary>
         [Fact]
         public void MalformedWireLengthsAndPublicInputsAreRejected()
         {
-            var identity = new DHTIdentity();
             using var badLength = new Wire();
             badLength.PutLong(long.MaxValue);
             using var reader = new Wire(badLength.ToArray());
             Assert.ThrowsAny<InvalidDataException>(() => reader.Bytes(64));
             Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { ListenAddresses = new List<IPAddress> { IPAddress.Any, IPAddress.IPv6Any, IPAddress.Loopback } }.Snapshot());
-            Assert.ThrowsAny<ArgumentException>(() => new DHTKey(identity.NodeId, "bad\nname"));
         }
     }
 }

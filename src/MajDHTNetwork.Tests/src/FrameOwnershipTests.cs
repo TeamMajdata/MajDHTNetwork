@@ -45,18 +45,18 @@ namespace MajDHTNetwork.Tests
             await downloader.JoinAsync(provider.LocalPeer, token);
             var input = Crypto.Random((BlockSize * BlockCount) - 1000);
             using var source = new MemoryStream(input);
-            var record = await provider.PublishAsync("ownership/blocks", source, cancellationToken: token);
-            Assert.Equal(BlockCount, record.BlockCount);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
+            Assert.Equal(BlockCount, manifest.BlockCount);
             using var destination = new MemoryStream();
-            await downloader.DownloadAsync(record, destination, record.FileHash, token);
+            await downloader.DownloadAsync(manifest.InfoHash, destination, token);
             var read = new List<ReadOnlyMemory<byte>>();
-            for (var index = 0; index < record.BlockCount; index++)
+            for (var index = 0; index < manifest.BlockCount; index++)
             {
-                read.Add(await downloader.ReadBlockAsync(record, provider.LocalPeer, index, cancellationToken: token));
+                read.Add(await downloader.ReadBlockAsync(manifest, provider.LocalPeer, index, cancellationToken: token));
             }
             ChurnPool();
             Assert.True(BytesEqual(input, destination.ToArray()), "The destination must hold the bytes written while the frames were alive.");
-            for (var index = 0; index < record.BlockCount; index++)
+            for (var index = 0; index < manifest.BlockCount; index++)
             {
                 var expected = input.AsMemory(index * BlockSize, Math.Min(BlockSize, input.Length - (index * BlockSize)));
                 var stored = await store.GetAsync(Crypto.Hex(MerkleTree.Leaf(expected.Span)), token);

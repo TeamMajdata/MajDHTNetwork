@@ -90,22 +90,22 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(first.StartAsync(token), second.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(40 * 1024);
             using var source = new MemoryStream(content);
-            var record = await first.PublishAsync("concurrent/file", source, cancellationToken: token);
+            var manifest = await first.PublishAsync(source, cancellationToken: token);
             await second.JoinAsync(first.LocalPeer, token);
             using (var copy = new MemoryStream())
             {
-                await second.DownloadAsync(record, copy, record.FileHash, token);
+                await second.DownloadAsync(manifest.InfoHash, copy, token);
             }
             await client.JoinAsync(first.LocalPeer, token);
-            Assert.Equal(2, (await client.FindProvidersAsync(record.FileHash, token)).Count);
+            Assert.Equal(2, (await client.FindPeersAsync(manifest.InfoHash, token)).Count);
             tracker.Reset();
             firstStore.Reset();
             secondStore.Reset();
             using var destination = new MemoryStream();
-            await client.DownloadAsync(record, destination, record.FileHash, token);
+            await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(BytesEqual(content, destination.ToArray()), "The concurrent download must deliver the verified file in order.");
             Assert.True(firstStore.Reads > 0 && secondStore.Reads > 0, "Both providers must serve blocks.");
-            Assert.True(firstStore.Reads + secondStore.Reads >= record.BlockCount, "Every block must be read from a provider.");
+            Assert.True(firstStore.Reads + secondStore.Reads >= manifest.BlockCount, "Every block must be read from a provider.");
             Assert.True(firstStore.PeakReads <= 2 && secondStore.PeakReads <= 2, "No provider may exceed the per-peer request limit.");
             Assert.True(tracker.Peak >= 2, "Blocks must be requested concurrently.");
         }

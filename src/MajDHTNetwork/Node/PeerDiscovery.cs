@@ -13,7 +13,7 @@ using MajDHTNetwork.Transport;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Joins the network and runs iterative lookups for peers, records and providers over disjoint paths.</summary>
+    /// <summary>Joins the network and runs iterative lookups for nodes and swarm peers over disjoint paths.</summary>
     internal sealed class PeerDiscovery
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
@@ -22,8 +22,8 @@ namespace MajDHTNetwork.Node
         private readonly HelloClient _hello;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
-        /// <summary>The signed records, provider claims and local content trees.</summary>
-        private readonly ContentIndex _index;
+        /// <summary>The peers that announced content to this node.</summary>
+        private readonly SwarmIndex _swarms;
         /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The authenticated requests to peers.</summary>
@@ -39,17 +39,17 @@ namespace MajDHTNetwork.Node
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="hello">The requests for contacts of which only an endpoint is known.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
-        /// <param name="index">The signed records, provider claims and local content trees.</param>
+        /// <param name="swarms">The peers that announced content to this node.</param>
         /// <param name="assistants">The registrations with Traversal nodes.</param>
         /// <param name="requests">The authenticated requests to peers.</param>
         /// <param name="slots">The exchanges reserved for lookups.</param>
-        internal PeerDiscovery(NodeContext context, HelloClient hello, PeerDirectory peers, ContentIndex index, AssistantClient assistants,
+        internal PeerDiscovery(NodeContext context, HelloClient hello, PeerDirectory peers, SwarmIndex swarms, AssistantClient assistants,
             RequestClient requests, LookupSlots slots)
         {
             _context = context;
             _hello = hello;
             _peers = peers;
-            _index = index;
+            _swarms = swarms;
             _assistants = assistants;
             _requests = requests;
             _slots = slots;
@@ -84,7 +84,7 @@ namespace MajDHTNetwork.Node
             {
                 throw new IOException("No bootstrap endpoint answered.", last);
             }
-            await LookupAsync(0, _context.NodeId, cancellation.Token).ConfigureAwait(false);
+            await LookupAsync(FindMode.Nodes, _context.NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Bootstrap and neighbor discovery completed.");
             return joined;
         }
@@ -104,7 +104,7 @@ namespace MajDHTNetwork.Node
             using var cancellation = _context.OperationCancellation(cancellationToken);
             var peer = await _hello.HelloAsync(NetworkScope.CopyEndpoint(endpoint), first, cancellation.Token).ConfigureAwait(false);
             await _assistants.RegisterBootstrapAssistantAsync(peer, cancellation.Token).ConfigureAwait(false);
-            await LookupAsync(0, _context.NodeId, cancellation.Token).ConfigureAwait(false);
+            await LookupAsync(FindMode.Nodes, _context.NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Peer added and neighbor discovery completed.");
             return peer;
         }
@@ -125,7 +125,7 @@ namespace MajDHTNetwork.Node
             using var cancellation = _context.OperationCancellation(cancellationToken);
             using var pong = await _requests.RequestAsync(bootstrap, Operation.Ping, Array.Empty<byte>(), cancellation.Token).ConfigureAwait(false);
             await _assistants.RegisterBootstrapAssistantAsync(bootstrap, cancellation.Token).ConfigureAwait(false);
-            await LookupAsync(0, _context.NodeId, cancellation.Token).ConfigureAwait(false);
+            await LookupAsync(FindMode.Nodes, _context.NodeId, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Bootstrap authentication and neighbor discovery completed.");
         }
 
@@ -159,49 +159,31 @@ namespace MajDHTNetwork.Node
         {
             Crypto.ParseHash(routingId);
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            var result = await LookupAsync(0, routingId, cancellation.Token).ConfigureAwait(false);
+            var result = await LookupAsync(FindMode.Nodes, routingId, cancellation.Token).ConfigureAwait(false);
+            return result.Nodes.AsReadOnly();
+        }
+
+        /// <inheritdoc cref="MajDHTNode.FindPeersAsync(string, CancellationToken)" />
+        internal async Task<IReadOnlyList<DHTPeer>> FindPeersAsync(string infoHash, CancellationToken cancellationToken)
+        {
+            Crypto.ParseHash(infoHash);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
+            var result = await LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
             return result.Peers.AsReadOnly();
-        }
-
-        /// <inheritdoc cref="MajDHTNode.ResolveAsync(DHTKey, CancellationToken)" />
-        internal async Task<DHTRecord?> ResolveAsync(DHTKey key, CancellationToken cancellationToken)
-        {
-            if (!key.IsValid)
-            {
-                throw new ArgumentException("An initialized publisher-scoped key is required.", nameof(key));
-            }
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            var result = await LookupAsync(1, key.ToString(), cancellation.Token).ConfigureAwait(false);
-            if (result.Record != null)
-            {
-                _index.CacheRecord(result.Record, null);
-            }
-            return result.Record;
-        }
-
-        /// <inheritdoc cref="MajDHTNode.FindProvidersAsync(string, CancellationToken)" />
-        internal async Task<IReadOnlyList<DHTPeer>> FindProvidersAsync(string fileHash, CancellationToken cancellationToken)
-        {
-            Crypto.ParseHash(fileHash);
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            var result = await LookupAsync(2, fileHash, cancellation.Token).ConfigureAwait(false);
-            return result.Providers.AsReadOnly();
         }
 
         /// <summary>
         /// Runs <see cref="DHTNodeOptions.DisjointLookupPaths"/> independent iterative lookups whose queried node sets never
-        /// overlap, then merges their results, so that Sybil nodes capturing one path cannot hide a record or provider that an
-        /// honest path reaches.
+        /// overlap, then merges their results, so that Sybil nodes capturing one path cannot hide a peer that an honest path
+        /// reaches.
         /// </summary>
-        /// <param name="mode">Zero for neighbors, one for a key, or two for content providers.</param>
-        /// <param name="target">The routing identifier or canonical key.</param>
+        /// <param name="mode">Whether to look for nodes only or for swarm peers as well.</param>
+        /// <param name="target">The routing identifier or infohash.</param>
         /// <param name="cancellationToken">The lookup lifetime.</param>
-        /// <returns>The discovered peers, record and provider set.</returns>
-        /// <exception cref="InvalidDataException">A publisher signed conflicting content at the same revision.</exception>
-        internal async Task<LookupResult> LookupAsync(byte mode, string target, CancellationToken cancellationToken)
+        /// <returns>The nearest nodes and, in random order, the other peers of the swarm.</returns>
+        internal async Task<LookupResult> LookupAsync(FindMode mode, string target, CancellationToken cancellationToken)
         {
-            var routingId = mode == 1 ? DHTKey.Parse(target).RoutingId : target;
-            var seeds = _peers.RoutedPeers(routingId, _context.Options.BucketSize);
+            var seeds = _peers.RoutedPeers(target, _context.Options.BucketSize);
             var pathCount = Math.Max(1, Math.Min(_context.Options.DisjointLookupPaths, seeds.Count));
             var pathSeeds = new List<DHTPeer>[pathCount];
             for (var path = 0; path < pathCount; path++)
@@ -213,7 +195,7 @@ namespace MajDHTNetwork.Node
             {
                 pathSeeds[index % pathCount].Add(seeds[index]);
             }
-            var plan = new LookupPlan(_context.Options, _context.NodeId, routingId, pathCount, _slots.SilenceLimit);
+            var plan = new LookupPlan(_context.Options, _context.NodeId, target, pathCount, _slots.SilenceLimit);
             var paths = new LookupPath[pathCount];
             var walks = new Task<LookupResult>[pathCount];
             for (var path = 0; path < pathCount; path++)
@@ -233,48 +215,41 @@ namespace MajDHTNetwork.Node
                     KeepStragglers(path.Unanswered);
                 }
             }
-            DHTRecord? best = null;
-            var closest = new Dictionary<string, DHTPeer>();
-            var providers = new Dictionary<string, DHTPeer>();
-            if (mode == 1)
+            var nodes = new Dictionary<string, DHTPeer>(StringComparer.Ordinal);
+            var peers = new Dictionary<string, DHTPeer>(StringComparer.Ordinal);
+            if (mode == FindMode.Peers)
             {
-                best = _index.FindLiveRecord(target);
-            }
-            if (mode == 2)
-            {
-                foreach (var peer in _index.LocalProviders(target))
+                foreach (var peer in _swarms.Peers(target, SwarmIndex.MaxPeersPerSwarm))
                 {
-                    providers[peer.NodeId] = peer;
+                    peers[peer.NodeId] = peer;
                 }
             }
             foreach (var result in results)
             {
-                if (result.Record != null)
+                foreach (var node in result.Nodes)
                 {
-                    best = ContentIndex.Newer(best, result.Record);
+                    nodes[node.NodeId] = node;
                 }
                 foreach (var peer in result.Peers)
                 {
-                    closest[peer.NodeId] = peer;
-                }
-                foreach (var provider in result.Providers)
-                {
-                    providers[provider.NodeId] = provider;
+                    peers[peer.NodeId] = peer;
                 }
             }
-            var closestList = new List<DHTPeer>(closest.Values);
-            XorDistanceComparer.Sort(closestList, routingId);
-            if (closestList.Count > _context.Options.BucketSize)
+            peers.Remove(_context.NodeId);
+            var nearest = new List<DHTPeer>(nodes.Values);
+            XorDistanceComparer.Sort(nearest, target);
+            if (nearest.Count > _context.Options.BucketSize)
             {
-                closestList.RemoveRange(_context.Options.BucketSize, closestList.Count - _context.Options.BucketSize);
+                nearest.RemoveRange(_context.Options.BucketSize, nearest.Count - _context.Options.BucketSize);
             }
-            var providerList = new List<DHTPeer>(providers.Values);
-            XorDistanceComparer.Sort(providerList, routingId);
-            if (providerList.Count > 16)
+            // A random order keeps peers with chosen identifiers from being preferred when the list is cut.
+            var swarm = new List<DHTPeer>(peers.Values);
+            Crypto.Shuffle(swarm);
+            if (swarm.Count > SwarmIndex.MaxPeersPerSwarm)
             {
-                providerList.RemoveRange(16, providerList.Count - 16);
+                swarm.RemoveRange(SwarmIndex.MaxPeersPerSwarm, swarm.Count - SwarmIndex.MaxPeersPerSwarm);
             }
-            return new LookupResult(closestList, best, providerList);
+            return new LookupResult(nearest, swarm);
         }
 
         /// <summary>Lists the queries that outlived their lookups for shutdown draining.</summary>
@@ -318,9 +293,9 @@ namespace MajDHTNetwork.Node
         /// <summary>Asks one node of a lookup once an exchange is free, and reports a node that did not answer usefully.</summary>
         /// <param name="query">The query, whose silence is measured from the moment it is sent.</param>
         /// <param name="mode">The lookup mode.</param>
-        /// <param name="target">The canonical lookup target.</param>
+        /// <param name="target">The lookup target.</param>
         /// <returns>The validated response, or null for an unusable node or an abandoned query.</returns>
-        private async Task<LookupResult?> AskAsync(LookupQuery query, byte mode, string target)
+        private async Task<LookupResult?> AskAsync(LookupQuery query, FindMode mode, string target)
         {
             try
             {
@@ -351,35 +326,27 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Performs one authenticated lookup and validates all signed returned values.</summary>
+        /// <summary>Performs one authenticated lookup and validates all returned contacts.</summary>
         /// <param name="peer">The queried node.</param>
         /// <param name="mode">The lookup mode.</param>
-        /// <param name="target">The canonical lookup target.</param>
+        /// <param name="target">The lookup target.</param>
         /// <param name="cancellationToken">The query lifetime.</param>
         /// <returns>The validated response.</returns>
         /// <exception cref="IOException">The node did not answer.</exception>
-        /// <exception cref="InvalidDataException">The node answered with unrelated or invalid values.</exception>
-        private async Task<LookupResult> QueryAsync(DHTPeer peer, byte mode, string target, CancellationToken cancellationToken)
+        /// <exception cref="InvalidDataException">The node answered with invalid values.</exception>
+        private async Task<LookupResult> QueryAsync(DHTPeer peer, FindMode mode, string target, CancellationToken cancellationToken)
         {
             using var body = new Wire();
-            FindMessage.WriteRequest(body, (FindMode)mode, target);
+            FindMessage.WriteRequest(body, mode, target);
             using var response = await _requests.RequestAsync(peer, Operation.Find, body.WrittenMemory, cancellationToken, RequestRouting.DirectOnly)
                 .ConfigureAwait(false);
             using var reader = new Wire(response.Bytes);
             var found = FindMessage.ReadResponse(reader);
-            var record = found.Record;
-            var peers = found.Peers;
-            peers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
-            AttachResponderEndpoints(peers, peer);
-            var providers = found.Providers;
-            providers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
-            AttachResponderEndpoints(providers, peer);
-            if (record != null && (mode != 1 || record.Key.ToString() != target || record.Length > _context.Options.MaxFileSize))
-            {
-                throw new InvalidDataException("Lookup returned a record for an unrelated key or excessive size.");
-            }
-            var isCurrent = record != null && _index.IsCurrentRevision(record);
-            return new LookupResult(peers, isCurrent ? record : null, providers);
+            found.Nodes.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
+            AttachResponderEndpoints(found.Nodes, peer);
+            found.Peers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
+            AttachResponderEndpoints(found.Peers, peer);
+            return new LookupResult(found.Nodes, found.Peers);
         }
 
         /// <summary>

@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.ExceptionServices;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -13,7 +12,7 @@ using MajDHTNetwork.Protocol;
 namespace MajDHTNetwork.Node
 {
     /// <summary>
-    /// Downloads the blocks of one file from several providers concurrently and writes them in order.
+    /// Downloads the blocks of one content from several providers concurrently and writes them in order.
     /// </summary>
     /// <remarks>
     /// Up to <see cref="DHTNodeOptions.MaxConcurrentBlockRequests"/> workers each lease the lowest pending block inside a
@@ -26,11 +25,9 @@ namespace MajDHTNetwork.Node
         /// <summary>The authenticated block transfers and storage.</summary>
         private readonly BlockDownloader _downloads;
         /// <summary>The trusted manifest.</summary>
-        private readonly DHTRecord _record;
+        private readonly DHTManifest _manifest;
         /// <summary>The caller-owned destination stream.</summary>
         private readonly Stream _destination;
-        /// <summary>The caller-owned whole-file digest, appended in block order.</summary>
-        private readonly IncrementalHash _digest;
         /// <summary>The caller-owned Merkle leaf list, appended in block order.</summary>
         private readonly Wire _leaves;
         /// <summary>The providers and their per-download counters.</summary>
@@ -43,7 +40,7 @@ namespace MajDHTNetwork.Node
         private readonly Dictionary<int, HashSet<string>> _attempted = new Dictionary<int, HashSet<string>>();
         /// <summary>The verified blocks waiting to be written in order, each still holding its provider's response frame.</summary>
         private readonly Dictionary<int, OwnedMemory> _completed = new Dictionary<int, OwnedMemory>();
-        /// <summary>Serializes ordered writes to the digest, leaves, store and destination.</summary>
+        /// <summary>Serializes ordered writes to the leaves, store and destination.</summary>
         private readonly SemaphoreSlim _writer = new SemaphoreSlim(1, 1);
         /// <summary>Cancels every worker on failure or caller cancellation.</summary>
         private readonly CancellationTokenSource _cancellation;
@@ -62,19 +59,17 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Prepares a download.</summary>
         /// <param name="downloads">The authenticated block transfers and storage.</param>
-        /// <param name="record">The trusted manifest.</param>
+        /// <param name="manifest">The trusted manifest.</param>
         /// <param name="providers">The distinct candidate providers.</param>
         /// <param name="destination">The caller-owned destination stream.</param>
-        /// <param name="digest">The caller-owned whole-file digest.</param>
         /// <param name="leaves">The caller-owned Merkle leaf list.</param>
         /// <param name="cancellationToken">The operation lifetime.</param>
-        internal BlockDownload(BlockDownloader downloads, DHTRecord record, IReadOnlyList<DHTPeer> providers, Stream destination,
-            IncrementalHash digest, Wire leaves, CancellationToken cancellationToken)
+        internal BlockDownload(BlockDownloader downloads, DHTManifest manifest, IReadOnlyList<DHTPeer> providers, Stream destination,
+            Wire leaves, CancellationToken cancellationToken)
         {
             _downloads = downloads;
-            _record = record;
+            _manifest = manifest;
             _destination = destination;
-            _digest = digest;
             _leaves = leaves;
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _window = downloads.Context.Options.MaxConcurrentBlockRequests * 2;
@@ -97,7 +92,7 @@ namespace MajDHTNetwork.Node
         /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
         internal async Task RunAsync()
         {
-            var workers = new Task[Math.Min(_downloads.Context.Options.MaxConcurrentBlockRequests, _record.BlockCount)];
+            var workers = new Task[Math.Min(_downloads.Context.Options.MaxConcurrentBlockRequests, _manifest.BlockCount)];
             for (var index = 0; index < workers.Length; index++)
             {
                 workers[index] = WorkAsync();
@@ -108,7 +103,7 @@ namespace MajDHTNetwork.Node
                 ExceptionDispatchInfo.Capture(_failure).Throw();
             }
             _cancellation.Token.ThrowIfCancellationRequested();
-            if (_nextToWrite != _record.BlockCount)
+            if (_nextToWrite != _manifest.BlockCount)
             {
                 throw new IOException("The download ended before every block was written.");
             }
@@ -133,7 +128,7 @@ namespace MajDHTNetwork.Node
                     try
                     {
                         // The manifest and index were validated once by DownloadAsync, whose lifetime this token links.
-                        bytes = await _downloads.ReadBlockCoreAsync(_record, lease.Value.Provider.Peer, lease.Value.Index, token)
+                        bytes = await _downloads.ReadBlockCoreAsync(_manifest, lease.Value.Provider.Peer, lease.Value.Index, token)
                             .ConfigureAwait(false);
                     }
                     catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
@@ -171,7 +166,7 @@ namespace MajDHTNetwork.Node
                 lock (_gate)
                 {
                     _cancellation.Token.ThrowIfCancellationRequested();
-                    if (_returned.Count == 0 && _nextToLease >= _record.BlockCount)
+                    if (_returned.Count == 0 && _nextToLease >= _manifest.BlockCount)
                     {
                         return null;
                     }
@@ -189,7 +184,7 @@ namespace MajDHTNetwork.Node
                             return LeaseLocked(index, provider);
                         }
                     }
-                    if (_nextToLease < _record.BlockCount && _nextToLease < limit)
+                    if (_nextToLease < _manifest.BlockCount && _nextToLease < limit)
                     {
                         var provider = ChooseProviderLocked(_nextToLease);
                         if (provider != null)
@@ -312,7 +307,7 @@ namespace MajDHTNetwork.Node
         }
 
         /// <summary>
-        /// Writes every consecutive completed block to the digest, leaves, store and destination, releasing each block's
+        /// Writes every consecutive completed block to the leaves, store and destination, releasing each block's
         /// response frame once the store has copied the block and the destination has received it.
         /// </summary>
         /// <returns>Completion after no further consecutive block is available.</returns>
@@ -336,7 +331,6 @@ namespace MajDHTNetwork.Node
                     }
                     using (block)
                     {
-                        _digest.AppendData(block.Bytes.Span);
                         var leafId = MerkleTree.AppendLeaf(_leaves, block.Bytes.Span);
                         await _downloads.StoreBlockAsync(leafId, block.Bytes, token).ConfigureAwait(false);
                         await _destination.WriteAsync(block.Bytes, token).ConfigureAwait(false);

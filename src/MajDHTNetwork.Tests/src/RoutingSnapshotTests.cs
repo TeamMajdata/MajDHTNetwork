@@ -43,8 +43,8 @@ namespace MajDHTNetwork.Tests
             Assert.Contains(known, peer => peer.NodeId == second.NodeId);
             // The restored contacts make the node a usable participant without any bootstrap endpoint.
             using var source = new MemoryStream(Crypto.Random(3000));
-            var record = await second.PublishAsync("snapshot/content", source, cancellationToken: token);
-            Assert.NotNull(await restored.ResolveAsync(record.Key, token));
+            var manifest = await second.PublishAsync(source, cancellationToken: token);
+            Assert.NotNull(await restored.GetManifestAsync(manifest.InfoHash, token));
             // An unstarted node exports an empty table, which restores nothing and changes nothing.
             await using var unstarted = new MajDHTNode(Options(transport));
             Assert.Equal(0, await restored.RestoreRoutingTableAsync(unstarted.ExportRoutingTable(), token));

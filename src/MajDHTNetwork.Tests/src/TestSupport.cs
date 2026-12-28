@@ -35,6 +35,25 @@ namespace MajDHTNetwork.Tests
             };
         }
 
+        /// <summary>Describes content without publishing it.</summary>
+        /// <param name="content">The complete content.</param>
+        /// <param name="blockSize">The block size.</param>
+        /// <returns>The manifest and the Merkle tree of the content.</returns>
+        internal static (DHTManifest Manifest, MerkleTree Tree) Describe(ReadOnlySpan<byte> content, int blockSize)
+        {
+            using var leaves = new Wire();
+            var offset = 0;
+            do
+            {
+                var length = Math.Min(blockSize, content.Length - offset);
+                MerkleTree.AppendLeaf(leaves, content.Slice(offset, length));
+                offset += length;
+            }
+            while (offset < content.Length);
+            var tree = new MerkleTree(leaves.WrittenSpan);
+            return (new DHTManifest(content.Length, blockSize, tree.Root), tree);
+        }
+
         /// <summary>Compares byte sequences without text encoding.</summary>
         /// <param name="a">The first sequence.</param>
         /// <param name="b">The second sequence.</param>

@@ -11,8 +11,8 @@ using static MajDHTNetwork.Tests.TestSupport;
 namespace MajDHTNetwork.Tests
 {
     /// <summary>
-    /// Checks registering content from persisted Merkle leaves instead of reading it: resuming a publisher's own files and
-    /// another publisher's copies after a restart, and the checks that keep the leaves consistent with the signed record.
+    /// Checks serving content from persisted Merkle leaves instead of reading it: resuming files after a restart, and the
+    /// checks that keep the leaves consistent with the manifest.
     /// </summary>
     public sealed class LeafImportTests
     {
@@ -22,36 +22,36 @@ namespace MajDHTNetwork.Tests
         /// <summary>Resumes serving a file after a restart from its persisted leaves and the blocks kept by the content store.</summary>
         /// <returns>Completion after the resumed file was downloaded.</returns>
         [Fact]
-        public async Task ImportFromLeavesResumesServingAfterARestart()
+        public async Task PublishFromLeavesResumesServingAfterARestart()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             var identity = new DHTIdentity();
             var store = new MemoryDHTContentStore();
             var content = Crypto.Random((BlockSize * 2) + 17);
-            DHTRecord record;
+            DHTManifest manifest;
             await using (var publisher = new MajDHTNode(Options(DHTTransport.Tcp), identity, store))
             {
                 await publisher.StartAsync(token);
-                record = await publisher.PublishAsync("songs/resumed", new MemoryStream(content), cancellationToken: token);
+                manifest = await publisher.PublishAsync(new MemoryStream(content), cancellationToken: token);
             }
             // The restarted node keeps its identity and block store but no registration, so it re-registers from the persisted leaves.
             await using var restarted = new MajDHTNode(Options(DHTTransport.Tcp), identity, store);
             await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(restarted.StartAsync(token), reader.StartAsync(token));
             await reader.JoinAsync(restarted.LocalPeer, token);
-            await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, restarted.LocalPeer, 0, cancellationToken: token));
-            Assert.True(await restarted.ImportContentAsync(record, LeavesOf(content), token) > 0, "The import must announce the restarted node as a provider.");
-            Assert.True(BytesEqual(content.AsMemory(BlockSize * 2), await reader.ReadBlockAsync(record, restarted.LocalPeer, 2, cancellationToken: token)));
+            await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(manifest, restarted.LocalPeer, 0, cancellationToken: token));
+            Assert.True(await restarted.PublishAsync(manifest, LeavesOf(content), token) > 0, "Publishing must announce the restarted node.");
+            Assert.True(BytesEqual(content.AsMemory(BlockSize * 2), await reader.ReadBlockAsync(manifest, restarted.LocalPeer, 2, cancellationToken: token)));
             using var destination = new MemoryStream();
-            await reader.DownloadAsync(record.Key, destination, record.FileHash, token);
+            await reader.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(BytesEqual(content, destination.ToArray()));
         }
 
         /// <summary>Accepts leaves without checking the stored blocks, so a missing block fails only the requests for it.</summary>
         /// <returns>Completion after the served and the refused block reads.</returns>
         [Fact]
-        public async Task ImportFromLeavesLeavesMissingBlocksToLaterRequests()
+        public async Task PublishFromLeavesLeavesMissingBlocksToLaterRequests()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
@@ -63,19 +63,19 @@ namespace MajDHTNetwork.Tests
             await mirror.JoinAsync(publisher.LocalPeer, token);
             await reader.JoinAsync(publisher.LocalPeer, token);
             var content = Crypto.Random(BlockSize + 1);
-            var record = await publisher.PublishAsync("songs/half-stored", new MemoryStream(content), cancellationToken: token);
-            // Only the first block is in the mirror's store; the import still registers the complete tree of another publisher's record.
+            var manifest = await publisher.PublishAsync(new MemoryStream(content), cancellationToken: token);
+            // Only the first block is in the mirror's store; publishing from leaves still registers the complete tree.
             await mirrorStore.PutAsync(Crypto.Hex(MerkleTree.Leaf(content.AsSpan(0, BlockSize))), content.AsMemory(0, BlockSize), token);
-            Assert.True(await mirror.ImportContentAsync(record, LeavesOf(content), token) > 0, "The import must announce the mirror as a provider.");
-            Assert.True(publisher.StopProviding(record.FileHash));
-            Assert.True(BytesEqual(content.AsMemory(0, BlockSize), await reader.ReadBlockAsync(record, mirror.LocalPeer, 0, cancellationToken: token)));
-            await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, mirror.LocalPeer, 1, cancellationToken: token));
+            Assert.True(await mirror.PublishAsync(manifest, LeavesOf(content), token) > 0, "Publishing must announce the mirror.");
+            Assert.True(publisher.StopProviding(manifest.InfoHash));
+            Assert.True(BytesEqual(content.AsMemory(0, BlockSize), await reader.ReadBlockAsync(manifest, mirror.LocalPeer, 0, cancellationToken: token)));
+            await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(manifest, mirror.LocalPeer, 1, cancellationToken: token));
         }
 
-        /// <summary>Rejects leaves that do not reproduce the signed block count or Merkle root, and malformed arguments.</summary>
-        /// <returns>Completion after every rejected import.</returns>
+        /// <summary>Rejects leaves that do not reproduce the block count or Merkle root of the manifest, and malformed arguments.</summary>
+        /// <returns>Completion after every rejected call.</returns>
         [Fact]
-        public async Task ImportFromLeavesRejectsLeavesThatDifferFromTheRecord()
+        public async Task PublishFromLeavesRejectsLeavesThatDifferFromTheManifest()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
@@ -86,29 +86,27 @@ namespace MajDHTNetwork.Tests
             await mirror.JoinAsync(publisher.LocalPeer, token);
             await reader.JoinAsync(publisher.LocalPeer, token);
             var content = Crypto.Random((BlockSize * 2) + 17);
-            var record = await publisher.PublishAsync("songs/checked", new MemoryStream(content), cancellationToken: token);
+            var manifest = await publisher.PublishAsync(new MemoryStream(content), cancellationToken: token);
             var leaves = LeavesOf(content);
             var altered = (byte[])leaves.Clone();
             altered[40] ^= 1;
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.ImportContentAsync(record, altered, token));
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.ImportContentAsync(record, leaves.AsMemory(0, 64), token));
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.PublishAsync(manifest, altered, token));
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.PublishAsync(manifest, leaves.AsMemory(0, 64), token));
             var longer = new byte[leaves.Length + 32];
             leaves.CopyTo(longer, 0);
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.ImportContentAsync(record, longer, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => mirror.ImportContentAsync(record, Array.Empty<byte>(), token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => mirror.ImportContentAsync(record, leaves.AsMemory(0, 33), token));
-            var withdrawal = DHTRecord.CreateWithdrawal(new DHTIdentity(), "songs/withdrawn", 2, DateTimeOffset.UtcNow.AddHours(1));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => mirror.ImportContentAsync(withdrawal, leaves, token));
-            await Assert.ThrowsAnyAsync<ArgumentNullException>(() => mirror.ImportContentAsync(null!, leaves, token));
-            // No rejected import registered anything, and the correct leaves still import afterwards.
-            await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, mirror.LocalPeer, 0, cancellationToken: token));
-            Assert.True(await mirror.ImportContentAsync(record, leaves, token) > 0, "Correct leaves must import after rejected ones.");
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.PublishAsync(manifest, longer, token));
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.PublishAsync(manifest, Array.Empty<byte>(), token));
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.PublishAsync(manifest, leaves.AsMemory(0, 33), token));
+            await Assert.ThrowsAnyAsync<ArgumentNullException>(() => mirror.PublishAsync(null!, leaves, token));
+            // No rejected call registered anything, and the correct leaves are still accepted afterwards.
+            await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(manifest, mirror.LocalPeer, 0, cancellationToken: token));
+            Assert.True(await mirror.PublishAsync(manifest, leaves, token) > 0, "Correct leaves must be accepted after rejected ones.");
         }
 
-        /// <summary>Refuses expired records, records beyond the leaf quota and imports that would overfill the local Merkle metadata.</summary>
-        /// <returns>Completion after the refused imports.</returns>
+        /// <summary>Refuses content beyond the leaf quota and content that would overfill the local Merkle metadata.</summary>
+        /// <returns>Completion after the refused calls.</returns>
         [Fact]
-        public async Task ImportFromLeavesRespectsExpiryAndTheLeafQuota()
+        public async Task PublishFromLeavesRespectsTheLeafQuota()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
@@ -118,82 +116,15 @@ namespace MajDHTNetwork.Tests
             await using var limited = new MajDHTNode(limitedOptions);
             await Task.WhenAll(publisher.StartAsync(token), limited.StartAsync(token));
             await limited.JoinAsync(publisher.LocalPeer, token);
-            var small = Crypto.Random(100);
-            var expiring = DHTRecord.Create(new DHTIdentity(), "songs/expiring", Crypto.Hex(Crypto.Hash(small)), new MerkleTree(LeavesOf(small)).Root,
-                small.Length, BlockSize, 1, DateTimeOffset.UtcNow.AddSeconds(2));
-            while (!expiring.IsExpired)
-            {
-                await Task.Delay(100, token);
-            }
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => limited.ImportContentAsync(expiring, LeavesOf(small), token));
             var large = Crypto.Random((BlockSize * 3) + 1);
-            var fourBlocks = await publisher.PublishAsync("songs/four-blocks", new MemoryStream(large), cancellationToken: token);
-            await Assert.ThrowsAnyAsync<InvalidDataException>(() => limited.ImportContentAsync(fourBlocks, LeavesOf(large), token));
+            var fourBlocks = await publisher.PublishAsync(new MemoryStream(large), cancellationToken: token);
+            await Assert.ThrowsAnyAsync<InvalidDataException>(() => limited.PublishAsync(fourBlocks, LeavesOf(large), token));
             var first = Crypto.Random(BlockSize * 2);
             var second = Crypto.Random(BlockSize * 2);
-            var firstRecord = await publisher.PublishAsync("songs/first-pair", new MemoryStream(first), cancellationToken: token);
-            var secondRecord = await publisher.PublishAsync("songs/second-pair", new MemoryStream(second), cancellationToken: token);
-            Assert.True(await limited.ImportContentAsync(firstRecord, LeavesOf(first), token) > 0, "Two leaves must fit a quota of three.");
-            await Assert.ThrowsAnyAsync<IOException>(() => limited.ImportContentAsync(secondRecord, LeavesOf(second), token));
-        }
-
-        /// <summary>Signs a new revision for already stored blocks from their persisted leaves, hash and length, without reading them.</summary>
-        /// <returns>Completion after the renewed publication was downloaded.</returns>
-        [Fact]
-        public async Task PublishFromLeavesSignsANewRevisionWithoutReadingTheContent()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var token = deadline.Token;
-            var identity = new DHTIdentity();
-            var store = new MemoryDHTContentStore();
-            var content = Crypto.Random((BlockSize * 2) + 17);
-            DHTRecord original;
-            await using (var publisher = new MajDHTNode(Options(DHTTransport.Tcp), identity, store))
-            {
-                await publisher.StartAsync(token);
-                original = await publisher.PublishAsync("songs/renewed", new MemoryStream(content), cancellationToken: token);
-            }
-            await using var restarted = new MajDHTNode(Options(DHTTransport.Tcp), identity, store);
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
-            await Task.WhenAll(restarted.StartAsync(token), reader.StartAsync(token));
-            await reader.JoinAsync(restarted.LocalPeer, token);
-            var renewed = await restarted.PublishAsync("songs/renewed", LeavesOf(content), original.FileHash, content.Length, 2, token);
-            Assert.Equal(2, renewed.Revision);
-            Assert.True(renewed.Key.Equals(original.Key) && renewed.SameContent(original), "The renewed record must bind the same key to the same content.");
-            var resolved = await reader.ResolveAsync(original.Key, token);
-            Assert.True(resolved != null && resolved.Revision == 2, "Peers must see the renewed revision.");
-            using var destination = new MemoryStream();
-            await reader.DownloadAsync(renewed, destination, original.FileHash, token);
-            Assert.True(BytesEqual(content, destination.ToArray()));
-        }
-
-        /// <summary>Rejects publications from leaves whose arguments disagree with each other or exceed configured limits.</summary>
-        /// <returns>Completion after every rejected publication.</returns>
-        [Fact]
-        public async Task PublishFromLeavesRejectsInconsistentArgumentsAndLimits()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var token = deadline.Token;
-            var limitedOptions = Options(DHTTransport.Tcp);
-            limitedOptions.MaxLocalLeaves = 2;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
-            await using var limited = new MajDHTNode(limitedOptions);
-            await Task.WhenAll(publisher.StartAsync(token), limited.StartAsync(token));
-            var content = Crypto.Random((BlockSize * 2) + 17);
-            var hash = Crypto.Hex(Crypto.Hash(content));
-            var leaves = LeavesOf(content);
-            var record = await publisher.PublishAsync("songs/from-leaves", leaves, hash, content.Length, cancellationToken: token);
-            Assert.Equal(1, record.Revision);
-            Assert.Equal(3, record.BlockCount);
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/from-leaves", leaves, hash, content.Length, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/short", leaves, hash, BlockSize * 2, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/long", leaves, hash, (BlockSize * 3) + 1, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/negative", leaves, hash, -1, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/huge", leaves, hash, 2L * 1024 * 1024 * 1024, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/bad-hash", leaves, "not a hash", content.Length, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/torn", leaves.AsMemory(0, 33), hash, content.Length, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/empty", Array.Empty<byte>(), hash, content.Length, 1, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => limited.PublishAsync("songs/too-many", leaves, hash, content.Length, 1, token));
+            var firstPair = await publisher.PublishAsync(new MemoryStream(first), cancellationToken: token);
+            var secondPair = await publisher.PublishAsync(new MemoryStream(second), cancellationToken: token);
+            Assert.True(await limited.PublishAsync(firstPair, LeavesOf(first), token) > 0, "Two leaves must fit a quota of three.");
+            await Assert.ThrowsAnyAsync<IOException>(() => limited.PublishAsync(secondPair, LeavesOf(second), token));
         }
 
         /// <summary>Computes the leaves of content at the test block size, as an application persisting them next to its files would.</summary>

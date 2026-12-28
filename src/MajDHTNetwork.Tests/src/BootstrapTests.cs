@@ -140,7 +140,7 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(AddressFamily.InterNetworkV6, endpoints[1].Address.AddressFamily);
             var content = Crypto.Random(20000);
             using var source = new MemoryStream(content);
-            var record = await server.PublishAsync("dual-stack", source, cancellationToken: token);
+            var manifest = await server.PublishAsync(source, cancellationToken: token);
             foreach (var endpoint in endpoints)
             {
                 var clientOptions = Options(transport);
@@ -151,7 +151,7 @@ namespace MajDHTNetwork.Tests
                 await client.StartAsync(token);
                 Assert.Equal(1, await client.BootstrapAsync(token));
                 using var destination = new MemoryStream();
-                await client.DownloadAsync(record.Key, destination, record.FileHash, token);
+                await client.DownloadAsync(manifest.InfoHash, destination, token);
                 Assert.True(BytesEqual(content, destination.ToArray()), "Each address family must deliver the verified file.");
             }
         }

@@ -154,6 +154,29 @@ namespace MajDHTNetwork.Protocol
             Crypto.HexTo(digest, Reserve(digest.Length * 2));
         }
 
+        /// <summary>Writes the 32 raw digest bytes of a lowercase identifier with a length prefix.</summary>
+        /// <param name="identifier">The 64-digit lowercase identifier.</param>
+        /// <exception cref="ArgumentException">The identifier is invalid.</exception>
+        public void PutDigest(string identifier)
+        {
+            Span<byte> digest = stackalloc byte[Crypto.DigestLength];
+            Crypto.ParseHash(identifier, digest);
+            Put(digest);
+        }
+
+        /// <summary>Reads a digest written by <see cref="PutDigest"/>.</summary>
+        /// <returns>The lowercase identifier.</returns>
+        /// <exception cref="InvalidDataException">The value is not exactly 32 bytes long or truncated.</exception>
+        public string Digest()
+        {
+            var digest = Bytes(Crypto.DigestLength);
+            if (digest.Length != Crypto.DigestLength)
+            {
+                throw new InvalidDataException("Invalid protocol digest length.");
+            }
+            return Crypto.Hex(digest.Span);
+        }
+
         /// <summary>Reads a length-prefixed value and compares it with an expected canonical label without decoding text.</summary>
         /// <param name="expected">The expected label bytes.</param>
         /// <returns>Whether the value equals the label.</returns>

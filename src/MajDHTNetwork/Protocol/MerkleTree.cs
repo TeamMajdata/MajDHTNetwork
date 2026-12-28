@@ -108,16 +108,16 @@ namespace MajDHTNetwork.Protocol
             return Crypto.Hex(_nodes.AsSpan(index * 32, 32));
         }
 
-        /// <summary>Writes an authentication path directly into an operation buffer.</summary>
+        /// <summary>Writes an authentication path directly into an operation buffer as one length-prefixed run of sibling digests.</summary>
         /// <param name="writer">The operation writer.</param>
         /// <param name="index">The block index.</param>
         public void WriteProof(Wire writer, int index)
         {
-            writer.PutLong(_offsets.Length - 1);
+            writer.PutLong((_offsets.Length - 1) * 32);
             var width = Count;
             for (var level = 0; level < _offsets.Length - 1; level++)
             {
-                writer.Put(_nodes.AsSpan(_offsets[level] + (Math.Min(index ^ 1, width - 1) * 32), 32));
+                writer.PutRaw(_nodes.AsSpan(_offsets[level] + (Math.Min(index ^ 1, width - 1) * 32), 32));
                 index /= 2;
                 width = (width + 1) / 2;
             }
@@ -139,26 +139,26 @@ namespace MajDHTNetwork.Protocol
             return proof;
         }
 
-        /// <summary>Checks exact signed block geometry before content hashing.</summary>
-        /// <param name="record">The signed manifest.</param>
+        /// <summary>Checks exact block geometry before content hashing.</summary>
+        /// <param name="manifest">The manifest.</param>
         /// <param name="index">The block index.</param>
         /// <param name="length">The returned block length.</param>
-        private static void CheckGeometry(DHTRecord record, int index, int length)
+        /// <exception cref="InvalidDataException">The index or length differs from the manifest.</exception>
+        private static void CheckGeometry(DHTManifest manifest, int index, int length)
         {
-            if (index < 0 || index >= record.BlockCount
-                || length != (int)Math.Min(record.BlockSize, record.Length - ((long)index * record.BlockSize)))
+            if (index < 0 || index >= manifest.BlockCount || length != manifest.BlockLength(index))
             {
-                throw new InvalidDataException("Block geometry differs from the signed manifest.");
+                throw new InvalidDataException("Block geometry differs from the manifest.");
             }
         }
 
         /// <summary>Reauthenticates a local block against the already verified immutable tree.</summary>
-        /// <param name="record">The signed geometry.</param>
+        /// <param name="manifest">The content geometry.</param>
         /// <param name="index">The block index.</param>
         /// <param name="bytes">The stored block.</param>
-        public void VerifyLocal(DHTRecord record, int index, ReadOnlySpan<byte> bytes)
+        public void VerifyLocal(DHTManifest manifest, int index, ReadOnlySpan<byte> bytes)
         {
-            CheckGeometry(record, index, bytes.Length);
+            CheckGeometry(manifest, index, bytes.Length);
             Span<byte> digest = stackalloc byte[32];
             Leaf(bytes, digest);
             if (!CryptographicOperations.FixedTimeEquals(digest, _nodes.AsSpan(index * 32, 32)))
@@ -168,16 +168,16 @@ namespace MajDHTNetwork.Protocol
         }
 
         /// <summary>Authenticates exact block length, position and a contiguous proof without intermediate digest arrays.</summary>
-        /// <param name="record">The signed manifest.</param>
+        /// <param name="manifest">The trusted manifest.</param>
         /// <param name="index">The requested block index.</param>
         /// <param name="bytes">The raw block.</param>
         /// <param name="proof">Packed 32-byte sibling digests.</param>
         /// <exception cref="InvalidDataException">The geometry, proof or content is invalid.</exception>
-        public static void Verify(DHTRecord record, int index, ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> proof)
+        public static void Verify(DHTManifest manifest, int index, ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> proof)
         {
-            CheckGeometry(record, index, bytes.Length);
+            CheckGeometry(manifest, index, bytes.Length);
             var levels = 0;
-            for (var count = record.BlockCount; count > 1; count = (count + 1) / 2)
+            for (var count = manifest.BlockCount; count > 1; count = (count + 1) / 2)
             {
                 levels++;
             }
@@ -201,7 +201,7 @@ namespace MajDHTNetwork.Protocol
                 }
                 index /= 2;
             }
-            Crypto.ParseHash(record.MerkleRoot, expected);
+            Crypto.ParseHash(manifest.MerkleRoot, expected);
             if (!CryptographicOperations.FixedTimeEquals(digest, expected))
             {
                 throw new InvalidDataException("Block Merkle authentication failed.");

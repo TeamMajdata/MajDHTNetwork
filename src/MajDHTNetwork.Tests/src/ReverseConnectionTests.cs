@@ -40,17 +40,17 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(40001);
             using var source = new MemoryStream(content);
-            var record = await provider.PublishAsync("reverse/provider", source, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
             DHTPeer hidden;
             using var file = new MemoryStream();
             await using (await SymmetricNatObserver.StartAsync(provider, transport, token))
             {
                 hidden = new DHTPeer(provider.LocalContact, Array.Empty<DHTEndpoint>());
-                file.Write((await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token)).Span);
+                file.Write((await client.ReadBlockAsync(manifest, hidden, 0, cancellationToken: token)).Span);
             }
-            for (var index = 1; index < record.BlockCount; index++)
+            for (var index = 1; index < manifest.BlockCount; index++)
             {
-                file.Write((await client.ReadBlockAsync(record, hidden, index, cancellationToken: token)).Span);
+                file.Write((await client.ReadBlockAsync(manifest, hidden, index, cancellationToken: token)).Span);
             }
             Assert.True(TestSupport.BytesEqual(content, file.ToArray()), "The reverse connection must deliver the verified file.");
         }
@@ -86,7 +86,7 @@ namespace MajDHTNetwork.Tests
             await reversed.PunchObserved.Task.WaitAsync(token);
             await traversal.StopAsync();
             var hidden = new DHTPeer(introduced.Peer.Contact, Array.Empty<DHTEndpoint>());
-            var block = await ReadOnceConfirmedAsync(target, introduced.Record, hidden, token);
+            var block = await ReadOnceConfirmedAsync(target, introduced.Manifest, hidden, token);
             Assert.Equal(introduced.Content, block.ToArray());
         }
 
@@ -110,7 +110,7 @@ namespace MajDHTNetwork.Tests
             await declining.PunchObserved.Task.WaitAsync(token);
             await traversal.StopAsync();
             var hidden = new DHTPeer(introduced.Peer.Contact, Array.Empty<DHTEndpoint>());
-            await Assert.ThrowsAnyAsync<IOException>(() => target.ReadBlockAsync(introduced.Record, hidden, 0, cancellationToken: token));
+            await Assert.ThrowsAnyAsync<IOException>(() => target.ReadBlockAsync(introduced.Manifest, hidden, 0, cancellationToken: token));
         }
 
         /// <summary>Tolerates only another port of the introduced address, and never records such a source without confirmation.</summary>
@@ -186,19 +186,19 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Reads the first block, retrying while the confirmation that records the route is still completing.</summary>
         /// <param name="reader">The reading node.</param>
-        /// <param name="record">The signed manifest.</param>
+        /// <param name="manifest">The manifest.</param>
         /// <param name="provider">The provider without a known endpoint.</param>
         /// <param name="token">The test deadline.</param>
         /// <returns>The verified block.</returns>
         /// <exception cref="OperationCanceledException">The deadline expired before the route was usable.</exception>
-        private static async Task<ReadOnlyMemory<byte>> ReadOnceConfirmedAsync(MajDHTNode reader, DHTRecord record, DHTPeer provider,
+        private static async Task<ReadOnlyMemory<byte>> ReadOnceConfirmedAsync(MajDHTNode reader, DHTManifest manifest, DHTPeer provider,
             CancellationToken token)
         {
             while (true)
             {
                 try
                 {
-                    return await reader.ReadBlockAsync(record, provider, 0, cancellationToken: token);
+                    return await reader.ReadBlockAsync(manifest, provider, 0, cancellationToken: token);
                 }
                 catch (IOException)
                 {

@@ -48,7 +48,7 @@ namespace MajDHTNetwork.Tests
             var forger = new DHTIdentity();
             var hint = new DHTTraversalNode(NodeHash(), victim.Peer.Endpoints);
             var forged = new DHTPeer(DHTContact.Create(forger, new[] { hint }), Array.Empty<DHTEndpoint>());
-            await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(ForgedRecord(forger), forged, 0, cancellationToken: token));
+            await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(UnservedManifest(), forged, 0, cancellationToken: token));
             Assert.Equal(1, victim.Received(Operation.Hello));
             Assert.Equal(0, victim.Received(Operation.Traversal));
         }
@@ -71,7 +71,7 @@ namespace MajDHTNetwork.Tests
             var forged = new DHTPeer(DHTContact.Create(forger, new[] { DHTTraversalNode.FromPeer(traversal.LocalPeer)! }),
                 Array.Empty<DHTEndpoint>());
             var started = DateTimeOffset.UtcNow;
-            await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(ForgedRecord(forger), forged, 0, cancellationToken: token));
+            await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(UnservedManifest(), forged, 0, cancellationToken: token));
             Assert.True(DateTimeOffset.UtcNow - started < TimeSpan.FromSeconds(10), "The failed introduction must not stall the request.");
         }
 
@@ -90,18 +90,18 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(first.StartAsync(token), second.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(12 * 1024);
             using var source = new MemoryStream(content);
-            var record = await first.PublishAsync("failover/file", source, cancellationToken: token);
+            var manifest = await first.PublishAsync(source, cancellationToken: token);
             await second.JoinAsync(first.LocalPeer, token);
             using (var copy = new MemoryStream())
             {
-                await second.DownloadAsync(record, copy, record.FileHash, token);
+                await second.DownloadAsync(manifest.InfoHash, copy, token);
             }
             await client.JoinAsync(first.LocalPeer, token);
-            var providers = await client.FindProvidersAsync(record.FileHash, token);
+            var providers = await client.FindPeersAsync(manifest.InfoHash, token);
             Assert.Equal(2, providers.Count);
             await second.StopAsync();
             using var destination = new MemoryStream();
-            await client.DownloadAsync(record, destination, record.FileHash, token);
+            await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(BytesEqual(content, destination.ToArray()), "The remaining provider must deliver the verified file.");
             var offline = client.GetPeerStatistics(second.NodeId);
             Assert.NotNull(offline);
@@ -122,14 +122,11 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<ArgumentException>(() => new DHTTraversalNode(NodeHash(), endpoints));
         }
 
-        /// <summary>Creates a valid record for content that nobody serves.</summary>
-        /// <param name="publisher">The signing identity.</param>
-        /// <returns>The record.</returns>
-        private static DHTRecord ForgedRecord(DHTIdentity publisher)
+        /// <summary>Creates a valid manifest for content that nobody serves.</summary>
+        /// <returns>The manifest.</returns>
+        private static DHTManifest UnservedManifest()
         {
-            var content = new byte[] { 1, 2, 3 };
-            return DHTRecord.Create(publisher, "forged", Crypto.Hex(Crypto.Hash(content)), Crypto.Hex(MerkleTree.Leaf(content)),
-                content.Length, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
+            return Describe(new byte[] { 1, 2, 3 }, 1024).Manifest;
         }
 
         /// <summary>Creates fast single-transport TCP options bound to one loopback host.</summary>

@@ -218,11 +218,10 @@ namespace MajDHTNetwork.Protocol
             var nonce = reader.Bytes(Crypto.NonceLength);
             reader.End();
             var operation = (Operation)(kind & 0x7f);
-            var isDataOperation = operation >= Operation.Ping && operation <= Operation.Block;
-            var isControlOperation = operation >= Operation.Traversal && operation <= Operation.Hello;
+            var isKnownOperation = operation >= Operation.Ping && operation <= Operation.Hello;
             var hasValidLengths = publicKey.Length == Crypto.AgreementKeyLength && nonce.Length == Crypto.NonceLength
                 && cipher.Length >= Crypto.TagLength;
-            if (!Crypto.IsHash(recipient.Span) || !(isDataOperation || isControlOperation) || !hasValidLengths)
+            if (!Crypto.IsHash(recipient.Span) || !isKnownOperation || !hasValidLengths)
             {
                 throw new InvalidDataException("Invalid envelope header.");
             }

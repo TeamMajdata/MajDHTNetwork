@@ -13,26 +13,6 @@ namespace MajDHTNetwork.Tests
     /// <summary>Exercises the public operation codecs that a custom node implementation builds on.</summary>
     public sealed class ProtocolMessageTests
     {
-        /// <summary>Creates a signed record and its Merkle tree for content.</summary>
-        /// <param name="identity">The publisher.</param>
-        /// <param name="content">The file bytes.</param>
-        /// <param name="blockSize">The block size.</param>
-        /// <returns>The record and tree.</returns>
-        private static (DHTRecord Record, MerkleTree Tree) Publish(DHTIdentity identity, byte[] content, int blockSize)
-        {
-            using var leaves = new Wire();
-            var blockCount = Math.Max(1, (content.Length + blockSize - 1) / blockSize);
-            for (var index = 0; index < blockCount; index++)
-            {
-                var offset = index * blockSize;
-                MerkleTree.AppendLeaf(leaves, content.AsSpan(offset, Math.Min(blockSize, content.Length - offset)));
-            }
-            var tree = new MerkleTree(leaves.WrittenSpan);
-            var record = DHTRecord.Create(identity, "codec/content", Crypto.Hex(Crypto.Hash(content)), tree.Root, content.Length, blockSize, 1,
-                DateTimeOffset.UtcNow.AddHours(1));
-            return (record, tree);
-        }
-
         /// <summary>Wraps a status byte and result and reads them back, rejecting rejections and malformed framing.</summary>
         [Fact]
         public void ResponseStatusFramesResultsAndRejections()
@@ -92,16 +72,13 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<InvalidDataException>(() => PeerList.Read(repeatedReader));
         }
 
-        /// <summary>Round-trips every Find mode and result shape and rejects unknown modes.</summary>
+        /// <summary>Round-trips both Find modes and result lists and rejects unknown modes and malformed targets.</summary>
         [Fact]
         public void FindMessagesRoundTrip()
         {
-            var identity = new DHTIdentity();
-            var (record, _) = Publish(identity, Crypto.Random(100), 1024);
-            var peer = DHTPeer.Create(identity, IPAddress.Loopback, 2000, 0);
-            foreach (var mode in new[] { FindMode.Nodes, FindMode.Record, FindMode.Providers })
+            foreach (var mode in new[] { FindMode.Nodes, FindMode.Peers })
             {
-                var target = mode == FindMode.Record ? record.Key.ToString() : NodeHash();
+                var target = NodeHash();
                 using var request = new Wire();
                 FindMessage.WriteRequest(request, mode, target);
                 using var reader = new Wire(request.WrittenMemory);
@@ -110,58 +87,84 @@ namespace MajDHTNetwork.Tests
                 Assert.Equal(target, decoded.Target);
             }
             using var unknown = new Wire();
-            unknown.PutByte(3);
-            unknown.PutText(NodeHash());
+            unknown.PutByte(2);
+            unknown.PutDigest(NodeHash());
             using var unknownReader = new Wire(unknown.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => FindMessage.ReadRequest(unknownReader));
+            using var text = new Wire();
+            text.PutByte((byte)FindMode.Nodes);
+            text.PutText(NodeHash());
+            using var textReader = new Wire(text.WrittenMemory);
+            Assert.ThrowsAny<InvalidDataException>(() => FindMessage.ReadRequest(textReader));
+            var node = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 2000, 0);
+            var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 2001, 0);
             using var response = new Wire();
-            FindMessage.WriteResponse(response, record, new[] { peer }, new[] { peer });
+            FindMessage.WriteResponse(response, new[] { node }, new[] { peer });
             using var responseReader = new Wire(response.WrittenMemory);
             var result = FindMessage.ReadResponse(responseReader);
-            Assert.True(result.Record != null && result.Record.Key.Equals(record.Key), "The record must round trip.");
-            Assert.True(result.Peers.Count == 1 && result.Providers.Count == 1 && result.Peers[0].NodeId == peer.NodeId
-                && result.Providers[0].SameEndpoints(peer), "Peers must round trip with their observed endpoints.");
-            using var empty = new Wire();
-            FindMessage.WriteResponse(empty, null, Array.Empty<DHTPeer>(), Array.Empty<DHTPeer>());
-            using var emptyReader = new Wire(empty.WrittenMemory);
-            var none = FindMessage.ReadResponse(emptyReader);
-            Assert.True(none.Record == null && none.Peers.Count == 0 && none.Providers.Count == 0, "An empty result must round trip.");
+            Assert.Equal(node.NodeId, Assert.Single(result.Nodes).NodeId);
+            Assert.True(Assert.Single(result.Peers).SameEndpoints(peer), "Peers must round trip with their observed endpoints.");
         }
 
-        /// <summary>Round-trips Store and Block requests and authenticates Block results against the requester's record.</summary>
+        /// <summary>Round-trips Announce and Have requests and authenticates a Have result against the requested infohash.</summary>
         [Fact]
-        public void StoreAndBlockMessagesAuthenticateContent()
+        public void AnnounceAndHaveMessagesRoundTrip()
         {
-            var identity = new DHTIdentity();
+            var manifest = Describe(Crypto.Random(2500), 1024).Manifest;
+            using var announce = new Wire();
+            AnnounceMessage.WriteRequest(announce, manifest.InfoHash);
+            using var announceReader = new Wire(announce.WrittenMemory);
+            Assert.Equal(manifest.InfoHash, AnnounceMessage.ReadRequest(announceReader));
+            using var have = new Wire();
+            HaveMessage.WriteRequest(have, manifest.InfoHash);
+            have.PutByte(0);
+            using var trailing = new Wire(have.WrittenMemory);
+            Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadRequest(trailing));
+            var blocks = new Bitfield(manifest.BlockCount);
+            blocks.Set(1, true);
+            using var response = new Wire();
+            HaveMessage.WriteResponse(response, manifest, blocks);
+            using var reader = new Wire(response.WrittenMemory);
+            var result = HaveMessage.ReadResponse(reader, manifest.InfoHash);
+            Assert.Equal(manifest.InfoHash, result.Manifest.InfoHash);
+            Assert.True(result.Blocks.HeldCount == 1 && result.Blocks.Has(1), "The bitfield must round trip.");
+            using var otherReader = new Wire(response.WrittenMemory);
+            Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(otherReader, NodeHash()));
+            using var mismatched = new Wire();
+            HaveMessage.WriteResponse(mismatched, manifest, new Bitfield(9));
+            using var mismatchedReader = new Wire(mismatched.WrittenMemory);
+            Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(mismatchedReader, manifest.InfoHash));
+        }
+
+        /// <summary>Round-trips Block requests and authenticates Block results against the requester's manifest.</summary>
+        [Fact]
+        public void BlockMessagesAuthenticateContent()
+        {
             var content = Crypto.Random(2500);
-            var (record, tree) = Publish(identity, content, 1024);
-            using var store = new Wire();
-            StoreMessage.WriteRequest(store, record);
-            using var storeReader = new Wire(store.WrittenMemory);
-            Assert.True(StoreMessage.ReadRequest(storeReader).Key.Equals(record.Key), "A stored record must round trip.");
+            var (manifest, tree) = Describe(content, 1024);
             using var request = new Wire();
-            BlockMessage.WriteRequest(request, record, 2);
+            BlockMessage.WriteRequest(request, manifest.InfoHash, 2);
             using var requestReader = new Wire(request.WrittenMemory);
             var decoded = BlockMessage.ReadRequest(requestReader);
-            Assert.True(decoded.Index == 2 && decoded.Record.FileHash == record.FileHash, "A block request must round trip.");
+            Assert.True(decoded.Index == 2 && decoded.InfoHash == manifest.InfoHash, "A block request must round trip.");
             using var outOfRange = new Wire();
-            BlockMessage.WriteRequest(outOfRange, record, record.BlockCount);
+            BlockMessage.WriteRequest(outOfRange, manifest.InfoHash, DHTManifest.MaxBlocks);
             using var outOfRangeReader = new Wire(outOfRange.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadRequest(outOfRangeReader));
-            Assert.ThrowsAny<ArgumentOutOfRangeException>(() => new BlockRequest(record, -1));
+            Assert.ThrowsAny<ArgumentOutOfRangeException>(() => new BlockRequest(manifest.InfoHash, -1));
             var last = content.AsSpan(2048).ToArray();
             using var response = new Wire();
             BlockMessage.WriteResponse(response, last, tree, 2);
             using var responseReader = new Wire(response.WrittenMemory);
-            Assert.True(BytesEqual(BlockMessage.ReadResponse(responseReader, record, 2), last), "A verified block must round trip.");
+            Assert.True(BytesEqual(BlockMessage.ReadResponse(responseReader, manifest, 2), last), "A verified block must round trip.");
             using var wrongIndex = new Wire(response.WrittenMemory);
-            Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(wrongIndex, record, 1));
+            Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(wrongIndex, manifest, 1));
             var changed = (byte[])last.Clone();
             changed[0] ^= 1;
             using var tampered = new Wire();
             BlockMessage.WriteResponse(tampered, changed, tree, 2);
             using var tamperedReader = new Wire(tampered.WrittenMemory);
-            Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(tamperedReader, record, 2));
+            Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(tamperedReader, manifest, 2));
         }
 
         /// <summary>Round-trips observed endpoints and Punch tickets, rejecting wildcard addresses and wrong lengths.</summary>

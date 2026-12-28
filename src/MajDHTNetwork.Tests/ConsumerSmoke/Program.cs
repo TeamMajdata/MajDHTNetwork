@@ -35,38 +35,38 @@ namespace MajDHTNetwork.Tests.PackageConsumer
             await consumer.BootstrapAsync().ConfigureAwait(false);
             var content = Encoding.UTF8.GetBytes("External package consumer verified content.");
             using var source = new MemoryStream(content);
-            var record = await provider.PublishAsync("package-smoke", source).ConfigureAwait(false);
+            var manifest = await provider.PublishAsync(source).ConfigureAwait(false);
             using var destination = new MemoryStream();
-            await consumer.DownloadAsync(record.Key, destination, record.FileHash).ConfigureAwait(false);
+            await consumer.DownloadAsync(manifest.InfoHash, destination).ConfigureAwait(false);
             if (!destination.ToArray().AsSpan().SequenceEqual(content))
             {
                 throw new InvalidOperationException("External consumer content mismatch.");
             }
-            VerifySpanApi(identity, record);
-            VerifyProtocolApi(identity, record);
+            VerifySpanApi(identity, manifest);
+            VerifyProtocolApi(identity, manifest);
             Console.WriteLine("PASS external consumer using " + typeof(MajDHTNode).Assembly.GetName().Name);
         }
 
         /// <summary>Checks that the protocol API a custom node builds on is public: envelopes, codecs and the response wrapper.</summary>
         /// <param name="identity">The consumer identity.</param>
-        /// <param name="record">The verified publication.</param>
-        private static void VerifyProtocolApi(DHTIdentity identity, DHTRecord record)
+        /// <param name="manifest">The manifest of the verified publication.</param>
+        private static void VerifyProtocolApi(DHTIdentity identity, DHTManifest manifest)
         {
             var self = DHTPeer.Create(identity, IPAddress.Loopback, 1, 0);
             using var body = new Wire();
-            FindMessage.WriteRequest(body, FindMode.Record, record.Key.ToString());
+            FindMessage.WriteRequest(body, FindMode.Peers, manifest.InfoHash);
             var request = new Packet(self, Crypto.Random(Packet.RequestIdLength), (byte)Operation.Find, body.WrittenMemory);
             var opened = Packet.Open(identity, request.Seal(identity, self));
             using var reader = new Wire(opened.Body);
             var find = FindMessage.ReadRequest(reader);
             using var result = new Wire();
-            FindMessage.WriteResponse(result, record, new[] { self }, Array.Empty<DHTPeer>());
+            FindMessage.WriteResponse(result, Array.Empty<DHTPeer>(), new[] { self });
             using var response = new Wire();
             ResponseStatus.WriteSuccess(response, result.WrittenSpan);
             using var resultReader = new Wire(ResponseStatus.ReadResult(response.WrittenMemory));
             var found = FindMessage.ReadResponse(resultReader);
-            var isExpectedRequest = find.Mode == FindMode.Record && opened.Sender.NodeId == identity.NodeId;
-            var isExpectedResult = found.Record != null && found.Record.Key.Equals(record.Key) && found.Peers.Count == 1;
+            var isExpectedRequest = find.Mode == FindMode.Peers && opened.Sender.NodeId == identity.NodeId;
+            var isExpectedResult = found.Peers.Count == 1 && found.Peers[0].NodeId == identity.NodeId;
             if (!isExpectedRequest || !isExpectedResult)
             {
                 throw new InvalidOperationException("Packaged protocol API mismatch.");
@@ -75,8 +75,8 @@ namespace MajDHTNetwork.Tests.PackageConsumer
 
         /// <summary>Checks public span exports and root namespace resolution from the artifact.</summary>
         /// <param name="identity">The consumer identity.</param>
-        /// <param name="record">The verified publication.</param>
-        private static void VerifySpanApi(DHTIdentity identity, DHTRecord record)
+        /// <param name="manifest">The manifest of the verified publication.</param>
+        private static void VerifySpanApi(DHTIdentity identity, DHTManifest manifest)
         {
             Span<byte> seed = stackalloc byte[32];
             identity.ExportSeed(seed);
@@ -84,9 +84,7 @@ namespace MajDHTNetwork.Tests.PackageConsumer
             {
                 throw new InvalidOperationException("Span identity round trip failed.");
             }
-            Span<byte> encoded = stackalloc byte[record.EncodedLength];
-            record.CopyTo(encoded);
-            if (!DHTRecord.Parse(encoded).Key.Equals(record.Key) || typeof(MajDHTNode).Namespace != "MajDHTNetwork")
+            if (DHTManifest.Parse(manifest.ToBytes()).InfoHash != manifest.InfoHash || typeof(MajDHTNode).Namespace != "MajDHTNetwork")
             {
                 throw new InvalidOperationException("Packaged public API mismatch.");
             }

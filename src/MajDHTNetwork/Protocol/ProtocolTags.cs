@@ -11,8 +11,8 @@ namespace MajDHTNetwork.Protocol
         public static readonly byte[] Envelope = Encoding.ASCII.GetBytes("MajDHT/2/envelope");
         /// <summary>The signed contact version label.</summary>
         public static readonly byte[] Contact = Encoding.ASCII.GetBytes("MajDHT/2/contact");
-        /// <summary>The signed record version label.</summary>
-        public static readonly byte[] Record = Encoding.ASCII.GetBytes("MajDHT/1/record");
+        /// <summary>The content manifest version label, which is part of every infohash.</summary>
+        public static readonly byte[] Manifest = Encoding.ASCII.GetBytes("MajDHT/2/manifest");
         /// <summary>The domain label that separates the agreement key from the signing seed.</summary>
         public static readonly byte[] IdentityAgreement = Encoding.ASCII.GetBytes("MajDHT/1/identity-agreement");
         /// <summary>The version label of an exported routing table, a local persistence format that never travels on the wire.</summary>

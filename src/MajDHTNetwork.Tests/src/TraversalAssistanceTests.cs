@@ -34,13 +34,13 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(ordinary.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(4000);
             using var source = new MemoryStream(content);
-            var record = await provider.PublishAsync("assisted", source, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
             await provider.JoinAsync(ordinary.LocalPeer, token);
             await client.JoinAsync(ordinary.LocalPeer, token);
             var hint = Assert.Single(provider.LocalContact.Hints);
             Assert.Equal(ordinary.NodeId, hint.NodeId);
             var hidden = new DHTPeer(provider.LocalContact, Array.Empty<DHTEndpoint>());
-            var block = await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token);
+            var block = await client.ReadBlockAsync(manifest, hidden, 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
         }
 

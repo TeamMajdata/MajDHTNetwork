@@ -90,8 +90,8 @@ namespace MajDHTNetwork.Tests
             await client.JoinAsync(traversal.LocalPeer, token);
             var content = Crypto.Random(4000);
             using var source = new MemoryStream(content);
-            var record = await provider.PublishAsync("custom/route", source, cancellationToken: token);
-            var block = await client.ReadBlockAsync(record, provider.LocalPeer, 0, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
+            var block = await client.ReadBlockAsync(manifest, provider.LocalPeer, 0, cancellationToken: token);
             Assert.True(BytesEqual(content, block), "The path punched through the selected Traversal node must deliver the verified block.");
             Assert.True(selector.TraversalSelections > 0, "The selector must have chosen the punched path.");
         }

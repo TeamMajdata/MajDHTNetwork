@@ -36,8 +36,8 @@ namespace MajDHTNetwork.Tests
             var rightBytes = Crypto.Random(35003);
             using var leftSource = new MemoryStream(leftBytes);
             using var rightSource = new MemoryStream(rightBytes);
-            var leftRecord = await left.PublishAsync("nat/left", leftSource, cancellationToken: token);
-            var rightRecord = await right.PublishAsync("nat/right", rightSource, cancellationToken: token);
+            var leftManifest = await left.PublishAsync(leftSource, cancellationToken: token);
+            var rightManifest = await right.PublishAsync(rightSource, cancellationToken: token);
             await left.JoinAsync(traversal.LocalPeer, token);
             await right.JoinAsync(traversal.LocalPeer, token);
             // Each side knows the other only at an address where nothing listens, so only the punched route can carry traffic.
@@ -47,19 +47,19 @@ namespace MajDHTNetwork.Tests
             await traversal.StopAsync();
             for (var round = 0; round < 3; round++)
             {
-                var index = round % leftRecord.BlockCount;
+                var index = round % leftManifest.BlockCount;
                 var reads = await Task.WhenAll(
-                    left.ReadBlockAsync(rightRecord, hiddenRight, index, cancellationToken: token),
-                    right.ReadBlockAsync(leftRecord, hiddenLeft, index, cancellationToken: token),
-                    left.ReadBlockAsync(rightRecord, hiddenRight, index, cancellationToken: token),
-                    right.ReadBlockAsync(leftRecord, hiddenLeft, index, cancellationToken: token));
-                AssertBlock(rightBytes, rightRecord.BlockSize, index, reads[0]);
-                AssertBlock(leftBytes, leftRecord.BlockSize, index, reads[1]);
-                AssertBlock(rightBytes, rightRecord.BlockSize, index, reads[2]);
-                AssertBlock(leftBytes, leftRecord.BlockSize, index, reads[3]);
+                    left.ReadBlockAsync(rightManifest, hiddenRight, index, cancellationToken: token),
+                    right.ReadBlockAsync(leftManifest, hiddenLeft, index, cancellationToken: token),
+                    left.ReadBlockAsync(rightManifest, hiddenRight, index, cancellationToken: token),
+                    right.ReadBlockAsync(leftManifest, hiddenLeft, index, cancellationToken: token));
+                AssertBlock(rightBytes, rightManifest.BlockSize, index, reads[0]);
+                AssertBlock(leftBytes, leftManifest.BlockSize, index, reads[1]);
+                AssertBlock(rightBytes, rightManifest.BlockSize, index, reads[2]);
+                AssertBlock(leftBytes, leftManifest.BlockSize, index, reads[3]);
             }
-            var leftFile = await ReadWholeFileAsync(left, rightRecord, hiddenRight, token);
-            var rightFile = await ReadWholeFileAsync(right, leftRecord, hiddenLeft, token);
+            var leftFile = await ReadWholeFileAsync(left, rightManifest, hiddenRight, token);
+            var rightFile = await ReadWholeFileAsync(right, leftManifest, hiddenLeft, token);
             Assert.Equal(rightBytes, leftFile);
             Assert.Equal(leftBytes, rightFile);
         }
@@ -88,12 +88,12 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(hinted.StartAsync(token), occupying.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(4000);
             using var source = new MemoryStream(content);
-            var record = await provider.PublishAsync("nat/private", source, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
             await provider.RegisterTraversalAsync(hinted.LocalPeer, token);
             await client.RegisterTraversalAsync(occupying.LocalPeer, token);
             var hidden = new DHTPeer(DHTContact.Create(identity, new[] { DHTTraversalNode.FromPeer(hinted.LocalPeer)! }),
                 Array.Empty<DHTEndpoint>());
-            var block = await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token);
+            var block = await client.ReadBlockAsync(manifest, hidden, 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
         }
 
@@ -113,12 +113,12 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(traversal.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(4000);
             using var source = new MemoryStream(content);
-            var record = await provider.PublishAsync("nat/stale", source, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
             var stale = Hidden(provider);
             Assert.Empty(stale.Hints);
             await provider.JoinAsync(traversal.LocalPeer, token);
             await client.JoinAsync(traversal.LocalPeer, token);
-            var block = await client.ReadBlockAsync(record, stale, 0, cancellationToken: token);
+            var block = await client.ReadBlockAsync(manifest, stale, 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
         }
 
@@ -131,18 +131,18 @@ namespace MajDHTNetwork.Tests
             return new DHTPeer(node.LocalContact, new[] { new DHTEndpoint(IPAddress.Parse("127.0.0.2"), listener.TcpPort, listener.UdpPort) });
         }
 
-        /// <summary>Reads every verified block of a record from one provider and concatenates them.</summary>
+        /// <summary>Reads every verified block of published content from one provider and concatenates them.</summary>
         /// <param name="reader">The reading node.</param>
-        /// <param name="record">The signed manifest.</param>
+        /// <param name="manifest">The manifest.</param>
         /// <param name="provider">The provider contact.</param>
         /// <param name="token">The test deadline.</param>
         /// <returns>The complete file.</returns>
-        private static async Task<byte[]> ReadWholeFileAsync(MajDHTNode reader, DHTRecord record, DHTPeer provider, CancellationToken token)
+        private static async Task<byte[]> ReadWholeFileAsync(MajDHTNode reader, DHTManifest manifest, DHTPeer provider, CancellationToken token)
         {
             using var file = new MemoryStream();
-            for (var index = 0; index < record.BlockCount; index++)
+            for (var index = 0; index < manifest.BlockCount; index++)
             {
-                var block = await reader.ReadBlockAsync(record, provider, index, cancellationToken: token);
+                var block = await reader.ReadBlockAsync(manifest, provider, index, cancellationToken: token);
                 file.Write(block.Span);
             }
             return file.ToArray();
@@ -166,7 +166,7 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(traversal.StartAsync(token), dual.StartAsync(token), tcpOnly.StartAsync(token));
             var content = Crypto.Random(2049);
             using var source = new MemoryStream(content);
-            var record = await dual.PublishAsync("nat/stale-udp", source, cancellationToken: token);
+            var manifest = await dual.PublishAsync(source, cancellationToken: token);
             // The Traversal node was observed at a UDP port where nothing listens; the TCP registration must still carry the session.
             var stale = DHTPeer.Create(traversalIdentity, IPAddress.Loopback, traversal.LocalPeer.TcpPort(), 1);
             await dual.RegisterTraversalAsync(stale, token);
@@ -175,7 +175,7 @@ namespace MajDHTNetwork.Tests
             Assert.True(await tcpOnly.TryPunchAsync(dual.LocalPeer, traversal.LocalPeer, DHTTransport.Tcp, token),
                 "The registration over the working transport must survive the failing refreshes of the stale one.");
             await traversal.StopAsync();
-            var block = await tcpOnly.ReadBlockAsync(record, Hidden(dual), 0, cancellationToken: token);
+            var block = await tcpOnly.ReadBlockAsync(manifest, Hidden(dual), 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
         }
 
@@ -379,12 +379,12 @@ namespace MajDHTNetwork.Tests
             AssertStatus(await substituted.ExchangeAsync(target.LocalPeer, Operation.Punch, ticket, token), 0);
             await substituted.PunchObserved.Task.WaitAsync(token);
             await relay.StopAsync();
-            var failure = await Xunit.Record.ExceptionAsync(() => target.ReadBlockAsync(introduced.Record, introduced.Peer, 0, cancellationToken: token));
+            var failure = await Xunit.Record.ExceptionAsync(() => target.ReadBlockAsync(introduced.Manifest, introduced.Peer, 0, cancellationToken: token));
             Assert.NotNull(failure);
             Assert.True(failure is IOException || failure is SocketException || failure is TimeoutException,
                 "An invalid ticket or endpoint must not install a route to the otherwise valid content provider.");
             var reachable = DHTPeer.Create(introduced.Identity, IPAddress.Loopback, introduced.Peer.TcpPort(), introduced.Peer.UdpPort());
-            var direct = await target.ReadBlockAsync(introduced.Record, reachable, 0, cancellationToken: token);
+            var direct = await target.ReadBlockAsync(introduced.Manifest, reachable, 0, cancellationToken: token);
             Assert.Equal(introduced.Content, direct.ToArray());
         }
 

@@ -9,7 +9,7 @@ using Xunit;
 namespace MajDHTNetwork.Tests
 {
     /// <summary>Checks that maintenance reannouncements yield replication slots to publications without starving.</summary>
-    public sealed class ReplicationGateTests
+    public sealed class AnnouncementGateTests
     {
         /// <summary>Gets a reannouncement deadline that no test reaches.</summary>
         private static long FarDeadline => Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 3600);
@@ -18,8 +18,8 @@ namespace MajDHTNetwork.Tests
         [Fact]
         public void GateRequiresASlotAndANonNegativeQuietPeriod()
         {
-            Assert.Throws<ArgumentOutOfRangeException>(() => new ReplicationGate(0, TimeSpan.Zero));
-            Assert.Throws<ArgumentOutOfRangeException>(() => new ReplicationGate(1, TimeSpan.FromTicks(-1)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new AnnouncementGate(0, TimeSpan.Zero));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new AnnouncementGate(1, TimeSpan.FromTicks(-1)));
         }
 
         /// <summary>
@@ -32,7 +32,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var gate = new ReplicationGate(2, TimeSpan.Zero);
+            var gate = new AnnouncementGate(2, TimeSpan.Zero);
             await gate.EnterAsync(true, token);
             var yielding = gate.YieldToPublicationsAsync(FarDeadline, token);
             Assert.False(yielding.IsCompleted, "A reannouncement must not start while a publication replicates.");
@@ -52,7 +52,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var gate = new ReplicationGate(1, TimeSpan.Zero);
+            var gate = new AnnouncementGate(1, TimeSpan.Zero);
             await gate.EnterAsync(false, token);
             var publication = gate.EnterAsync(true, token);
             Assert.False(publication.IsCompleted, "The only slot is held by a reannouncement.");
@@ -75,7 +75,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var gate = new ReplicationGate(1, TimeSpan.FromHours(1));
+            var gate = new AnnouncementGate(1, TimeSpan.FromHours(1));
             await gate.EnterAsync(true, token);
             gate.Exit(true);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -87,7 +87,7 @@ namespace MajDHTNetwork.Tests
             stop.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => yielding);
 
-            var shortGate = new ReplicationGate(1, TimeSpan.FromMilliseconds(200));
+            var shortGate = new AnnouncementGate(1, TimeSpan.FromMilliseconds(200));
             await shortGate.EnterAsync(true, token);
             var ended = Stopwatch.GetTimestamp();
             shortGate.Exit(true);
@@ -105,7 +105,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var gate = new ReplicationGate(2, TimeSpan.FromHours(1));
+            var gate = new AnnouncementGate(2, TimeSpan.FromHours(1));
             await gate.EnterAsync(true, token);
             Assert.True(gate.YieldToPublicationsAsync(Stopwatch.GetTimestamp(), token).IsCompleted,
                 "A reannouncement past its deadline must not yield.");
@@ -127,7 +127,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var gate = new ReplicationGate(1, TimeSpan.Zero);
+            var gate = new AnnouncementGate(1, TimeSpan.Zero);
             await gate.EnterAsync(false, token);
             using var cancel = new CancellationTokenSource();
             var publication = gate.EnterAsync(true, cancel.Token);

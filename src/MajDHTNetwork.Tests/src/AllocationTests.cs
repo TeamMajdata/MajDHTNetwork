@@ -156,14 +156,14 @@ namespace MajDHTNetwork.Tests
             // A downloaded file is served locally afterwards, so the warm-up and the measurement use distinct files.
             using var warmUpSource = new MemoryStream(Crypto.Random(32768 * BlockCount));
             using var source = new MemoryStream(Crypto.Random(32768 * BlockCount));
-            var warmUp = await provider.PublishAsync("allocation/warm-up", warmUpSource, cancellationToken: token);
-            var record = await provider.PublishAsync("allocation/blocks", source, cancellationToken: token);
-            await downloader.DownloadAsync(warmUp, Stream.Null, warmUp.FileHash, token);
+            var warmUp = await provider.PublishAsync(warmUpSource, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
+            await downloader.DownloadAsync(warmUp.InfoHash, Stream.Null, token);
             // The budget lies below the roughly 142,000 bytes measured while each received frame was still a fresh array, so
             // reintroducing that copy fails this test.
             await MeasureAsync(transport + " 32 KiB block download", async () =>
             {
-                await downloader.DownloadAsync(record, Stream.Null, record.FileHash, token);
+                await downloader.DownloadAsync(manifest.InfoHash, Stream.Null, token);
             }, BlockCount, 130000);
         }
 

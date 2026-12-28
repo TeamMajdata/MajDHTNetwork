@@ -8,23 +8,19 @@ namespace MajDHTNetwork.Protocol
     /// <summary>The decoded result of a Find request.</summary>
     public readonly struct FindResponse
     {
-        /// <summary>Gets the signed record matching a <see cref="FindMode.Record"/> target, or null.</summary>
-        public DHTRecord? Record { get; }
-        /// <summary>Gets the verified peers nearest to the target, each at the endpoints the responder observed, owned by the caller.</summary>
+        /// <summary>Gets the verified nodes nearest to the target, each at the endpoints the responder observed, owned by the caller.</summary>
+        public List<DHTPeer> Nodes { get; }
+        /// <summary>Gets verified peers of the target's swarm, each at the endpoints the responder observed, owned by the caller.</summary>
         public List<DHTPeer> Peers { get; }
-        /// <summary>Gets the verified providers, each at the endpoints the responder observed, owned by the caller.</summary>
-        public List<DHTPeer> Providers { get; }
 
         /// <summary>Creates a Find result.</summary>
-        /// <param name="record">The matching record, or null.</param>
-        /// <param name="peers">The nearest peers.</param>
-        /// <param name="providers">The providers.</param>
+        /// <param name="nodes">The nearest nodes.</param>
+        /// <param name="peers">The swarm peers.</param>
         /// <exception cref="ArgumentNullException">A list is null.</exception>
-        public FindResponse(DHTRecord? record, List<DHTPeer> peers, List<DHTPeer> providers)
+        public FindResponse(List<DHTPeer> nodes, List<DHTPeer> peers)
         {
-            Record = record;
+            Nodes = nodes ?? throw new ArgumentNullException(nameof(nodes));
             Peers = peers ?? throw new ArgumentNullException(nameof(peers));
-            Providers = providers ?? throw new ArgumentNullException(nameof(providers));
         }
     }
 }

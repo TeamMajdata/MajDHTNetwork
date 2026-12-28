@@ -104,8 +104,11 @@ namespace MajDHTNetwork.Node
                 case Operation.Find:
                     _content.DispatchFind(request, response);
                     return;
-                case Operation.Store:
-                    _content.DispatchStore(packet, request, transport, source);
+                case Operation.Announce:
+                    _content.DispatchAnnounce(packet, request, transport, source);
+                    return;
+                case Operation.Have:
+                    await _content.DispatchHaveAsync(request, response, cancellationToken).ConfigureAwait(false);
                     return;
                 case Operation.Block:
                     await _content.DispatchBlockAsync(request, response, cancellationToken).ConfigureAwait(false);

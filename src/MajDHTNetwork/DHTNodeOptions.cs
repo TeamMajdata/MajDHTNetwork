@@ -17,8 +17,8 @@ namespace MajDHTNetwork
         private const int MaxBootstrapEndpoints = 16;
 
         /// <summary>
-        /// Gets the longest <see cref="RepublishInterval"/>. It is also the age of a record's last announcement beyond which its
-        /// reannouncement stops yielding to publications, so claims are renewed before they lapse.
+        /// Gets the longest <see cref="RepublishInterval"/>. It is also the age of the last announcement of content beyond which
+        /// its reannouncement stops yielding to publications, so it is renewed before other nodes forget it after an hour.
         /// </summary>
         internal static TimeSpan MaxRepublishInterval { get; } = TimeSpan.FromMinutes(45);
 
@@ -49,10 +49,10 @@ namespace MajDHTNetwork
         public int MaxLookupQueries { get; set; } = 64;
         /// <summary>Gets or sets the maximum simultaneous incoming requests.</summary>
         public int MaxConcurrentRequests { get; set; } = 32;
-        /// <summary>Gets or sets the maximum locally indexed publication records.</summary>
-        public int MaxRecords { get; set; } = 1024;
+        /// <summary>Gets or sets the maximum infohashes for which this node lists the peers that announced them to it.</summary>
+        public int MaxSwarms { get; set; } = 1024;
         /// <summary>Gets or sets the maximum file length accepted by this node, up to 1 GiB.</summary>
-        public long MaxFileSize { get; set; } = 1024L * 1024 * 1024;
+        public long MaxFileSize { get; set; } = DHTManifest.MaxLength;
         /// <summary>Gets or sets the block size for new publications, between 1 KiB and 32 KiB.</summary>
         public int BlockSize { get; set; } = 16384;
         /// <summary>
@@ -76,18 +76,16 @@ namespace MajDHTNetwork
         public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(5);
         /// <summary>Gets or sets the total UDP transmissions per request, including the first transmission.</summary>
         public int UdpAttempts { get; set; } = 3;
-        /// <summary>Gets or sets the lease for new publications, from one second to seven days.</summary>
-        public TimeSpan RecordLifetime { get; set; } = TimeSpan.FromHours(24);
         /// <summary>
         /// Gets or sets the interval for contact renewal, peer refresh, expiry cleanup and starting a reannouncement of the
-        /// local records whose <see cref="RepublishInterval"/> has passed.
+        /// served content whose <see cref="RepublishInterval"/> has passed.
         /// </summary>
         public TimeSpan MaintenanceInterval { get; set; } = TimeSpan.FromMinutes(5);
         /// <summary>
-        /// Gets or sets how long after a record last reached a remote replica maintenance announces it again, from one second
-        /// to 45 minutes. Reannouncements renew the provider claims and reach nodes that joined near the key since. A record is
-        /// reannounced on the first maintenance pass after its interval, while no publication is replicating, or once its last
-        /// announcement is 45 minutes old.
+        /// Gets or sets how long after content was last announced maintenance announces it again, from one second to 45 minutes.
+        /// Other nodes forget an announcement after an hour, and a reannouncement also reaches nodes that joined near the
+        /// infohash since. Content is reannounced on the first maintenance pass after its interval, while no publication is
+        /// being announced, or once its last announcement is 45 minutes old.
         /// </summary>
         public TimeSpan RepublishInterval { get; set; } = TimeSpan.FromMinutes(30);
         /// <summary>
@@ -142,7 +140,7 @@ namespace MajDHTNetwork
         {
             var hasInvalidLimits = HasInvalidLookupLimits() || HasInvalidStorageLimits() || HasInvalidRequestLimits();
             var hasInvalidTraversal = HasInvalidTraversalTimes() || HasInvalidTraversalLimits();
-            if (HasInvalidEndpoints() || hasInvalidLimits || HasInvalidRecordTimes() || hasInvalidTraversal)
+            if (HasInvalidEndpoints() || hasInvalidLimits || HasInvalidMaintenanceTimes() || hasInvalidTraversal)
             {
                 throw new ArgumentException("Invalid DHT node port, limit or timeout.");
             }
@@ -174,14 +172,15 @@ namespace MajDHTNetwork
             return hasInvalidBuckets || hasInvalidQueries || hasInvalidPaths || hasInvalidWork;
         }
 
-        /// <summary>Checks the record, file, block and Merkle leaf limits.</summary>
+        /// <summary>Checks the swarm, file, block and Merkle leaf limits.</summary>
         /// <returns>Whether any of these limits is out of range.</returns>
         private bool HasInvalidStorageLimits()
         {
-            var hasInvalidRecords = IsOutside(MaxRecords, 1, 65536);
-            var hasInvalidGeometry = IsOutside(MaxFileSize, 0, 1024L * 1024 * 1024) || IsOutside(BlockSize, 1024, 32768);
+            var hasInvalidSwarms = IsOutside(MaxSwarms, 1, 65536);
+            var hasInvalidGeometry = IsOutside(MaxFileSize, 0, DHTManifest.MaxLength)
+                || IsOutside(BlockSize, DHTManifest.MinBlockSize, DHTManifest.MaxBlockSize);
             var hasInvalidLeaves = IsOutside(MaxLocalLeaves, 1, 16777216);
-            return hasInvalidRecords || hasInvalidGeometry || hasInvalidLeaves;
+            return hasInvalidSwarms || hasInvalidGeometry || hasInvalidLeaves;
         }
 
         /// <summary>Checks the request concurrency, retry and timeout limits.</summary>
@@ -194,14 +193,13 @@ namespace MajDHTNetwork
             return hasInvalidRequests || hasInvalidBlockRequests || hasInvalidTimeout;
         }
 
-        /// <summary>Checks the record lifetime and the maintenance intervals.</summary>
+        /// <summary>Checks the maintenance and republish intervals.</summary>
         /// <returns>Whether any of these times is out of range.</returns>
-        private bool HasInvalidRecordTimes()
+        private bool HasInvalidMaintenanceTimes()
         {
-            var hasInvalidLifetime = IsOutside(RecordLifetime, TimeSpan.FromSeconds(1), TimeSpan.FromDays(7));
             var hasInvalidMaintenance = IsOutside(MaintenanceInterval, TimeSpan.FromSeconds(1), TimeSpan.FromHours(1));
             var hasInvalidRepublish = IsOutside(RepublishInterval, TimeSpan.FromSeconds(1), MaxRepublishInterval);
-            return hasInvalidLifetime || hasInvalidMaintenance || hasInvalidRepublish;
+            return hasInvalidMaintenance || hasInvalidRepublish;
         }
 
         /// <summary>Checks the NAT traversal, registration and keepalive times.</summary>

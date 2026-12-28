@@ -9,12 +9,12 @@ namespace MajDHTNetwork.Protocol
     {
         /// <summary>Gets the lookup mode.</summary>
         public FindMode Mode { get; }
-        /// <summary>Gets the lookup target: a routing identifier, a canonical key or a file hash, depending on the mode.</summary>
+        /// <summary>Gets the lowercase target identifier: a routing identifier or an infohash, which share one identifier space.</summary>
         public string Target { get; }
 
         /// <summary>Creates the arguments of a Find request.</summary>
         /// <param name="mode">The lookup mode.</param>
-        /// <param name="target">The lookup target.</param>
+        /// <param name="target">The target identifier.</param>
         /// <exception cref="ArgumentNullException">The target is null.</exception>
         public FindRequest(FindMode mode, string target)
         {

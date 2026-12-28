@@ -8,17 +8,17 @@ using System.Threading.Tasks;
 namespace MajDHTNetwork
 {
     /// <summary>
-    /// Admits record replications into a fixed number of slots and lets maintenance reannouncements yield to publications.
-    /// A publication, import, renewal or withdrawal that a caller waits for counts as publication activity from the moment it
+    /// Admits announcements into a fixed number of slots and lets maintenance reannouncements yield to publications.
+    /// A publication, import or renewal that a caller waits for counts as publication activity from the moment it
     /// asks for a slot until it returns the slot. Before a reannouncement asks for a slot it waits until no publication has
     /// been active for a quiet period, which also covers the short gaps in which a bulk publisher prepares its next file, or
     /// until its deadline passes; slots themselves are granted in arrival order.
     /// </summary>
-    internal sealed class ReplicationGate
+    internal sealed class AnnouncementGate
     {
         /// <summary>Serializes the publication activity state.</summary>
         private readonly object _sync = new object();
-        /// <summary>The replication slots, granted in arrival order.</summary>
+        /// <summary>The announcement slots, granted in arrival order.</summary>
         private readonly SemaphoreSlim _slots;
         /// <summary>How long, in <see cref="Stopwatch"/> ticks, no publication must have been active before a reannouncement proceeds.</summary>
         private readonly long _quietPeriod;
@@ -30,14 +30,14 @@ namespace MajDHTNetwork
         private TaskCompletionSource<bool> _publicationsEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Creates a gate with every slot free and no recent publication.</summary>
-        /// <param name="slots">The replications admitted at once, at least one.</param>
+        /// <param name="slots">The announcements admitted at once, at least one.</param>
         /// <param name="quietPeriod">How long no publication must have been active before a reannouncement proceeds.</param>
         /// <exception cref="ArgumentOutOfRangeException">The slot count is not positive or the quiet period is negative.</exception>
-        internal ReplicationGate(int slots, TimeSpan quietPeriod)
+        internal AnnouncementGate(int slots, TimeSpan quietPeriod)
         {
             if (slots < 1)
             {
-                throw new ArgumentOutOfRangeException(nameof(slots), "At least one replication slot is required.");
+                throw new ArgumentOutOfRangeException(nameof(slots), "At least one announcement slot is required.");
             }
             if (quietPeriod < TimeSpan.Zero)
             {
@@ -49,9 +49,9 @@ namespace MajDHTNetwork
             _publicationsEnded.SetResult(true);
         }
 
-        /// <summary>Waits for a replication slot; the caller returns it with <see cref="Exit"/>.</summary>
+        /// <summary>Waits for an announcement slot; the caller returns it with <see cref="Exit"/>.</summary>
         /// <param name="publication">
-        /// Whether the replication is a publication, import, renewal or withdrawal that a caller waits for, which makes
+        /// Whether the announcement is a publication, import or renewal that a caller waits for, which makes
         /// reannouncements yield from now until <see cref="Exit"/>; false for a maintenance reannouncement.
         /// </param>
         /// <param name="cancellationToken">Cancels waiting for the slot.</param>

@@ -45,7 +45,7 @@ namespace MajDHTNetwork.Tests
             // Five intervals of idleness: each end pings once per interval, not at every check.
             Assert.InRange(leftPings, 3, 6);
             Assert.InRange(rightPings, 3, 6);
-            var block = await pair.Left.ReadBlockAsync(pair.RightRecord, pair.HiddenRight, 0, cancellationToken: token);
+            var block = await pair.Left.ReadBlockAsync(pair.RightManifest, pair.HiddenRight, 0, cancellationToken: token);
             Assert.True(block.Span.SequenceEqual(pair.RightBytes.AsSpan(0, block.Length)), "The kept route must still carry verified blocks.");
         }
 
@@ -60,13 +60,13 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             await using var pair = await PunchedPair.StartAsync(transport, token);
-            await pair.Left.ReadBlockAsync(pair.RightRecord, pair.HiddenRight, 0, cancellationToken: token);
+            await pair.Left.ReadBlockAsync(pair.RightManifest, pair.HiddenRight, 0, cancellationToken: token);
             var before = SentOver(pair.Left, pair.Right.NodeId, transport);
             var reads = 0;
             var watch = Stopwatch.StartNew();
             while (watch.Elapsed < TimeSpan.FromMilliseconds(1500))
             {
-                await pair.Left.ReadBlockAsync(pair.RightRecord, pair.HiddenRight, 0, cancellationToken: token);
+                await pair.Left.ReadBlockAsync(pair.RightManifest, pair.HiddenRight, 0, cancellationToken: token);
                 reads++;
                 await Task.Delay(TimeSpan.FromMilliseconds(50), token);
             }
@@ -102,8 +102,8 @@ namespace MajDHTNetwork.Tests
             var token = deadline.Token;
             await using var scenario = await NatScenario.StartAsync(s_keepAlive, token);
             await Task.Delay(s_flowTimeout * 3, token);
-            var fromRight = await scenario.Left.ReadBlockAsync(scenario.RightRecord, scenario.HiddenRight, 0, cancellationToken: token);
-            var fromLeft = await scenario.Right.ReadBlockAsync(scenario.LeftRecord, scenario.HiddenLeft, 0, cancellationToken: token);
+            var fromRight = await scenario.Left.ReadBlockAsync(scenario.RightManifest, scenario.HiddenRight, 0, cancellationToken: token);
+            var fromLeft = await scenario.Right.ReadBlockAsync(scenario.LeftManifest, scenario.HiddenLeft, 0, cancellationToken: token);
             Assert.True(fromRight.Span.SequenceEqual(scenario.RightBytes.AsSpan(0, fromRight.Length)), "The requester must read over the kept route.");
             Assert.True(fromLeft.Span.SequenceEqual(scenario.LeftBytes.AsSpan(0, fromLeft.Length)), "The target must read over the kept route.");
         }
@@ -124,7 +124,7 @@ namespace MajDHTNetwork.Tests
             // A live route answers within milliseconds; the window only bounds the assisted fallback that follows its failure.
             using var window = CancellationTokenSource.CreateLinkedTokenSource(token);
             window.CancelAfter(TimeSpan.FromSeconds(3));
-            var failure = await Record.ExceptionAsync(() => scenario.Left.ReadBlockAsync(scenario.RightRecord, scenario.HiddenRight, 0,
+            var failure = await Record.ExceptionAsync(() => scenario.Left.ReadBlockAsync(scenario.RightManifest, scenario.HiddenRight, 0,
                 cancellationToken: window.Token));
             Assert.True(failure is IOException || failure is SocketException || failure is TimeoutException || failure is OperationCanceledException,
                 "An idle route whose NAT flows expired must not carry the request.");
@@ -209,8 +209,8 @@ namespace MajDHTNetwork.Tests
             internal MajDHTNode Right { get; }
             /// <summary>Gets the punched node's contact at a dead address.</summary>
             internal DHTPeer HiddenRight { get; }
-            /// <summary>Gets the punched node's record.</summary>
-            internal DHTRecord RightRecord { get; }
+            /// <summary>Gets the punched node's manifest.</summary>
+            internal DHTManifest RightManifest { get; }
             /// <summary>Gets the punched node's file.</summary>
             internal byte[] RightBytes { get; }
 
@@ -218,14 +218,14 @@ namespace MajDHTNetwork.Tests
             /// <param name="traversal">The stopped Traversal node.</param>
             /// <param name="left">The requesting node.</param>
             /// <param name="right">The punched node.</param>
-            /// <param name="rightRecord">The punched node's record.</param>
+            /// <param name="rightManifest">The punched node's manifest.</param>
             /// <param name="rightBytes">The punched node's file.</param>
-            private PunchedPair(MajDHTNode traversal, MajDHTNode left, MajDHTNode right, DHTRecord rightRecord, byte[] rightBytes)
+            private PunchedPair(MajDHTNode traversal, MajDHTNode left, MajDHTNode right, DHTManifest rightManifest, byte[] rightBytes)
             {
                 _traversal = traversal;
                 Left = left;
                 Right = right;
-                RightRecord = rightRecord;
+                RightManifest = rightManifest;
                 RightBytes = rightBytes;
                 HiddenRight = Hidden(right);
             }
@@ -242,12 +242,12 @@ namespace MajDHTNetwork.Tests
                 await Task.WhenAll(traversal.StartAsync(token), left.StartAsync(token), right.StartAsync(token));
                 var rightBytes = Crypto.Random(3001);
                 using var source = new MemoryStream(rightBytes);
-                var rightRecord = await right.PublishAsync("keepalive/right", source, cancellationToken: token);
+                var rightManifest = await right.PublishAsync(source, cancellationToken: token);
                 await left.JoinAsync(traversal.LocalPeer, token);
                 await right.JoinAsync(traversal.LocalPeer, token);
                 Assert.True(await left.TryPunchAsync(Hidden(right), traversal.LocalPeer, transport, token), "The loopback punch must succeed.");
                 await traversal.StopAsync();
-                return new PunchedPair(traversal, left, right, rightRecord, rightBytes);
+                return new PunchedPair(traversal, left, right, rightManifest, rightBytes);
             }
 
             /// <summary>Stops every node.</summary>
@@ -279,10 +279,10 @@ namespace MajDHTNetwork.Tests
             internal DHTPeer HiddenLeft { get; }
             /// <summary>Gets the target's contact at a dead address.</summary>
             internal DHTPeer HiddenRight { get; }
-            /// <summary>Gets the requester's record.</summary>
-            internal DHTRecord LeftRecord { get; }
-            /// <summary>Gets the target's record.</summary>
-            internal DHTRecord RightRecord { get; }
+            /// <summary>Gets the requester's manifest.</summary>
+            internal DHTManifest LeftManifest { get; }
+            /// <summary>Gets the target's manifest.</summary>
+            internal DHTManifest RightManifest { get; }
             /// <summary>Gets the requester's file.</summary>
             internal byte[] LeftBytes { get; }
             /// <summary>Gets the target's file.</summary>
@@ -293,19 +293,19 @@ namespace MajDHTNetwork.Tests
             /// <param name="rightNat">The target's NAT.</param>
             /// <param name="left">The requesting node.</param>
             /// <param name="right">The target node.</param>
-            /// <param name="leftRecord">The requester's record.</param>
-            /// <param name="rightRecord">The target's record.</param>
+            /// <param name="leftManifest">The requester's manifest.</param>
+            /// <param name="rightManifest">The target's manifest.</param>
             /// <param name="leftBytes">The requester's file.</param>
             /// <param name="rightBytes">The target's file.</param>
             private NatScenario(FlowTimeoutUdpNat leftNat, FlowTimeoutUdpNat rightNat, MajDHTNode left, MajDHTNode right,
-                DHTRecord leftRecord, DHTRecord rightRecord, byte[] leftBytes, byte[] rightBytes)
+                DHTManifest leftManifest, DHTManifest rightManifest, byte[] leftBytes, byte[] rightBytes)
             {
                 _leftNat = leftNat;
                 RightNat = rightNat;
                 Left = left;
                 Right = right;
-                LeftRecord = leftRecord;
-                RightRecord = rightRecord;
+                LeftManifest = leftManifest;
+                RightManifest = rightManifest;
                 LeftBytes = leftBytes;
                 RightBytes = rightBytes;
                 HiddenLeft = Hidden(left);
@@ -335,8 +335,8 @@ namespace MajDHTNetwork.Tests
                 var rightBytes = Crypto.Random(2003);
                 using var leftSource = new MemoryStream(leftBytes);
                 using var rightSource = new MemoryStream(rightBytes);
-                var leftRecord = await left.PublishAsync("keepalive/left", leftSource, cancellationToken: token);
-                var rightRecord = await right.PublishAsync("keepalive/right", rightSource, cancellationToken: token);
+                var leftManifest = await left.PublishAsync(leftSource, cancellationToken: token);
+                var rightManifest = await right.PublishAsync(rightSource, cancellationToken: token);
                 await using (var traversal = new TranslatingTraversalNode(IPAddress.Parse("127.0.0.40"), Translate))
                 {
                     var leftTraversal = traversal.PeerAt(leftNat.InternalEndpointFor(traversal.Endpoint));
@@ -345,7 +345,7 @@ namespace MajDHTNetwork.Tests
                     Assert.True(await left.TryPunchAsync(Hidden(right), leftTraversal, DHTTransport.Udp, token),
                         "Two port-restricted cone NATs must be punched.");
                 }
-                return new NatScenario(leftNat, rightNat, left, right, leftRecord, rightRecord, leftBytes, rightBytes);
+                return new NatScenario(leftNat, rightNat, left, right, leftManifest, rightManifest, leftBytes, rightBytes);
             }
 
             /// <summary>Stops the nodes and the NATs.</summary>

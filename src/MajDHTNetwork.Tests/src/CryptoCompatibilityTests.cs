@@ -137,9 +137,6 @@ namespace MajDHTNetwork.Tests
             var first = DHTContact.Parse(encoded);
             Assert.Same(first, DHTContact.Parse((byte[])encoded.Clone()));
             Assert.NotSame(first, new DHTContact(encoded));
-            var record = DHTRecord.Create(identity, "cache/record", Crypto.Hex(Crypto.Hash(encoded)), Crypto.Hex(MerkleTree.Leaf(encoded)),
-                encoded.Length, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
-            Assert.Same(DHTRecord.ParseCached(record.ToBytes()), DHTRecord.ParseCached(record.ToBytes()));
             await Task.Delay(TimeSpan.FromMilliseconds(1200), TestContext.Current.CancellationToken);
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Parse(encoded));
         }
@@ -170,7 +167,7 @@ namespace MajDHTNetwork.Tests
             using var writer = new Wire();
             writer.PutHex(digest);
             writer.Put(ProtocolTags.Contact);
-            writer.PutText("MajDHT/1/record");
+            writer.PutText("MajDHT/2/other");
             using var reader = new Wire(writer.WrittenMemory);
             var ascii = reader.Bytes(64);
             Assert.Equal(Crypto.Hex(digest), Encoding.ASCII.GetString(ascii.Span));
@@ -184,7 +181,7 @@ namespace MajDHTNetwork.Tests
             Assert.False(reader.Tag(ProtocolTags.Envelope));
             reader.End();
             using var oversized = new Wire(writer.WrittenMemory);
-            Assert.ThrowsAny<InvalidDataException>(() => oversized.Tag(ProtocolTags.Record));
+            Assert.ThrowsAny<InvalidDataException>(() => oversized.Tag(ProtocolTags.Manifest));
             Assert.False(Crypto.IsHash(Encoding.ASCII.GetBytes(new string('G', 64))));
         }
 

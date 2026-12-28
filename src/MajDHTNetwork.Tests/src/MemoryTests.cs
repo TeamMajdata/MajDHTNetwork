@@ -5,6 +5,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using MajDHTNetwork.Protocol;
 using Xunit;
+using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
@@ -104,20 +105,16 @@ namespace MajDHTNetwork.Tests
             Assert.True(new DHTIdentity(exported).NodeId == identity.NodeId, "Span seed export must restore the same identity.");
         }
 
-        /// <summary>Keeps parsed immutable records valid after the input span is cleared.</summary>
+        /// <summary>Keeps parsed manifests valid after the input span is cleared.</summary>
         [Fact]
-        public void ImportedRecordsOwnTheirEncodedBytes()
+        public void ParsedManifestsOwnTheirEncodedBytes()
         {
-            var identity = new DHTIdentity();
-            var content = new byte[] { 2, 4, 6 };
-            var record = DHTRecord.Create(identity, "span-api", Crypto.Hex(Crypto.Hash(content)), Crypto.Hex(MerkleTree.Leaf(content)),
-                content.Length, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
-            Span<byte> encoded = stackalloc byte[record.EncodedLength];
-            record.CopyTo(encoded);
-            var imported = DHTRecord.Parse(encoded);
-            encoded.Clear();
-            Assert.True(imported.FileHash == record.FileHash && imported.ToBytes().AsSpan().SequenceEqual(record.ToBytes()),
-                "An imported immutable record must own its bytes.");
+            var manifest = Describe(new byte[] { 2, 4, 6 }, 1024).Manifest;
+            var encoded = manifest.ToBytes();
+            var parsed = DHTManifest.Parse(encoded);
+            encoded.AsSpan().Clear();
+            Assert.Equal(manifest.InfoHash, parsed.InfoHash);
+            Assert.True(BytesEqual(manifest.ToBytes(), parsed.ToBytes()), "Exported and parsed manifests must own their bytes.");
         }
 
         /// <summary>Keeps authenticated decrypted bytes valid after all pooled scratch buffers are reused.</summary>

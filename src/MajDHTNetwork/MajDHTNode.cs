@@ -27,8 +27,8 @@ namespace MajDHTNetwork
         private readonly DirectRouteTable _routes;
         /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
-        /// <summary>The signed records, provider claims and local content trees.</summary>
-        private readonly ContentIndex _index;
+        /// <summary>The content this node serves.</summary>
+        private readonly LocalContentTable _contents;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
         /// <summary>The keepalive of punched routes.</summary>
@@ -41,12 +41,14 @@ namespace MajDHTNetwork
         private readonly PunchCoordinator _punching;
         /// <summary>The bootstrap and iterative lookups.</summary>
         private readonly PeerDiscovery _discovery;
-        /// <summary>The replication of signed records to the nodes nearest their keys.</summary>
-        private readonly RecordReplicator _replicator;
+        /// <summary>The announcement of served content.</summary>
+        private readonly ContentAnnouncer _announcer;
         /// <summary>The renewal of local announcements.</summary>
-        private readonly RecordReannouncer _reannouncer;
-        /// <summary>The publication, replication and withdrawal of records.</summary>
+        private readonly ContentReannouncer _reannouncer;
+        /// <summary>The publication and withdrawal of local content.</summary>
         private readonly ContentPublisher _publisher;
+        /// <summary>The requests for manifests and served blocks.</summary>
+        private readonly SwarmClient _swarm;
         /// <summary>The authenticated block transfers.</summary>
         private readonly BlockDownloader _downloads;
         /// <summary>The verified content downloads.</summary>
@@ -95,8 +97,8 @@ namespace MajDHTNetwork
         /// <summary>Gets a snapshot of the statistics of every peer contacted during this node's lifetime.</summary>
         public IReadOnlyList<DHTPeerStatistics> PeerStatistics => _statistics.PeerStatistics;
 
-        /// <inheritdoc cref="RecordReplicator.Replications" />
-        internal ReplicationGate Replications => _replicator.Replications;
+        /// <inheritdoc cref="ContentAnnouncer.Announcements" />
+        internal AnnouncementGate Announcements => _announcer.Announcements;
 
         /// <summary>Constructs an unstarted node without performing filesystem access.</summary>
         /// <param name="options">Listener, resource and protocol limits, or defaults.</param>
@@ -111,7 +113,7 @@ namespace MajDHTNetwork
         /// <param name="routeSelector">A thread-safe route selection, or a <see cref="DefaultDHTRouteSelector"/>; it may be shared.</param>
         /// <param name="contentFallback">
         /// An optional thread-safe source that can make requested but locally unavailable content available on demand, or null
-        /// to refuse such block requests.
+        /// to refuse such requests.
         /// </param>
         /// <exception cref="ArgumentException">The supplied options are invalid, or the identity does not reach the required work.</exception>
         /// <exception cref="InvalidOperationException">The routing table is already bound to another node.</exception>
@@ -140,7 +142,8 @@ namespace MajDHTNetwork
             var routing = routingTable ?? new KademliaDHTRoutingTable();
             routing.Initialize(NodeId, settings.BucketSize);
             _peers = new PeerDirectory(link, quota, routing);
-            _index = new ContentIndex(_context, _contact);
+            var swarms = new SwarmIndex(_context, SwarmIndex.AnnouncementLifetime);
+            _contents = new LocalContentTable(_context);
             _punches = new PunchSessions(link, hosted, _routes);
             _keepAlive = new RouteKeepAlive(link, _routes);
             var requester = new AssistantRequester(link, _peers);
@@ -152,18 +155,19 @@ namespace MajDHTNetwork
             var direct = new DirectExchanger(link, hosted, _routes, planner, slots);
             var requests = new RequestClient(link, _peers, planner, direct, _punching,
                 new TraversalResolver(_context, _sessions, _peers, hello));
-            _discovery = new PeerDiscovery(_context, hello, _peers, _index, _assistants, requests, slots);
+            _discovery = new PeerDiscovery(_context, hello, _peers, swarms, _assistants, requests, slots);
             _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants, hello);
-            _replicator = new RecordReplicator(link, _index, _discovery, requests);
-            _reannouncer = new RecordReannouncer(_context, _index, _replicator);
-            _publisher = new ContentPublisher(_context, _index, _discovery, _replicator, store);
-            var blocks = new LocalBlockReader(_context, _index, store, contentFallback);
-            _downloads = new BlockDownloader(link, requests, blocks, store);
-            _downloader = new ContentDownloader(link, _index, _discovery, _replicator, _downloads);
+            _announcer = new ContentAnnouncer(_context, _contents, _discovery, requests);
+            _reannouncer = new ContentReannouncer(_context, _contents, _announcer);
+            _publisher = new ContentPublisher(_context, _contents, _announcer, store);
+            _swarm = new SwarmClient(_context, _contents, _discovery, requests);
+            var blocks = new LocalBlockReader(_context, _contents, store, contentFallback);
+            _downloads = new BlockDownloader(link, requests, _contents, blocks, store);
+            _downloader = new ContentDownloader(link, _contents, _discovery, _announcer, _swarm, _downloads);
             var traversal = new TraversalService(_context, hosted, _punches);
-            var content = new ContentService(_context, _peers, _index, blocks);
+            var content = new ContentService(link, _peers, swarms, _contents, blocks);
             _dispatcher = new RequestDispatcher(link, _peers, content, traversal);
-            _maintenance = new NodeMaintenance(_context, _contact, _index, _discovery, _reannouncer, _assistants);
+            _maintenance = new NodeMaintenance(_context, _contact, swarms, _discovery, _reannouncer, _assistants);
         }
 
         /// <summary>
@@ -310,26 +314,31 @@ namespace MajDHTNetwork
             return _discovery.FindNodesAsync(routingId, cancellationToken);
         }
 
-        /// <summary>Resolves the highest observed unexpired publisher-signed record for a trusted key.</summary>
-        /// <param name="key">The owner-scoped lookup key obtained through a trusted application channel.</param>
-        /// <param name="cancellationToken">Cancels lookup.</param>
-        /// <returns>The authenticated record, or null when no reachable node has it.</returns>
-        /// <exception cref="ArgumentException">The key is uninitialized.</exception>
-        /// <exception cref="OperationCanceledException">Lookup was cancelled.</exception>
-        public Task<DHTRecord?> ResolveAsync(DHTKey key, CancellationToken cancellationToken = default)
+        /// <summary>Finds peers that announced content.</summary>
+        /// <param name="infoHash">The lowercase infohash.</param>
+        /// <param name="cancellationToken">Cancels the lookup.</param>
+        /// <returns>
+        /// The other peers of the swarm in random order, each at the endpoints observed for it. Any node can announce any
+        /// infohash, so a listed peer does not necessarily serve the content.
+        /// </returns>
+        /// <exception cref="ArgumentException">The infohash is invalid.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        /// <exception cref="OperationCanceledException">The lookup was cancelled.</exception>
+        public Task<IReadOnlyList<DHTPeer>> FindPeersAsync(string infoHash, CancellationToken cancellationToken = default)
         {
-            return _discovery.ResolveAsync(key, cancellationToken);
+            return _discovery.FindPeersAsync(infoHash, cancellationToken);
         }
 
-        /// <summary>Discovers content providers independently of the alias used to publish the file.</summary>
-        /// <param name="fileHash">The SHA-256 digest of the complete file.</param>
-        /// <param name="cancellationToken">Cancels provider lookup.</param>
-        /// <returns>Peers that announced the content, each at the endpoints observed for it.</returns>
-        /// <exception cref="ArgumentException">The hash is invalid.</exception>
-        /// <exception cref="OperationCanceledException">Lookup was cancelled.</exception>
-        public Task<IReadOnlyList<DHTPeer>> FindProvidersAsync(string fileHash, CancellationToken cancellationToken = default)
+        /// <summary>Gets the manifest of content, from this node if it serves the content and otherwise from its swarm.</summary>
+        /// <param name="infoHash">The lowercase infohash obtained through a trusted application channel.</param>
+        /// <param name="cancellationToken">Cancels the lookup and the requests.</param>
+        /// <returns>The manifest, authenticated by the infohash, or null when no reachable peer returned it.</returns>
+        /// <exception cref="ArgumentException">The infohash is invalid.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        /// <exception cref="OperationCanceledException">The operation was cancelled.</exception>
+        public Task<DHTManifest?> GetManifestAsync(string infoHash, CancellationToken cancellationToken = default)
         {
-            return _discovery.FindProvidersAsync(fileHash, cancellationToken);
+            return _swarm.GetManifestAsync(infoHash, cancellationToken);
         }
 
         /// <summary>
@@ -400,217 +409,128 @@ namespace MajDHTNetwork
             return _punching.TryPunchAsync(peer, traversal, transport, cancellationToken);
         }
 
-        /// <summary>Reads a caller-owned stream, signs its manifest and announces it to nearby DHT nodes.</summary>
-        /// <param name="name">The case-sensitive name in this identity's key namespace.</param>
+        /// <summary>
+        /// Reads a caller-owned stream into the content store, serves it and announces this node as a peer of its swarm. The
+        /// same bytes at the same block size always have the same infohash, whichever node publishes them.
+        /// </summary>
         /// <param name="source">A readable stream positioned at the beginning of the intended content; remains open.</param>
-        /// <param name="revision">A positive revision strictly greater than any locally observed revision of this key.</param>
         /// <param name="cancellationToken">Cancels reading, storing and announcing content.</param>
-        /// <returns>The signed publication; it remains locally usable if no remote replicas are reachable.</returns>
-        /// <exception cref="ArgumentException">The name, source, revision or content size is invalid.</exception>
-        /// <exception cref="IOException">Storage or metadata quotas prevent publication.</exception>
-        /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
-        public Task<DHTRecord> PublishAsync(string name, Stream source, long revision = 1, CancellationToken cancellationToken = default)
-        {
-            return _publisher.PublishAsync(name, source, revision, cancellationToken);
-        }
-
-        /// <summary>
-        /// Signs and announces a manifest for content whose blocks are already in the content store, from its precomputed
-        /// Merkle leaves, whole-file hash and length, without reading the content. Use it to renew or re-sign the
-        /// publications of many files after a restart when the application persisted each file's leaves and hash next to a
-        /// content store that keeps the blocks, for example on disk. The hash and leaves are signed as given: a wrong hash
-        /// fails every download of the key at its final verification, and a missing or altered block is not detected here
-        /// but fails the later requests for that block.
-        /// </summary>
-        /// <param name="name">The case-sensitive name in this identity's key namespace.</param>
-        /// <param name="leaves">
-        /// The contiguous 32-byte leaf digests of every block in block order at the configured block size, as
-        /// <see cref="MerkleTree.AppendLeaf"/> produces them; the buffer is copied and never retained.
-        /// </param>
-        /// <param name="fileHash">The lowercase SHA-256 of the complete content.</param>
-        /// <param name="length">The complete content length in bytes.</param>
-        /// <param name="revision">A positive revision strictly greater than any locally observed revision of this key.</param>
-        /// <param name="cancellationToken">Cancels registering and announcing content.</param>
-        /// <returns>The signed publication; it remains locally usable if no remote replicas are reachable.</returns>
-        /// <exception cref="ArgumentException">
-        /// The name, revision or hash is invalid, the length exceeds the configured file limit, or the leaves are malformed,
-        /// exceed the local leaf quota or do not cover the length at the configured block size.
-        /// </exception>
+        /// <returns>
+        /// The manifest, whose infohash downloaders need through a trusted channel; the content is served even if no remote
+        /// node accepted the announcement.
+        /// </returns>
+        /// <exception cref="ArgumentException">The source is not readable, or the content exceeds the configured limits.</exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        /// <exception cref="IOException">Metadata quotas prevent publication.</exception>
+        /// <exception cref="IOException">Storage failed or the metadata quota is full.</exception>
         /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
-        public Task<DHTRecord> PublishAsync(string name, ReadOnlyMemory<byte> leaves, string fileHash, long length, long revision = 1,
-            CancellationToken cancellationToken = default)
+        public Task<DHTManifest> PublishAsync(Stream source, CancellationToken cancellationToken = default)
         {
-            return _publisher.PublishAsync(name, leaves, fileHash, length, revision, cancellationToken);
-        }
-
-        /// <summary>Publishes another key for already available content without reading or copying the file.</summary>
-        /// <param name="name">The new or updated name in this identity's namespace.</param>
-        /// <param name="content">A manifest whose exact block geometry is registered locally.</param>
-        /// <param name="revision">The new key revision.</param>
-        /// <param name="cancellationToken">Cancels announcement.</param>
-        /// <returns>The new signed key binding pointing to the same whole-file hash.</returns>
-        /// <exception cref="ArgumentException">The revision is invalid or the content is unavailable.</exception>
-        /// <exception cref="IOException">The local record quota is full.</exception>
-        /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
-        public Task<DHTRecord> PublishAliasAsync(string name, DHTRecord content, long revision = 1, CancellationToken cancellationToken = default)
-        {
-            return _publisher.PublishAliasAsync(name, content, revision, cancellationToken);
+            return _publisher.PublishAsync(source, cancellationToken);
         }
 
         /// <summary>
-        /// Reannounces an unexpired signed record for locally registered content, or replicates any publisher's withdrawal.
+        /// Serves and announces content whose blocks are already in the content store from its precomputed Merkle leaves,
+        /// without reading the content. Use it to resume serving many files after a restart when the application persisted each
+        /// manifest and its leaves next to a content store that keeps the blocks, for example on disk. A missing or altered
+        /// block is not detected here but fails the later requests for that block.
         /// </summary>
-        /// <param name="record">The existing signed publication or withdrawal; its revision and expiry are preserved.</param>
-        /// <param name="cancellationToken">Cancels announcement.</param>
-        /// <returns>The number of remote nodes accepting a replica.</returns>
-        /// <exception cref="ArgumentException">The content is not registered locally.</exception>
-        /// <exception cref="InvalidDataException">The record is expired or below a retained revision.</exception>
-        /// <exception cref="OperationCanceledException">Announcement was cancelled.</exception>
-        public Task<int> AnnounceAsync(DHTRecord record, CancellationToken cancellationToken = default)
-        {
-            return _publisher.AnnounceAsync(record, cancellationToken);
-        }
-
-        /// <summary>
-        /// Serves locally available content under an existing signed publication, typically another publisher's: reads the
-        /// stream into the content store, verifies it against the signed length, Merkle root and complete-file hash, registers
-        /// it and announces this node as a provider. Use it to resume serving files that outlived the process, for example a
-        /// replica's cache directory, without downloading them again.
-        /// </summary>
-        /// <param name="record">The publisher-signed, unexpired content manifest.</param>
-        /// <param name="source">A readable stream positioned at the beginning of the content; remains open.</param>
-        /// <param name="cancellationToken">Cancels reading, storing and announcing content.</param>
-        /// <returns>The number of remote nodes accepting this node's provider announcement.</returns>
-        /// <remarks>Blocks of rejected content may remain in the caller-owned content store.</remarks>
-        /// <exception cref="ArgumentNullException">The record is null.</exception>
-        /// <exception cref="ArgumentException">The record is a withdrawal or the source is not readable.</exception>
-        /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        /// <exception cref="InvalidDataException">
-        /// The record is expired, exceeds configured limits or is below a retained revision, or the content differs from it.
-        /// </exception>
-        /// <exception cref="IOException">Storage or metadata quotas prevent registration.</exception>
-        /// <exception cref="OperationCanceledException">The import was cancelled.</exception>
-        public Task<int> ImportContentAsync(DHTRecord record, Stream source, CancellationToken cancellationToken = default)
-        {
-            return _publisher.ImportContentAsync(record, source, cancellationToken);
-        }
-
-        /// <summary>
-        /// Serves locally available content under an existing signed publication, of this node or any publisher, from the
-        /// precomputed Merkle leaves of its blocks without reading the content: builds the tree from the leaves, checks it
-        /// against the signed block count and Merkle root, registers it and announces this node as a provider. Use it to
-        /// resume serving many files after a restart when the application persisted each file's leaves next to a content
-        /// store that keeps the blocks, for example on disk. The blocks must already be in the content store under their
-        /// leaf identifiers: a missing or altered block is not detected here but fails the later requests for that block.
-        /// </summary>
-        /// <param name="record">The publisher-signed, unexpired content manifest.</param>
+        /// <param name="manifest">The manifest.</param>
         /// <param name="leaves">
         /// The contiguous 32-byte leaf digests of every block in block order, as <see cref="MerkleTree.AppendLeaf"/>
         /// produces them; the buffer is copied and never retained.
         /// </param>
         /// <param name="cancellationToken">Cancels announcing content.</param>
-        /// <returns>The number of remote nodes accepting this node's provider announcement.</returns>
-        /// <exception cref="ArgumentNullException">The record is null.</exception>
-        /// <exception cref="ArgumentException">The record is a withdrawal, or the leaves are empty or not whole 32-byte digests.</exception>
+        /// <returns>The number of remote nodes that listed this node as a peer.</returns>
+        /// <exception cref="ArgumentNullException">The manifest is null.</exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        /// <exception cref="InvalidDataException">
-        /// The record is expired, exceeds configured limits or is below a retained revision, or the leaves differ from its
-        /// block count or Merkle root.
-        /// </exception>
-        /// <exception cref="IOException">The metadata quota prevents registration.</exception>
+        /// <exception cref="InvalidDataException">The manifest exceeds configured limits or the leaves differ from it.</exception>
+        /// <exception cref="IOException">The metadata quota is full.</exception>
+        /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
+        public Task<int> PublishAsync(DHTManifest manifest, ReadOnlyMemory<byte> leaves, CancellationToken cancellationToken = default)
+        {
+            return _publisher.PublishAsync(manifest, leaves, cancellationToken);
+        }
+
+        /// <summary>
+        /// Serves locally available content under a known manifest: reads the stream into the content store, verifies it against
+        /// the manifest and announces this node as a peer of the swarm. Use it to resume serving files that outlived the
+        /// process, for example a cache directory, without downloading them again.
+        /// </summary>
+        /// <param name="manifest">The manifest the content must match.</param>
+        /// <param name="source">A readable stream positioned at the beginning of the content; remains open.</param>
+        /// <param name="cancellationToken">Cancels reading, storing and announcing content.</param>
+        /// <returns>The number of remote nodes that listed this node as a peer.</returns>
+        /// <remarks>Blocks of rejected content may remain in the caller-owned content store.</remarks>
+        /// <exception cref="ArgumentNullException">The manifest is null.</exception>
+        /// <exception cref="ArgumentException">The source is not readable.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        /// <exception cref="InvalidDataException">The manifest exceeds configured limits or the content differs from it.</exception>
+        /// <exception cref="IOException">Storage failed or the metadata quota is full.</exception>
         /// <exception cref="OperationCanceledException">The import was cancelled.</exception>
-        public Task<int> ImportContentAsync(DHTRecord record, ReadOnlyMemory<byte> leaves, CancellationToken cancellationToken = default)
+        public Task<int> ImportContentAsync(DHTManifest manifest, Stream source, CancellationToken cancellationToken = default)
         {
-            return _publisher.ImportContentAsync(record, leaves, cancellationToken);
+            return _publisher.ImportContentAsync(manifest, source, cancellationToken);
+        }
+
+        /// <summary>Announces served content again at once; maintenance does so on its own every <see cref="DHTNodeOptions.RepublishInterval"/>.</summary>
+        /// <param name="infoHash">The infohash of content this node serves.</param>
+        /// <param name="cancellationToken">Cancels the announcement.</param>
+        /// <returns>The number of remote nodes that listed this node as a peer.</returns>
+        /// <exception cref="ArgumentException">The infohash is invalid or this node does not serve the content.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        /// <exception cref="OperationCanceledException">The announcement was cancelled.</exception>
+        public Task<int> AnnounceAsync(string infoHash, CancellationToken cancellationToken = default)
+        {
+            return _publisher.AnnounceAsync(infoHash, cancellationToken);
         }
 
         /// <summary>
-        /// Withdraws a key in this node's publisher namespace: signs a withdrawal whose revision supersedes every known
-        /// revision and replicates it near the key and near the withdrawn file hash. Honest nodes that receive it resolve the
-        /// key as withdrawn, drop provider claims and local content that no other publication references, and refuse older
-        /// revisions afterwards. Copies already downloaded by others cannot be recalled, and the same content can still be
-        /// published under other keys.
+        /// Stops serving content: requests for it are refused and maintenance no longer announces it. Other nodes forget this
+        /// node's announcement within an hour, and downloaders turn to other peers meanwhile. Stored blocks remain in the
+        /// caller-owned store.
         /// </summary>
-        /// <param name="name">The case-sensitive name in this identity's key namespace.</param>
-        /// <param name="revision">
-        /// The withdrawal revision, or zero to use one above every revision known locally and found in the DHT; an explicit
-        /// revision must exceed both.
-        /// </param>
-        /// <param name="cancellationToken">Cancels discovery and replication.</param>
-        /// <returns>The signed withdrawal; it remains locally effective even if no remote replica accepts it.</returns>
-        /// <exception cref="ArgumentException">The name is invalid, or the explicit revision does not supersede a known revision.</exception>
+        /// <param name="infoHash">The lowercase infohash.</param>
+        /// <returns>Whether this node was serving the content.</returns>
+        /// <exception cref="ArgumentException">The infohash is invalid.</exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        /// <exception cref="OperationCanceledException">The withdrawal was cancelled.</exception>
-        public Task<DHTRecord> UnpublishAsync(string name, long revision = 0, CancellationToken cancellationToken = default)
+        public bool StopProviding(string infoHash)
         {
-            return _publisher.UnpublishAsync(name, revision, cancellationToken);
+            return _publisher.StopProviding(infoHash);
         }
 
         /// <summary>
-        /// Stops serving a file locally: forgets its block geometry and this node's provider claims, so block requests are
-        /// refused and maintenance no longer announces it. Remote provider indexes keep this node's earlier claims until
-        /// they expire, and downloaders fail over to other providers. Stored blocks remain in the caller-owned store.
+        /// Downloads content from its swarm to a caller-owned stream, verifying every block against the infohash, and then
+        /// serves it to others.
         /// </summary>
-        /// <param name="fileHash">The SHA-256 digest of the complete file.</param>
-        /// <returns>Whether this node was providing the file.</returns>
-        /// <exception cref="ArgumentException">The hash is invalid.</exception>
-        /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        public bool StopProviding(string fileHash)
-        {
-            return _publisher.StopProviding(fileHash);
-        }
-
-        /// <summary>Resolves a key and downloads its fully verified file to a caller-owned stream.</summary>
-        /// <param name="key">The trusted publisher-scoped key.</param>
+        /// <param name="infoHash">The lowercase infohash obtained through a trusted application channel.</param>
         /// <param name="destination">A writable stream; remains open and may contain partial bytes on failure.</param>
-        /// <param name="expectedFileHash">An optional independently trusted SHA-256 pin.</param>
         /// <param name="cancellationToken">Cancels discovery, downloading and storage.</param>
-        /// <returns>The authenticated manifest after all blocks and the whole-file hash match.</returns>
-        /// <exception cref="FileNotFoundException">No publication could be found, or the publisher withdrew the key.</exception>
-        /// <exception cref="InvalidDataException">The trusted hash or content verification failed.</exception>
-        /// <exception cref="IOException">No usable provider or writable destination is available.</exception>
-        /// <exception cref="OperationCanceledException">Download was cancelled.</exception>
-        public Task<DHTRecord> DownloadAsync(DHTKey key, Stream destination, string? expectedFileHash = null, CancellationToken cancellationToken = default)
-        {
-            return _downloader.DownloadAsync(key, destination, expectedFileHash, cancellationToken);
-        }
-
-        /// <summary>
-        /// Downloads verified blocks concurrently from the discovered providers, preferring providers with lower packet loss,
-        /// and checks the complete SHA-256 digest.
-        /// </summary>
-        /// <param name="record">The verified, unexpired publisher manifest.</param>
-        /// <param name="destination">A writable stream; use application-managed staging when atomic publication is required.</param>
-        /// <param name="expectedFileHash">An optional independent complete-file hash pin.</param>
-        /// <param name="cancellationToken">Cancels the complete operation.</param>
-        /// <returns>The manifest after complete verification and optional provider announcement.</returns>
+        /// <returns>The manifest after all blocks were verified and written.</returns>
+        /// <exception cref="ArgumentException">The infohash is invalid or the destination is not writable.</exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        /// <exception cref="ArgumentException">The record is a withdrawal or the destination is not writable.</exception>
-        /// <exception cref="InvalidDataException">Manifest, block, Merkle or whole-file verification failed.</exception>
-        /// <exception cref="IOException">No provider supplied a valid block or a stream/store operation failed.</exception>
-        /// <exception cref="OperationCanceledException">The operation was cancelled.</exception>
-        public Task<DHTRecord> DownloadAsync(DHTRecord record, Stream destination, string? expectedFileHash = null, CancellationToken cancellationToken = default)
+        /// <exception cref="InvalidDataException">The content exceeds the configured limits.</exception>
+        /// <exception cref="IOException">No peer supplied a valid manifest or block, or the stream or store failed.</exception>
+        /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
+        public Task<DHTManifest> DownloadAsync(string infoHash, Stream destination, CancellationToken cancellationToken = default)
         {
-            return _downloader.DownloadAsync(record, destination, expectedFileHash, cancellationToken);
+            return _downloader.DownloadAsync(infoHash, destination, cancellationToken);
         }
 
         /// <summary>Downloads and authenticates one block directly or over a punched path.</summary>
-        /// <param name="record">The trusted signed manifest.</param>
-        /// <param name="provider">The final content provider at the endpoints observed for it.</param>
+        /// <param name="manifest">The trusted manifest.</param>
+        /// <param name="provider">The peer that serves the content, at the endpoints observed for it.</param>
         /// <param name="index">The zero-based block index.</param>
         /// <param name="cancellationToken">Cancels transfer.</param>
         /// <returns>The raw block after exact length, position and Merkle authentication.</returns>
+        /// <exception cref="ArgumentNullException">The manifest or peer is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">The index is outside the content.</exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
-        /// <exception cref="ArgumentException">The record is a withdrawal.</exception>
-        /// <exception cref="ArgumentOutOfRangeException">The index is outside the signed file.</exception>
-        /// <exception cref="InvalidDataException">The manifest or returned block is invalid.</exception>
-        /// <exception cref="IOException">The provider is unavailable.</exception>
+        /// <exception cref="InvalidDataException">The returned block is invalid.</exception>
+        /// <exception cref="IOException">The peer is unavailable or does not serve the block.</exception>
         /// <exception cref="OperationCanceledException">Transfer was cancelled.</exception>
-        public Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTRecord record, DHTPeer provider, int index, CancellationToken cancellationToken = default)
+        public Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTManifest manifest, DHTPeer provider, int index, CancellationToken cancellationToken = default)
         {
-            return _downloads.ReadBlockAsync(record, provider, index, cancellationToken);
+            return _downloads.ReadBlockAsync(manifest, provider, index, cancellationToken);
         }
 
         /// <summary>Gets the statistics collected for one peer during this node's lifetime, including its per-route breakdown.</summary>
@@ -633,16 +553,16 @@ namespace MajDHTNetwork
             return _routes.HasDirectRoute(nodeId, transport);
         }
 
-        /// <inheritdoc cref="ContentIndex.LocalRecordsToReannounce" />
-        internal List<(DHTRecord Record, long Deadline)> LocalRecordsToReannounce(bool scheduled)
+        /// <inheritdoc cref="LocalContentTable.ContentToReannounce" />
+        internal List<(string InfoHash, long Deadline)> ContentToReannounce(bool scheduled)
         {
-            return _index.LocalRecordsToReannounce(scheduled);
+            return _contents.ContentToReannounce(scheduled);
         }
 
-        /// <inheritdoc cref="RecordReannouncer.ReannounceLocalRecordsAsync" />
-        internal Task ReannounceLocalRecordsAsync(bool scheduled, CancellationToken cancellationToken)
+        /// <inheritdoc cref="ContentReannouncer.ReannounceAsync" />
+        internal Task ReannounceAsync(bool scheduled, CancellationToken cancellationToken)
         {
-            return _reannouncer.ReannounceLocalRecordsAsync(scheduled, cancellationToken);
+            return _reannouncer.ReannounceAsync(scheduled, cancellationToken);
         }
 
         /// <summary>Lists the endpoints this node listens on, pairing a wildcard listener with its loopback address.</summary>
@@ -681,6 +601,7 @@ namespace MajDHTNetwork
                 work.Add(_reannouncer.ContactAnnouncementLocked);
                 work.AddRange(_peers.VerificationWorkLocked());
                 work.AddRange(_discovery.WorkLocked());
+                work.AddRange(_swarm.WorkLocked());
                 work.Add(_keepAlive.Work);
                 work.AddRange(_punches.WorkLocked());
                 return Task.WhenAll(work);

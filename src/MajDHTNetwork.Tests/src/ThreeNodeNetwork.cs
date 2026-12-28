@@ -12,11 +12,9 @@ using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
-    /// <summary>Owns three independent real-socket nodes with an indirectly published file and alias.</summary>
+    /// <summary>Owns three independent real-socket nodes with an indirectly published file.</summary>
     internal sealed class ThreeNodeNetwork : IAsyncDisposable
     {
-        /// <summary>Gets the identity used to sign provider announcements.</summary>
-        internal DHTIdentity ProviderIdentity { get; }
         /// <summary>Gets the bootstrap node, which does not retain file content.</summary>
         internal MajDHTNode Bootstrap { get; }
         /// <summary>Gets the node that owns the published file.</summary>
@@ -25,29 +23,22 @@ namespace MajDHTNetwork.Tests
         internal MajDHTNode Downloader { get; }
         /// <summary>Gets the exact bytes of the published multi-block file.</summary>
         internal byte[] Input { get; }
-        /// <summary>Gets the original signed file binding.</summary>
-        internal DHTRecord Record { get; }
-        /// <summary>Gets a second publisher-scoped key for the same content hash.</summary>
-        internal DHTRecord Alias { get; }
+        /// <summary>Gets the manifest of the published file.</summary>
+        internal DHTManifest Manifest { get; }
 
-        /// <summary>Retains the nodes and signed records of an initialized test network.</summary>
-        /// <param name="providerIdentity">The provider signing identity.</param>
+        /// <summary>Retains the nodes and the manifest of an initialized test network.</summary>
         /// <param name="bootstrap">The bootstrap node.</param>
         /// <param name="provider">The file provider node.</param>
         /// <param name="downloader">The indirectly joined download node.</param>
         /// <param name="input">The original file bytes.</param>
-        /// <param name="record">The original file binding.</param>
-        /// <param name="alias">The independent alias binding.</param>
-        private ThreeNodeNetwork(DHTIdentity providerIdentity, MajDHTNode bootstrap, MajDHTNode provider,
-            MajDHTNode downloader, byte[] input, DHTRecord record, DHTRecord alias)
+        /// <param name="manifest">The manifest of the published file.</param>
+        private ThreeNodeNetwork(MajDHTNode bootstrap, MajDHTNode provider, MajDHTNode downloader, byte[] input, DHTManifest manifest)
         {
-            ProviderIdentity = providerIdentity;
             Bootstrap = bootstrap;
             Provider = provider;
             Downloader = downloader;
             Input = input;
-            Record = record;
-            Alias = alias;
+            Manifest = manifest;
         }
 
         /// <summary>Starts three nodes and publishes a multi-block file before the downloader joins.</summary>
@@ -57,9 +48,8 @@ namespace MajDHTNetwork.Tests
         /// <exception cref="OperationCanceledException">Initialization was cancelled.</exception>
         internal static async Task<ThreeNodeNetwork> CreateAsync(DHTTransport transport, CancellationToken token)
         {
-            var identity = new DHTIdentity();
             var bootstrap = new MajDHTNode(Options(transport));
-            var provider = new MajDHTNode(Options(transport), identity);
+            var provider = new MajDHTNode(Options(transport));
             MajDHTNode? downloader = null;
             try
             {
@@ -67,8 +57,7 @@ namespace MajDHTNetwork.Tests
                 await provider.JoinAsync(bootstrap.LocalPeer, token);
                 var input = Crypto.Random((16384 * 2) + 79);
                 using var source = new MemoryStream(input);
-                var record = await provider.PublishAsync("songs/test", source, cancellationToken: token);
-                var alias = await provider.PublishAliasAsync("songs/alternate", record, cancellationToken: token);
+                var manifest = await provider.PublishAsync(source, cancellationToken: token);
                 // The downloader joins through a configured endpoint rather than a pre-shared contact.
                 var downloaderOptions = Options(transport);
                 var port = transport == DHTTransport.Tcp ? bootstrap.LocalPeer.TcpPort() : bootstrap.LocalPeer.UdpPort();
@@ -76,7 +65,7 @@ namespace MajDHTNetwork.Tests
                 downloader = new MajDHTNode(downloaderOptions);
                 await downloader.StartAsync(token);
                 Assert.Equal(1, await downloader.BootstrapAsync(token));
-                return new ThreeNodeNetwork(identity, bootstrap, provider, downloader, input, record, alias);
+                return new ThreeNodeNetwork(bootstrap, provider, downloader, input, manifest);
             }
             catch
             {

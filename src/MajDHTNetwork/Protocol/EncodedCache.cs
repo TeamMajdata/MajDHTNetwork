@@ -7,7 +7,7 @@ namespace MajDHTNetwork.Protocol
 {
     /// <summary>
     /// Caches immutable objects parsed and verified from canonical bytes, keyed by the digest of those bytes, so that a
-    /// contact or record that arrives repeatedly, for example the sender of every request, is verified and allocated once.
+    /// contact that arrives repeatedly, for example the sender of every request, is verified and allocated once.
     /// </summary>
     /// <typeparam name="T">The immutable parsed type.</typeparam>
     internal sealed class EncodedCache<T> where T : class

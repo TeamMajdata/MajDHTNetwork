@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
 using MajDHTNetwork.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
+using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
@@ -24,8 +25,8 @@ namespace MajDHTNetwork.Tests
         internal byte[] Content { get; }
         /// <summary>Gets the signed contact paired with an address where nothing listens, so only observed routes reach this peer.</summary>
         internal DHTPeer Peer { get; }
-        /// <summary>Gets the valid signed manifest for the single content block.</summary>
-        internal DHTRecord Record { get; }
+        /// <summary>Gets the manifest of the single content block.</summary>
+        internal DHTManifest Manifest { get; }
         /// <summary>Signals that an introduced real node attempted its outgoing authenticated probe.</summary>
         internal TaskCompletionSource<bool> PunchObserved { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -41,8 +42,7 @@ namespace MajDHTNetwork.Tests
             Identity = identity ?? new DHTIdentity();
             Content = content == null ? new byte[] { 2, 4, 6, 8 } : (byte[])content.Clone();
             _kind = transport;
-            Record = DHTRecord.Create(Identity, "nat/authenticated-provider", Crypto.Hex(Crypto.Hash(Content)),
-                Crypto.Hex(MerkleTree.Leaf(Content)), Content.Length, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
+            Manifest = Describe(Content, 1024).Manifest;
             var options = new DHTNodeOptions
             {
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,

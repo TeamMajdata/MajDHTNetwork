@@ -7,22 +7,18 @@ namespace MajDHTNetwork.Node
     /// <summary>Keeps the validated result of one lookup or lookup round.</summary>
     internal sealed class LookupResult
     {
-        /// <summary>The closest returned contacts.</summary>
+        /// <summary>Gets the nodes nearest the target.</summary>
+        internal List<DHTPeer> Nodes { get; }
+        /// <summary>Gets the peers of the target's swarm.</summary>
         internal List<DHTPeer> Peers { get; }
-        /// <summary>The matching signed publication, if any.</summary>
-        internal DHTRecord? Record { get; }
-        /// <summary>The live content-provider contacts.</summary>
-        internal List<DHTPeer> Providers { get; }
 
         /// <summary>Creates a lookup result snapshot.</summary>
-        /// <param name="peers">The closest peers.</param>
-        /// <param name="record">The matching record.</param>
-        /// <param name="providers">The known providers.</param>
-        internal LookupResult(List<DHTPeer> peers, DHTRecord? record, List<DHTPeer> providers)
+        /// <param name="nodes">The nearest nodes.</param>
+        /// <param name="peers">The swarm peers.</param>
+        internal LookupResult(List<DHTPeer> nodes, List<DHTPeer> peers)
         {
+            Nodes = nodes;
             Peers = peers;
-            Record = record;
-            Providers = providers;
         }
     }
 }

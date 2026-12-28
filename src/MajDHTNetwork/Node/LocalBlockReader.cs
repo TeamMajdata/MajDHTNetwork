@@ -3,7 +3,6 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using MajDHTNetwork.Protocol;
 
 #nullable enable
 
@@ -14,8 +13,8 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed records, provider claims and local content trees.</summary>
-        private readonly ContentIndex _index;
+        /// <summary>The content this node serves.</summary>
+        private readonly LocalContentTable _contents;
         /// <summary>The caller-owned content store.</summary>
         private readonly IDHTContentStore _store;
         /// <summary>The optional caller-supplied source of content that is requested but not served locally.</summary>
@@ -23,70 +22,63 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
-        /// <param name="index">The signed records, provider claims and local content trees.</param>
+        /// <param name="contents">The content this node serves.</param>
         /// <param name="store">The caller-owned content store.</param>
         /// <param name="contentFallback">The optional caller-supplied source of content that is requested but not served locally.</param>
-        internal LocalBlockReader(NodeContext context, ContentIndex index, IDHTContentStore store, IDHTContentFallback? contentFallback)
+        internal LocalBlockReader(NodeContext context, LocalContentTable contents, IDHTContentStore store, IDHTContentFallback? contentFallback)
         {
             _context = context;
-            _index = index;
+            _contents = contents;
             _store = store;
             _contentFallback = contentFallback;
         }
 
-        /// <summary>
-        /// Reads a block requested by a peer, first asking the content fallback once when the requested geometry is not
-        /// registered locally.
-        /// </summary>
-        /// <param name="record">The requested signed geometry.</param>
-        /// <param name="index">The requested block index.</param>
+        /// <summary>Finds content requested by a peer, first asking the content fallback once when it is not served yet.</summary>
+        /// <param name="infoHash">The requested infohash.</param>
         /// <param name="cancellationToken">The bounded request lifetime.</param>
-        /// <returns>The raw block and its authentication path.</returns>
+        /// <returns>The content.</returns>
         /// <exception cref="IOException">The content is not available locally, even after the fallback.</exception>
-        /// <exception cref="InvalidDataException">The stored block no longer matches its signed geometry.</exception>
         /// <exception cref="OperationCanceledException">The request lifetime ended.</exception>
-        internal async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadServedBlockAsync(DHTRecord record, int index,
-            CancellationToken cancellationToken)
+        internal async Task<LocalContent> FindServedAsync(string infoHash, CancellationToken cancellationToken)
         {
-            if (_contentFallback != null && !_index.IsContentRegistered(record))
+            var content = _contents.Find(infoHash);
+            if (content == null && _contentFallback != null)
             {
                 try
                 {
-                    var acquired = await _contentFallback.TryAcquireAsync(record, cancellationToken).ConfigureAwait(false);
+                    var acquired = await _contentFallback.TryAcquireAsync(infoHash, cancellationToken).ConfigureAwait(false);
                     _context.Log(LogLevel.Debug, acquired ? "Content fallback made requested content available." : "Content fallback declined a request.");
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     _context.Log(LogLevel.Warning, "Content fallback failed: ", exception);
                 }
+                content = _contents.Find(infoHash);
             }
-            return await ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false);
+            return content ?? throw new IOException("The requested content is not served locally.");
         }
 
         /// <summary>Reads and reauthenticates a stored block before serving it.</summary>
-        /// <param name="record">The requested signed geometry.</param>
+        /// <param name="content">The served content.</param>
         /// <param name="index">The requested block index.</param>
         /// <param name="cancellationToken">The storage lifetime.</param>
-        /// <returns>The raw block and its authentication path.</returns>
-        internal async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadLocalBlockAsync(DHTRecord record, int index, CancellationToken cancellationToken)
+        /// <returns>The raw block.</returns>
+        /// <exception cref="IOException">The store no longer holds the block.</exception>
+        /// <exception cref="InvalidDataException">The index is outside the content, or the stored block no longer matches its leaf.</exception>
+        /// <exception cref="OperationCanceledException">The storage lifetime ended.</exception>
+        internal async Task<ReadOnlyMemory<byte>> ReadBlockAsync(LocalContent content, int index, CancellationToken cancellationToken)
         {
-            var tree = _index.FindLocalTree(record);
-            if (tree == null)
+            if (index < 0 || index >= content.Manifest.BlockCount)
             {
-                throw new IOException("The requested content geometry is not available locally.");
+                throw new InvalidDataException("The requested block is outside the content.");
             }
-            var stored = await _store.GetAsync(tree.LeafId(index), cancellationToken).ConfigureAwait(false);
+            var stored = await _store.GetAsync(content.Tree.LeafId(index), cancellationToken).ConfigureAwait(false);
             if (!stored.HasValue)
             {
                 throw new IOException("The content block is no longer available in storage.");
             }
-            if (stored.Value.Length > record.BlockSize)
-            {
-                throw new InvalidDataException("The stored block exceeds its signed geometry.");
-            }
-            var bytes = stored.Value;
-            tree.VerifyLocal(record, index, bytes.Span);
-            return (bytes, tree);
+            content.Tree.VerifyLocal(content.Manifest, index, stored.Value.Span);
+            return stored.Value;
         }
     }
 }

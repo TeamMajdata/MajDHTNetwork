@@ -33,7 +33,7 @@ namespace MajDHTNetwork.Tests
             await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.StartAsync(token));
             await node.StopAsync();
             using var source = new MemoryStream(new byte[1]);
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.PublishAsync("stopped", source, cancellationToken: token));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.PublishAsync(source, cancellationToken: token));
             await node.StopAsync();
             Assert.ThrowsAny<InvalidOperationException>(() => node.LocalPeer);
             Assert.True(logs.Contains(LogLevel.Information), "Lifecycle logging must survive diagnostic callback exceptions.");
@@ -102,8 +102,8 @@ namespace MajDHTNetwork.Tests
             await using var provider = new MajDHTNode(Options(DHTTransport.Tcp), contentStore: store);
             await provider.StartAsync(token);
             using var content = new MemoryStream(new byte[32]);
-            var record = await provider.PublishAsync("blocked", content, cancellationToken: token);
-            var read = observer.ReadBlockAsync(record, provider.LocalPeer, 0, cancellationToken: token);
+            var manifest = await provider.PublishAsync(content, cancellationToken: token);
+            var read = observer.ReadBlockAsync(manifest, provider.LocalPeer, 0, cancellationToken: token);
             await store.Entered.Task.WaitAsync(token);
             await observer.StopAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);

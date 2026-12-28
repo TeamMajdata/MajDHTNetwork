@@ -7,13 +7,14 @@ namespace MajDHTNetwork.Protocol
     {
         /// <summary>Returns the current authenticated contact.</summary>
         Ping = 1,
-        /// <summary>Looks up nodes, records or providers.</summary>
+        /// <summary>Looks up the nodes nearest to an identifier and the peers of a swarm.</summary>
         Find = 2,
-        /// <summary>Stores a signed record and authenticated provider claim.</summary>
-        Store = 3,
+        /// <summary>Lists the sender as a peer that serves an infohash.</summary>
+        Announce = 3,
         /// <summary>Returns an authenticated content block.</summary>
         Block = 4,
-        // The value 5 is unassigned; envelopes that carry it are rejected.
+        /// <summary>Returns the manifest of an infohash and the blocks the receiver serves.</summary>
+        Have = 5,
         /// <summary>Registers observed endpoints or coordinates an authenticated introduction.</summary>
         Traversal = 6,
         /// <summary>Confirms an introduced direct path.</summary>

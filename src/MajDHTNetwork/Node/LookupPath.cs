@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -29,14 +28,12 @@ namespace MajDHTNetwork.Node
         private readonly HashSet<string> _responsive = new HashSet<string>(StringComparer.Ordinal);
         /// <summary>The queried nodes that exceeded the silence limit and have not answered since.</summary>
         private readonly HashSet<string> _silent = new HashSet<string>(StringComparer.Ordinal);
-        /// <summary>The providers named by the answers.</summary>
-        private readonly Dictionary<string, DHTPeer> _providers = new Dictionary<string, DHTPeer>(StringComparer.Ordinal);
+        /// <summary>The swarm peers named by the answers.</summary>
+        private readonly Dictionary<string, DHTPeer> _peers = new Dictionary<string, DHTPeer>(StringComparer.Ordinal);
         /// <summary>The queries without a reply.</summary>
         private readonly List<LookupQuery> _pending = new List<LookupQuery>();
         /// <summary>Signals every ended query.</summary>
         private readonly SemaphoreSlim _progress = new SemaphoreSlim(0);
-        /// <summary>The newest matching publication.</summary>
-        private DHTRecord? _record;
 
         /// <summary>Gets the queries that were still unanswered when the path ended, which the caller keeps or abandons.</summary>
         internal IReadOnlyList<LookupQuery> Unanswered => _pending;
@@ -66,8 +63,7 @@ namespace MajDHTNetwork.Node
         /// has answered on any path yet.
         /// </summary>
         /// <param name="cancellationToken">The lookup lifetime.</param>
-        /// <returns>The path's responsive nearest contacts, best record and providers.</returns>
-        /// <exception cref="InvalidDataException">A publisher signed conflicting content at the same revision.</exception>
+        /// <returns>The path's responsive nearest nodes and the swarm peers they named.</returns>
         /// <exception cref="OperationCanceledException">The lookup was cancelled.</exception>
         internal async Task<LookupResult> RunAsync(CancellationToken cancellationToken)
         {
@@ -104,11 +100,10 @@ namespace MajDHTNetwork.Node
                     closest.Add(candidate);
                 }
             }
-            return new LookupResult(closest, _record, new List<DHTPeer>(_providers.Values));
+            return new LookupResult(closest, new List<DHTPeer>(_peers.Values));
         }
 
         /// <summary>Takes over the replies that arrived and marks the nodes that became silent.</summary>
-        /// <exception cref="InvalidDataException">A publisher signed conflicting content at the same revision.</exception>
         private void AbsorbReplies()
         {
             for (var index = _pending.Count - 1; index >= 0; index--)
@@ -141,29 +136,24 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Merges one answer into the path.</summary>
         /// <param name="reply">The validated answer.</param>
-        /// <exception cref="InvalidDataException">A publisher signed conflicting content at the same revision.</exception>
         private void Absorb(LookupResult reply)
         {
-            foreach (var peer in reply.Peers)
+            foreach (var node in reply.Nodes)
             {
-                var isOwnedByPath = peer.NodeId != _plan.LocalNodeId
-                    && (!_plan.Budget.IsClaimed(peer.NodeId) || _responsive.Contains(peer.NodeId));
-                var isKnown = _candidates.TryGetValue(peer.NodeId, out var existing);
+                var isOwnedByPath = node.NodeId != _plan.LocalNodeId
+                    && (!_plan.Budget.IsClaimed(node.NodeId) || _responsive.Contains(node.NodeId));
+                var isKnown = _candidates.TryGetValue(node.NodeId, out var existing);
                 var fitsCandidates = isOwnedByPath && (isKnown || _candidates.Count < _plan.MaxCandidates);
-                if (fitsCandidates && (!isKnown || peer.Sequence > existing!.Sequence))
+                if (fitsCandidates && (!isKnown || node.Sequence > existing!.Sequence))
                 {
-                    _candidates[peer.NodeId] = peer;
+                    _candidates[node.NodeId] = node;
                 }
             }
-            if (reply.Record != null)
+            foreach (var peer in reply.Peers)
             {
-                _record = ContentIndex.Newer(_record, reply.Record);
-            }
-            foreach (var provider in reply.Providers)
-            {
-                if (_providers.Count < _plan.MaxCandidates)
+                if (_peers.Count < _plan.MaxCandidates)
                 {
-                    _providers[provider.NodeId] = provider;
+                    _peers[peer.NodeId] = peer;
                 }
             }
         }

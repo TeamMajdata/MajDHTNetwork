@@ -1,24 +1,25 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Threading.Tasks;
+using MajDHTNetwork.Protocol;
 
 #nullable enable
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Periodically renews the local contact, prunes the index, restores connectivity and starts reannouncements.</summary>
+    /// <summary>Periodically renews the local contact, prunes the swarm index, restores connectivity and starts reannouncements.</summary>
     internal sealed class NodeMaintenance
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
         /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
-        /// <summary>The signed records, provider claims and local content trees.</summary>
-        private readonly ContentIndex _index;
+        /// <summary>The peers that announced content to this node.</summary>
+        private readonly SwarmIndex _swarms;
         /// <summary>The bootstrap and iterative lookups.</summary>
         private readonly PeerDiscovery _discovery;
         /// <summary>The renewal of local announcements.</summary>
-        private readonly RecordReannouncer _reannouncer;
+        private readonly ContentReannouncer _reannouncer;
         /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The maintenance loop task.</summary>
@@ -34,16 +35,16 @@ namespace MajDHTNetwork.Node
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="contact">The signed local contact.</param>
-        /// <param name="index">The signed records, provider claims and local content trees.</param>
+        /// <param name="swarms">The peers that announced content to this node.</param>
         /// <param name="discovery">The bootstrap and iterative lookups.</param>
         /// <param name="reannouncer">The renewal of local announcements.</param>
         /// <param name="assistants">The registrations with Traversal nodes.</param>
-        internal NodeMaintenance(NodeContext context, LocalContactState contact, ContentIndex index, PeerDiscovery discovery,
-            RecordReannouncer reannouncer, AssistantClient assistants)
+        internal NodeMaintenance(NodeContext context, LocalContactState contact, SwarmIndex swarms, PeerDiscovery discovery,
+            ContentReannouncer reannouncer, AssistantClient assistants)
         {
             _context = context;
             _contact = contact;
-            _index = index;
+            _swarms = swarms;
             _discovery = discovery;
             _reannouncer = reannouncer;
             _assistants = assistants;
@@ -71,13 +72,13 @@ namespace MajDHTNetwork.Node
                     lock (_context.Gate)
                     {
                         _contact.RefreshLocalContactLocked();
-                        _index.PruneLocked();
+                        _swarms.PruneLocked();
                     }
                     if (_context.Options.BootstrapEndpoints.Count != 0 && _discovery.IsIsolated())
                     {
                         await _discovery.BootstrapInBackgroundAsync().ConfigureAwait(false);
                     }
-                    await _discovery.LookupAsync(0, _context.NodeId, _context.Lifetime).ConfigureAwait(false);
+                    await _discovery.LookupAsync(FindMode.Nodes, _context.NodeId, _context.Lifetime).ConfigureAwait(false);
                     await _assistants.ReplaceLapsedSessionsAsync(_context.Lifetime).ConfigureAwait(false);
                     // A pass can yield to publications for a long time, so it runs apart from this loop, which keeps renewing
                     // the contact and pruning on time; the next pass starts at the first interval after it ended.

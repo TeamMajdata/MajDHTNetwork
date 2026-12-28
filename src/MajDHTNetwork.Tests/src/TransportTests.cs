@@ -41,15 +41,14 @@ namespace MajDHTNetwork.Tests
             await client.JoinAsync(fallback, token);
             Assert.True(client.KnownPeers.Count == 1, "UDP must recover a failed TCP connection.");
             using var source = new MemoryStream(Encoding.UTF8.GetBytes("dual transport"));
-            var record = await server.PublishAsync("dual", source, cancellationToken: token);
+            var manifest = await server.PublishAsync(source, cancellationToken: token);
             using var destination = new MemoryStream();
-            await client.DownloadAsync(record.Key, destination, record.FileHash, token);
-            Assert.True(destination.Length == record.Length, "Direct TCP must remain available after UDP fallback.");
+            await client.DownloadAsync(manifest.InfoHash, destination, token);
+            Assert.True(destination.Length == manifest.Length, "Direct TCP must remain available after UDP fallback.");
             await Task.Delay(TimeSpan.FromSeconds(1.1), token);
-            var providers = await client.FindProvidersAsync(record.FileHash, token);
-            Assert.Equal(2, providers.Count);
-            Assert.Contains(providers, provider => provider.NodeId == server.NodeId);
-            Assert.True(new List<DHTPeer>(providers).Exists(provider => provider.NodeId == client.NodeId), "A node that downloaded content must provide it as well.");
+            Assert.Equal(server.NodeId, Assert.Single(await client.FindPeersAsync(manifest.InfoHash, token)).NodeId);
+            var downloaders = await server.FindPeersAsync(manifest.InfoHash, token);
+            Assert.True(downloaders.Count == 1 && downloaders[0].NodeId == client.NodeId, "A node that downloaded content must provide it as well.");
         }
 
         /// <summary>Transfers a published file over IPv6 loopback when the host supports IPv6 sockets.</summary>
@@ -66,9 +65,9 @@ namespace MajDHTNetwork.Tests
             await Task.WhenAll(provider.StartAsync(token), client.StartAsync(token));
             await client.JoinAsync(provider.LocalPeer, token);
             using var source = new MemoryStream(Crypto.Random(2049));
-            var record = await provider.PublishAsync("ipv6", source, cancellationToken: token);
+            var manifest = await provider.PublishAsync(source, cancellationToken: token);
             using var destination = new MemoryStream();
-            await client.DownloadAsync(record, destination, record.FileHash, token);
+            await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(destination.Length == source.Length, "IPv6 file download must preserve its length and whole-file hash.");
         }
 

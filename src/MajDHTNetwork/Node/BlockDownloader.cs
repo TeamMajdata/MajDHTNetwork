@@ -17,6 +17,8 @@ namespace MajDHTNetwork.Node
         private readonly PeerStatisticsStore _statistics;
         /// <summary>The authenticated requests to peers.</summary>
         private readonly RequestClient _requests;
+        /// <summary>The content this node serves.</summary>
+        private readonly LocalContentTable _contents;
         /// <summary>The reader of locally stored blocks.</summary>
         private readonly LocalBlockReader _blocks;
         /// <summary>The caller-owned content store.</summary>
@@ -27,44 +29,38 @@ namespace MajDHTNetwork.Node
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
         /// <param name="requests">The authenticated requests to peers.</param>
+        /// <param name="contents">The content this node serves.</param>
         /// <param name="blocks">The reader of locally stored blocks.</param>
         /// <param name="store">The caller-owned content store.</param>
-        internal BlockDownloader(PeerLink link, RequestClient requests, LocalBlockReader blocks, IDHTContentStore store)
+        internal BlockDownloader(PeerLink link, RequestClient requests, LocalContentTable contents, LocalBlockReader blocks, IDHTContentStore store)
         {
             _context = link.Context;
             _statistics = link.Statistics;
             _requests = requests;
+            _contents = contents;
             _blocks = blocks;
             _store = store;
         }
 
-        /// <inheritdoc cref="MajDHTNode.ReadBlockAsync(DHTRecord, DHTPeer, int, CancellationToken)" />
-        internal async Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTRecord record, DHTPeer provider, int index, CancellationToken cancellationToken)
+        /// <inheritdoc cref="MajDHTNode.ReadBlockAsync(DHTManifest, DHTPeer, int, CancellationToken)" />
+        internal async Task<ReadOnlyMemory<byte>> ReadBlockAsync(DHTManifest manifest, DHTPeer provider, int index, CancellationToken cancellationToken)
         {
-            if (record == null || provider == null)
+            if (manifest == null || provider == null)
             {
-                throw new ArgumentNullException(nameof(record));
+                throw new ArgumentNullException(manifest == null ? nameof(manifest) : nameof(provider));
             }
-            if (record.IsWithdrawn)
-            {
-                throw new ArgumentException("A withdrawal has no content blocks.", nameof(record));
-            }
-            if (index < 0 || index >= record.BlockCount)
+            if (index < 0 || index >= manifest.BlockCount)
             {
                 throw new ArgumentOutOfRangeException(nameof(index));
             }
-            if (record.IsExpired || record.Length > _context.Options.MaxFileSize)
-            {
-                throw new InvalidDataException("Invalid or oversized manifest.");
-            }
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            using var block = await ReadBlockCoreAsync(record, provider, index, cancellation.Token).ConfigureAwait(false);
+            using var block = await ReadBlockCoreAsync(manifest, provider, index, cancellation.Token).ConfigureAwait(false);
             // A pooled frame never escapes as a public result: a remote block is copied before its frame is released.
             return block.Preserve();
         }
 
-        /// <summary>Reads one block of a validated manifest with a lifetime the caller already linked to the node.</summary>
-        /// <param name="record">The validated signed manifest.</param>
+        /// <summary>Reads one block with a lifetime the caller already linked to the node.</summary>
+        /// <param name="manifest">The trusted manifest.</param>
         /// <param name="provider">The final content provider.</param>
         /// <param name="index">The validated block index.</param>
         /// <param name="cancellationToken">The transfer lifetime, already linked to the node lifetime.</param>
@@ -72,19 +68,20 @@ namespace MajDHTNetwork.Node
         /// The raw block after exact length, position and Merkle authentication: a stable store view for a local block, or a
         /// view inside the provider's response frame that the caller releases by disposing it.
         /// </returns>
-        internal async Task<OwnedMemory> ReadBlockCoreAsync(DHTRecord record, DHTPeer provider, int index, CancellationToken cancellationToken)
+        internal async Task<OwnedMemory> ReadBlockCoreAsync(DHTManifest manifest, DHTPeer provider, int index, CancellationToken cancellationToken)
         {
             if (provider.NodeId == _context.NodeId)
             {
-                return new OwnedMemory((await _blocks.ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false)).Bytes);
+                var content = _contents.Find(manifest.InfoHash) ?? throw new IOException("The content is not served locally.");
+                return new OwnedMemory(await _blocks.ReadBlockAsync(content, index, cancellationToken).ConfigureAwait(false));
             }
             using var body = new Wire();
-            BlockMessage.WriteRequest(body, record, index);
+            BlockMessage.WriteRequest(body, manifest.InfoHash, index);
             var response = await _requests.RequestAsync(provider, Operation.Block, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
             try
             {
                 using var reader = new Wire(response.Bytes);
-                return response.Narrow(BlockMessage.ReadResponse(reader, record, index));
+                return response.Narrow(BlockMessage.ReadResponse(reader, manifest, index));
             }
             catch
             {
