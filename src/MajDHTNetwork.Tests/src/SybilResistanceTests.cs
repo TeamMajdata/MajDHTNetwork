@@ -129,23 +129,37 @@ namespace MajDHTNetwork.Tests
             await WaitUntilAsync(() => Contains(node.KnownPeers, honest.Peer.NodeId), token);
             var admitted = node.KnownPeers[0];
             Assert.True(admitted.WasObservedAt(DHTTransport.Tcp, honest.Endpoint), "The sender must be admitted at the source it sent from.");
-            // The forger mints identities; the verification pings sealed to them cannot be answered by its own identity.
-            await using var forger = new ScriptedPeer(IPAddress.Parse("127.0.0.7"), DHTCapabilities.Download, DHTReachability.Unknown);
-            var forged = new HashSet<string>();
-            for (var index = 0; index < 20; index++)
+            // The forger mints identities; the verification pings sealed to them cannot be answered by its own identity. Each
+            // identity sends from its own port, because the node closes the TCP session of an unanswered ping, which would
+            // interrupt the next request if they shared one.
+            var forgers = new List<ScriptedPeer>();
+            try
             {
-                var identity = new DHTIdentity();
-                forged.Add(identity.NodeId);
-                Assert.Equal(0, (await forger.SendAsync(node.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token, identity)).Status);
+                var forged = new HashSet<string>();
+                for (var index = 0; index < 20; index++)
+                {
+                    var forger = new ScriptedPeer(IPAddress.Parse("127.0.0.7"), DHTCapabilities.Download, DHTReachability.Unknown);
+                    forgers.Add(forger);
+                    var identity = new DHTIdentity();
+                    forged.Add(identity.NodeId);
+                    Assert.Equal(0, (await forger.SendAsync(node.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token, identity)).Status);
+                }
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+                Assert.Equal(0, CountIn(node.KnownPeers, forged));
+                var verifications = 0;
+                foreach (var identity in forged)
+                {
+                    verifications += node.GetPeerStatistics(identity) == null ? 0 : 1;
+                }
+                Assert.InRange(verifications, 1, PeerDirectory.VerificationsPerNetwork);
             }
-            await Task.Delay(TimeSpan.FromSeconds(2), token);
-            Assert.Equal(0, CountIn(node.KnownPeers, forged));
-            var verifications = 0;
-            foreach (var identity in forged)
+            finally
             {
-                verifications += node.GetPeerStatistics(identity) == null ? 0 : 1;
+                foreach (var forger in forgers)
+                {
+                    await forger.DisposeAsync();
+                }
             }
-            Assert.InRange(verifications, 1, PeerDirectory.VerificationsPerNetwork);
         }
 
         /// <summary>
