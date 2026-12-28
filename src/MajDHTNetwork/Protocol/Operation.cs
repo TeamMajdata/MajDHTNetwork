@@ -13,8 +13,7 @@ namespace MajDHTNetwork.Protocol
         Store = 3,
         /// <summary>Returns an authenticated content block.</summary>
         Block = 4,
-        /// <summary>Opens a forwarding session, relays one opaque request through a Forwarder or delivers one to its destination.</summary>
-        Forward = 5,
+        // The value 5 is unassigned; envelopes that carry it are rejected.
         /// <summary>Registers observed endpoints, coordinates an authenticated introduction or arranges a dial-back.</summary>
         Traversal = 6,
         /// <summary>Confirms an introduced direct path.</summary>

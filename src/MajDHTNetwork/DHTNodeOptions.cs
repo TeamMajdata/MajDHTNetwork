@@ -172,7 +172,7 @@ namespace MajDHTNetwork
             var hasNoPort = TcpPort == null && UdpPort == null;
             var hasInvalidPort = TcpPort < 0 || TcpPort > 65535 || UdpPort < 0 || UdpPort > 65535;
             var hasInvalidTransport = PreferredTransport != DHTTransport.Tcp && PreferredTransport != DHTTransport.Udp;
-            var knownCapabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
+            var knownCapabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal;
             var hasUnknownCapabilities = (Capabilities & ~knownCapabilities) != 0;
             return hasNoPort || hasInvalidPort || hasInvalidTransport || hasUnknownCapabilities;
         }

@@ -43,7 +43,7 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<InvalidDataException>(() => new DHTContact(contactBytes));
         }
 
-        /// <summary>Rejects substituted recipients, forged senders, modified ciphertext and nested forwards.</summary>
+        /// <summary>Rejects substituted recipients, forged senders, modified ciphertext and unassigned operations.</summary>
         [Fact]
         public void EncryptedEnvelopesAuthenticateSenderRecipientAndPayload()
         {
@@ -67,10 +67,11 @@ namespace MajDHTNetwork.Tests
                 "A failed authentication must zero the ciphertext region instead of leaving partial plaintext.");
             var forged = message.Seal(new DHTIdentity(), recipient);
             Assert.ThrowsAny<CryptographicException>(() => Packet.Open(remote, forged));
-            Packet.CheckForward(encrypted, recipient.NodeId);
-            Assert.ThrowsAny<InvalidDataException>(() => Packet.CheckForward(encrypted, sender.NodeId));
-            var nested = new Packet(sender, Crypto.Random(16), (byte)Operation.Forward, Array.Empty<byte>()).Seal(identity, recipient);
-            Assert.ThrowsAny<InvalidDataException>(() => Packet.CheckForward(nested, recipient.NodeId));
+            foreach (var kind in new byte[] { 0, 5, 10 })
+            {
+                var unassigned = new Packet(sender, Crypto.Random(16), kind, Array.Empty<byte>()).Seal(identity, recipient);
+                Assert.ThrowsAny<InvalidDataException>(() => Packet.Open(remote, unassigned));
+            }
         }
 
         /// <summary>Rejects oversized wire fields, unspecified listen addresses and invalid key names.</summary>

@@ -164,62 +164,6 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(tamperedReader, record, 2));
         }
 
-        /// <summary>Relays and delivers only data requests addressed to the declared destination and round-trips sessions and opaque responses.</summary>
-        [Fact]
-        public void ForwardMessagesRelayOnlyDataRequests()
-        {
-            var sender = new DHTIdentity();
-            var destination = new DHTIdentity();
-            var senderPeer = DHTPeer.Create(sender, IPAddress.Loopback, 3000, 0, DHTCapabilities.Download);
-            var destinationPeer = DHTPeer.Create(destination, IPAddress.Loopback, 3001, 0, DHTCapabilities.Provide);
-            var inner = new Packet(senderPeer, Crypto.Random(Packet.RequestIdLength), (byte)Operation.Ping, ReadOnlyMemory<byte>.Empty)
-                .Seal(sender, destinationPeer);
-            using var request = new Wire();
-            ForwardMessage.WriteRelayRequest(request, destinationPeer.NodeId, inner);
-            using var requestReader = new Wire(request.WrittenMemory);
-            Assert.Equal(ForwardAction.Relay, ForwardMessage.ReadAction(requestReader));
-            var decoded = ForwardMessage.ReadRelayRequest(requestReader);
-            Assert.True(decoded.DestinationId == destinationPeer.NodeId && BytesEqual(decoded.Envelope, inner), "A relay request must round trip.");
-            using var misaddressed = new Wire();
-            ForwardMessage.WriteRelayRequest(misaddressed, senderPeer.NodeId, inner);
-            using var misaddressedReader = new Wire(misaddressed.WrittenMemory);
-            ForwardMessage.ReadAction(misaddressedReader);
-            Assert.ThrowsAny<InvalidDataException>(() => ForwardMessage.ReadRelayRequest(misaddressedReader));
-            var nested = new Packet(senderPeer, Crypto.Random(Packet.RequestIdLength), (byte)Operation.Forward, ReadOnlyMemory<byte>.Empty)
-                .Seal(sender, destinationPeer);
-            using var nestedRequest = new Wire();
-            ForwardMessage.WriteRelayRequest(nestedRequest, destinationPeer.NodeId, nested);
-            using var nestedReader = new Wire(nestedRequest.WrittenMemory);
-            ForwardMessage.ReadAction(nestedReader);
-            Assert.ThrowsAny<InvalidDataException>(() => ForwardMessage.ReadRelayRequest(nestedReader));
-            using var deliver = new Wire();
-            ForwardMessage.WriteDeliverRequest(deliver, inner);
-            using var deliverReader = new Wire(deliver.WrittenMemory);
-            Assert.Equal(ForwardAction.Deliver, ForwardMessage.ReadAction(deliverReader));
-            Assert.True(BytesEqual(ForwardMessage.ReadDeliverRequest(deliverReader, destinationPeer.NodeId), inner), "A delivery must round trip.");
-            using var misdelivered = new Wire(deliver.WrittenMemory);
-            ForwardMessage.ReadAction(misdelivered);
-            Assert.ThrowsAny<InvalidDataException>(() => ForwardMessage.ReadDeliverRequest(misdelivered, senderPeer.NodeId));
-            using var session = new Wire();
-            ForwardMessage.WriteSessionRequest(session);
-            using var sessionReader = new Wire(session.WrittenMemory);
-            Assert.Equal(ForwardAction.Session, ForwardMessage.ReadAction(sessionReader));
-            ForwardMessage.ReadSessionRequest(sessionReader);
-            var observed = new IPEndPoint(IPAddress.Parse("198.51.100.7"), 6000);
-            using var sessionResponse = new Wire();
-            ForwardMessage.WriteSessionResponse(sessionResponse, observed);
-            using var sessionResponseReader = new Wire(sessionResponse.WrittenMemory);
-            Assert.Equal(observed, ForwardMessage.ReadSessionResponse(sessionResponseReader));
-            using var unknown = new Wire();
-            unknown.PutByte(3);
-            using var unknownReader = new Wire(unknown.WrittenMemory);
-            Assert.ThrowsAny<InvalidDataException>(() => ForwardMessage.ReadAction(unknownReader));
-            using var response = new Wire();
-            ForwardMessage.WriteEnvelopeResponse(response, inner);
-            using var responseReader = new Wire(response.WrittenMemory);
-            Assert.True(BytesEqual(ForwardMessage.ReadEnvelopeResponse(responseReader), inner), "An opaque response must round trip.");
-        }
-
         /// <summary>Round-trips the Hello result, Punch tickets and Probe arguments, rejecting wrong lengths.</summary>
         [Fact]
         public void HelloPunchAndProbeMessagesRoundTrip()

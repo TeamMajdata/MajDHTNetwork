@@ -170,7 +170,7 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(DialBackService.DialBacksPerRequester, helper.Received(Operation.Traversal));
         }
 
-        /// <summary>Rejects unsolicited probes, refuses to forward control operations and rejects Hello envelopes naming a recipient.</summary>
+        /// <summary>Rejects unsolicited probes and Hello envelopes naming a recipient.</summary>
         /// <returns>Completion after the rejections were observed.</returns>
         [Fact]
         public async Task ProbeAndHelloControlMessagesCannotBeAbused()
@@ -184,8 +184,6 @@ namespace MajDHTNetwork.Tests
             probe.Put(Crypto.Random(16));
             probe.PutLong(0);
             Assert.Equal(1, (await attacker.SendAsync(node.LocalPeer, Operation.Probe, probe.ToArray(), token)).Status);
-            var sealedProbe = new Packet(attacker.Peer, Crypto.Random(16), (byte)Operation.Probe, probe.ToArray()).Seal(attacker.Identity, node.LocalPeer);
-            Assert.ThrowsAny<InvalidDataException>(() => Packet.CheckForward(sealedProbe, node.NodeId));
             var receiver = new DHTIdentity();
             var named = NamedHello(attacker.Identity, attacker.Peer, receiver.NodeId);
             Assert.ThrowsAny<CryptographicException>(() => Packet.Open(receiver, named));

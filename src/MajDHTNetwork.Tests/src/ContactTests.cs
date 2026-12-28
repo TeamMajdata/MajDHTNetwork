@@ -92,6 +92,16 @@ namespace MajDHTNetwork.Tests
             Assert.True(owner.ExpiresAt <= shortLived.ExpiresAt, "The owner's lease must end with its hint.");
         }
 
+        /// <summary>Rejects capability bits outside the known roles.</summary>
+        [Fact]
+        public void UnknownCapabilitiesAreRejected()
+        {
+            var identity = new DHTIdentity();
+            Assert.Equal(DHTCapabilities.Traversal, DHTContact.Create(identity, DHTCapabilities.Traversal).Capabilities);
+            Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Create(identity, (DHTCapabilities)8));
+            Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { Capabilities = DHTCapabilities.Traversal | (DHTCapabilities)8 }.Snapshot());
+        }
+
         /// <summary>Merges observations per address, keeps at most four addresses and encodes a peer canonically.</summary>
         [Fact]
         public void ObservedEndpointsMergeAndRoundTrip()
@@ -128,9 +138,9 @@ namespace MajDHTNetwork.Tests
             Assert.True(read.SameEndpoints(peer), "A peer must round trip with its observed endpoints in order.");
         }
 
-        /// <summary>Authenticates a signed plaintext Hello request and refuses to forward it.</summary>
+        /// <summary>Authenticates a signed plaintext Hello request and rejects tampering.</summary>
         [Fact]
-        public void HelloRequestsAreSignedButNeverForwarded()
+        public void HelloRequestsAreSigned()
         {
             var identity = new DHTIdentity();
             var receiver = new DHTIdentity();
@@ -139,7 +149,6 @@ namespace MajDHTNetwork.Tests
             var opened = Packet.Open(receiver, hello);
             Assert.Equal(identity.NodeId, opened.Sender.NodeId);
             Assert.Equal((byte)Operation.Hello, opened.Kind);
-            Assert.ThrowsAny<InvalidDataException>(() => Packet.CheckForward(hello, new string('0', 64)));
             var tampered = (byte[])hello.Clone();
             tampered[tampered.Length - 1] ^= 1;
             Assert.ThrowsAny<CryptographicException>(() => Packet.Open(receiver, tampered));

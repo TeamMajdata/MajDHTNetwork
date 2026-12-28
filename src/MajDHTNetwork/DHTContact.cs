@@ -28,7 +28,7 @@ namespace MajDHTNetwork
         private const byte EndpointDependentBit = 0x04;
         /// <summary>The capabilities a contact may advertise.</summary>
         private const DHTCapabilities KnownCapabilities =
-            DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal | DHTCapabilities.Forwarder;
+            DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal;
         /// <summary>The maximum number of distinct contacts whose verification is cached process-wide.</summary>
         private const int CacheCapacity = 512;
         /// <summary>

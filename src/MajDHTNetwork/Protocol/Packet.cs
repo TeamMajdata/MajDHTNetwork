@@ -217,27 +217,16 @@ namespace MajDHTNetwork.Protocol
             var publicKey = reader.Bytes(Crypto.AgreementKeyLength);
             var nonce = reader.Bytes(Crypto.NonceLength);
             reader.End();
-            var isKnownOperation = (kind & 0x7f) >= (byte)Operation.Ping && (kind & 0x7f) <= (byte)Operation.Probe;
+            var operation = (Operation)(kind & 0x7f);
+            var isDataOperation = operation >= Operation.Ping && operation <= Operation.Block;
+            var isControlOperation = operation >= Operation.Traversal && operation <= Operation.Probe;
             var hasValidLengths = publicKey.Length == Crypto.AgreementKeyLength && nonce.Length == Crypto.NonceLength
                 && cipher.Length >= Crypto.TagLength;
-            if (!Crypto.IsHash(recipient.Span) || !isKnownOperation || !hasValidLengths)
+            if (!Crypto.IsHash(recipient.Span) || !(isDataOperation || isControlOperation) || !hasValidLengths)
             {
                 throw new InvalidDataException("Invalid envelope header.");
             }
             return new EnvelopeHeader(kind, recipient, publicKey, nonce, header, cipher);
-        }
-
-        /// <summary>Allows only data requests to the declared recipient through a Forwarder.</summary>
-        /// <param name="encoded">The opaque inner packet.</param>
-        /// <param name="recipient">The expected final node identifier.</param>
-        /// <exception cref="InvalidDataException">The packet is a response, a control operation or addressed elsewhere.</exception>
-        public static void CheckForward(ReadOnlyMemory<byte> encoded, string recipient)
-        {
-            var header = Header(encoded);
-            if (!Crypto.AsciiEquals(header.Recipient.Span, recipient) || header.Kind < (byte)Operation.Ping || header.Kind > (byte)Operation.Block)
-            {
-                throw new InvalidDataException("Only Ping, Find, Store and Block requests to the declared recipient may be forwarded.");
-            }
         }
 
         /// <summary>Authenticates and decrypts a message addressed to this node, or authenticates a plaintext Hello request.</summary>

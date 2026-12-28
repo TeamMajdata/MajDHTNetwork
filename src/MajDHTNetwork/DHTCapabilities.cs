@@ -16,11 +16,6 @@ namespace MajDHTNetwork
         /// Coordinates direct connections: observes the endpoints of registered peers, introduces two peers to each other for
         /// TCP or UDP hole punching and arranges or performs the dial-backs that probe direct reachability.
         /// </summary>
-        Traversal = 4,
-        /// <summary>
-        /// Relays encrypted envelopes between two peers: hosts forwarding sessions, addresses their destinations by observed
-        /// endpoint and forwards traffic, so two peers that cannot connect directly still communicate.
-        /// </summary>
-        Forwarder = 8
+        Traversal = 4
     }
 }
