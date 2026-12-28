@@ -42,9 +42,9 @@ namespace MajDHTNetwork.Tests
             await Task.Delay(TimeSpan.FromMilliseconds(1500), token);
             var leftPings = SentOver(pair.Left, pair.Right.NodeId, transport) - leftBefore;
             var rightPings = SentOver(pair.Right, pair.Left.NodeId, transport) - rightBefore;
-            // Five intervals of idleness: each end pings once per interval, never far more often.
-            Assert.InRange(leftPings, 3, 8);
-            Assert.InRange(rightPings, 3, 8);
+            // Five intervals of idleness: each end pings once per interval, not at every check.
+            Assert.InRange(leftPings, 3, 6);
+            Assert.InRange(rightPings, 3, 6);
             var block = await pair.Left.ReadBlockAsync(pair.RightRecord, pair.HiddenRight, 0, cancellationToken: token);
             Assert.True(block.Span.SequenceEqual(pair.RightBytes.AsSpan(0, block.Length)), "The kept route must still carry verified blocks.");
         }

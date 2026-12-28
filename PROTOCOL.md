@@ -317,11 +317,12 @@ mappings, stateful firewalls and TCP sessions close after a period without
 traffic and the peer then has to be punched again. Every half
 `NatKeepAliveInterval` (default 15 seconds, at most 25 seconds) a node sends an
 ordinary authenticated Ping over each route that has carried no successful
-exchange for at least half an interval, so an idle route never stays silent
-much longer than one interval, and a route in use is not pinged. Over UDP the
-Ping uses the listener socket of the route; over TCP it uses the punched
-session, which also renews the session's idle lifetime of at least 30 seconds
-at both ends. A route whose keepalive fails twice in a row after reaching the
+exchange for at least half an interval, except at the check right after an
+answered keepalive. An idle route is therefore pinged once per interval and
+never stays silent much longer than that, and a route in use is not pinged.
+Over UDP the Ping uses the listener socket of the route; over TCP it uses the
+punched session, which also renews the session's idle lifetime of at least 30
+seconds at both ends. A route whose keepalive fails twice in a row after reaching the
 network is removed; a keepalive the node could not send because its outgoing
 exchange limit was reached does not count.
 

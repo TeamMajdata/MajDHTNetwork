@@ -139,6 +139,38 @@ namespace MajDHTNetwork.Tests
             }
         }
 
+        /// <summary>
+        /// Skips the check right after an answered keepalive, however early or late the two checks run, but pings an idle route
+        /// again one check later and retries an unanswered keepalive at the next check.
+        /// </summary>
+        /// <param name="jitterMilliseconds">The deviation of the second check from its period.</param>
+        [Theory]
+        [InlineData(-500)]
+        [InlineData(0)]
+        [InlineData(500)]
+        public void DirectRoutesArePingedAtEverySecondCheckWhileIdle(int jitterMilliseconds)
+        {
+            var context = CreateContext(new DHTNodeOptions());
+            var routes = new DirectRouteTable(context);
+            var peer = CreateContact();
+            var period = TimeSpan.FromSeconds(5);
+            lock (context.Gate)
+            {
+                routes.RememberDirectRouteLocked(peer, DHTTransport.Udp, new IPEndPoint(IPAddress.Loopback, 9));
+            }
+            var pinged = DateTimeOffset.UtcNow + period;
+            var route = Assert.Single(routes.ClaimIdleDirectRoutes(pinged, period)).Route;
+            Assert.Empty(routes.ClaimIdleDirectRoutes(pinged + period, period));
+
+            route.KeepAliveInFlight = false;
+            route.LastKeepAlive = pinged;
+            Assert.Empty(routes.ClaimIdleDirectRoutes(pinged + period + TimeSpan.FromMilliseconds(jitterMilliseconds), period));
+            Assert.Single(routes.ClaimIdleDirectRoutes(pinged + period + period, period));
+
+            route.KeepAliveInFlight = false;
+            Assert.Single(routes.ClaimIdleDirectRoutes(pinged + period + period + period, period));
+        }
+
         /// <summary>Creates the shared state of an unstarted node.</summary>
         /// <param name="options">The options holding the limits under test.</param>
         /// <returns>The shared state.</returns>

@@ -56,7 +56,8 @@ namespace MajDHTNetwork.Node
 
         /// <summary>
         /// Wakes every half <see cref="DHTNodeOptions.NatKeepAliveInterval"/> and pings each punched route that has carried no
-        /// successful exchange for at least half an interval, most idle first. NAT mappings, stateful firewalls and TCP sessions
+        /// successful exchange for at least half an interval, most idle first, but not at the wake-up right after an answered
+        /// keepalive, so an idle route is pinged once per interval. NAT mappings, stateful firewalls and TCP sessions
         /// expire after a period without traffic, and the peer behind them can then only be reached by punching again; a route
         /// therefore never stays idle much longer than one interval. Routes in use are not pinged.
         /// </summary>
@@ -71,7 +72,7 @@ namespace MajDHTNetwork.Node
                 {
                     await Task.Delay(tick, _context.Lifetime).ConfigureAwait(false);
                     pending.RemoveAll(work => work.IsCompleted);
-                    foreach (var due in _routes.ClaimIdleDirectRoutes(tick))
+                    foreach (var due in _routes.ClaimIdleDirectRoutes(DateTimeOffset.UtcNow, tick))
                     {
                         pending.Add(KeepDirectRouteAliveAsync(due.Key, due.Route));
                     }
@@ -104,6 +105,7 @@ namespace MajDHTNetwork.Node
         private async Task KeepDirectRouteAliveAsync((string, DHTTransport) key, DirectRoute route)
         {
             var transport = key.Item2;
+            var sentAt = DateTimeOffset.UtcNow;
             var counter = new TransmissionCounter();
             var succeeded = false;
             try
@@ -132,6 +134,7 @@ namespace MajDHTNetwork.Node
                 if (succeeded)
                 {
                     route.KeepAliveFailures = 0;
+                    route.LastKeepAlive = sentAt;
                     route.MarkActive();
                     return;
                 }

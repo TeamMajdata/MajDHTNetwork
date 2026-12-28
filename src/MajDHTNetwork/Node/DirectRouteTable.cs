@@ -79,19 +79,28 @@ namespace MajDHTNetwork.Node
             _directRoutes[key] = new DirectRoute(peer, NetworkScope.CopyEndpoint(endpoint), expiresAt < peer.ExpiresAt ? expiresAt : peer.ExpiresAt);
         }
 
-        /// <summary>Marks every unexpired punched route that has been idle for at least the given time and has no keepalive in flight.</summary>
-        /// <param name="idle">The minimum idle time of a route to ping.</param>
+        /// <summary>
+        /// Marks every unexpired punched route that has been idle for at least one check period, has no keepalive in flight and
+        /// whose latest answered keepalive was not sent at the previous check.
+        /// </summary>
+        /// <param name="now">The time of this check.</param>
+        /// <param name="period">The time between two checks, which is also the minimum idle time of a route to ping.</param>
         /// <returns>The claimed routes, most idle first, so that the outgoing exchange limit admits the most urgent ones.</returns>
-        internal List<((string, DHTTransport) Key, DirectRoute Route)> ClaimIdleDirectRoutes(TimeSpan idle)
+        internal List<((string, DHTTransport) Key, DirectRoute Route)> ClaimIdleDirectRoutes(DateTimeOffset now, TimeSpan period)
         {
             var due = new List<((string, DHTTransport) Key, DirectRoute Route)>();
+            // A route pinged at the previous check has been idle for almost exactly one period, so its idle time alone would
+            // leave it to timer lateness and round-trip time whether it is pinged again. Half a period separates the checks.
+            var keepAliveSpacing = TimeSpan.FromTicks(period.Ticks * 3 / 2);
             lock (_context.Gate)
             {
-                var now = DateTimeOffset.UtcNow;
                 foreach (var entry in _directRoutes)
                 {
                     var route = entry.Value;
-                    if (!route.KeepAliveInFlight && route.ExpiresAt > now && now - route.LastActivity >= idle)
+                    var canBePinged = !route.KeepAliveInFlight && route.ExpiresAt > now;
+                    var isIdle = now - route.LastActivity >= period;
+                    var wasJustPinged = now - route.LastKeepAlive < keepAliveSpacing;
+                    if (canBePinged && isIdle && !wasJustPinged)
                     {
                         route.KeepAliveInFlight = true;
                         due.Add((entry.Key, route));

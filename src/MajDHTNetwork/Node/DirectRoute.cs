@@ -25,6 +25,8 @@ namespace MajDHTNetwork.Node
         internal DateTimeOffset LastActivity => new DateTimeOffset(Interlocked.Read(ref _lastActivity), TimeSpan.Zero);
         /// <summary>Gets or sets whether a keepalive is in flight; guarded by the node state lock.</summary>
         internal bool KeepAliveInFlight { get; set; }
+        /// <summary>Gets or sets when the latest answered keepalive was sent; guarded by the node state lock.</summary>
+        internal DateTimeOffset LastKeepAlive { get; set; }
         /// <summary>Gets or sets the consecutive failed keepalives that reached the network; guarded by the node state lock.</summary>
         internal int KeepAliveFailures { get; set; }
 
