@@ -1,6 +1,6 @@
 # MajDHTNetwork tests
 
-This .NET 9 xUnit v3 project references the production `netstandard2.1` library
+This .NET 11 xUnit v3 project references the production `netstandard2.1` library
 in `Tools/CSharp/MajDHTNetwork`. It opens real loopback TCP/UDP sockets and uses
 in-memory streams/stores. It does not import or build the Unity project.
 
@@ -11,7 +11,7 @@ dotnet test MajDHTNetwork.Tests.csproj --configuration Release --no-restore
 Pop-Location
 ```
 
-Run from this directory so `global.json` selects a stable .NET 9 SDK. The
+Run from this directory so `global.json` selects a stable .NET 11 SDK. The
 explicit framework versions are xUnit v3 3.2.2, the Visual Studio/VSTest adapter
 3.1.5 and Microsoft.NET.Test.Sdk 17.14.1. `packages.lock.json` pins their complete
 restore graph. Every behavior is an independently discovered Fact or Theory;

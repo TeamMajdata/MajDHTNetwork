@@ -57,7 +57,7 @@ foreach ($mode in @('NuGet', 'Dll')) {
             '<Reference Include="' + [System.Security.SecurityElement]::Escape($_.BaseName) + '"><HintPath>' + [System.Security.SecurityElement]::Escape($_.FullName) + '</HintPath></Reference>'
         }) -join ''
     }
-    $project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><LangVersion>9.0</LangVersion><Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup>' + $references + '</ItemGroup></Project>'
+    $project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><LangVersion>9.0</LangVersion><Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup><ItemGroup>' + $references + '</ItemGroup></Project>'
     Set-Content -LiteralPath (Join-Path $consumerRoot 'Consumer.csproj') -Value $project -Encoding utf8
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ConsumerSmoke/Program.cs') -Destination (Join-Path $consumerSource 'Program.cs')
     Set-Content -LiteralPath (Join-Path $consumerRoot 'NuGet.Config') -Value $config -Encoding utf8

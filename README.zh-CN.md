@@ -60,9 +60,9 @@ Traversal 节点，或中继端到端加密信封的 Forwarder。
 
 | 项目 | 取值 |
 | --- | --- |
-| 构建 SDK | .NET 9，由 `global.json` 选择（`9.0.100`，`rollForward: latestFeature`） |
+| 构建 SDK | .NET 11，由 `global.json` 选择（`11.0.100`，`rollForward: latestFeature`） |
 | 类库目标框架 | `netstandard2.1`，`LangVersion` 9.0，已启用可空引用类型 |
-| 测试宿主 | `net9.0`，xUnit v3 |
+| 测试宿主 | `net11.0`，xUnit v3 |
 | 直接依赖 | `BouncyCastle.Cryptography` 2.7.0、`Microsoft.Extensions.Logging.Abstractions` 10.0.13 |
 | 依赖锁定 | `packages.lock.json`（用 `--locked-mode` 还原） |
 
@@ -73,7 +73,7 @@ Traversal 节点，或中继端到端加密信封的 Forwarder。
 | `MajDHTNetwork.csproj` | 类库工程、包元数据，以及针对 `src/MajDHTNetwork/**/*.cs` 的显式 `Compile` 通配。 |
 | `MajDHTNetwork.slnx` | 仅包含类库工程的解决方案。 |
 | `src/MajDHTNetwork/` | 生产代码：节点、发现、内容、NAT、协议与传输。 |
-| `src/MajDHTNetwork.Tests/` | .NET 9 xUnit v3 测试工程，使用真实回环套接字；不包含在类库工程中。 |
+| `src/MajDHTNetwork.Tests/` | .NET 11 xUnit v3 测试工程，使用真实回环套接字；不包含在类库工程中。 |
 | `PROTOCOL.md`、`PROTOCOL.zh-CN.md` | 线协议规范（英文 / 中文）。 |
 | `IMPLEMENTING.md`、`IMPLEMENTING.zh-CN.md` | 协议流程、公开 API 与自定义节点实现指南（英文 / 中文）。 |
 | `Publish.ps1` | 发布脚本：构建、测试、打包、生成松散 DLL 归档并校验消费者。 |
@@ -789,7 +789,7 @@ dotnet pack MajDHTNetwork.csproj --configuration Release --output artifacts/nuge
 - `artifacts/dll/<version>/`，未压缩的 DLL 分发包
 
 直接使用 DLL 的消费者除 `MajDHTNetwork.dll` 外，还需要部署 ZIP 中包含的依赖 DLL；目标框架若
-自带等效程序集，也可以从框架中解析这些依赖。二进制消费者回归测试在 .NET 9 上验证这种集成方式。
+自带等效程序集，也可以从框架中解析这些依赖。二进制消费者回归测试在 .NET 11 上验证这种集成方式。
 
 `Publish.ps1` 与 `ValidatePackage.ps1` 按上游仓库结构（`Tools/CSharp/MajDHTNetwork` 与
 `Tools/Tests/MajDHTNetwork.Tests`）解析测试工程、运行时许可证与仓库根目录。在搬迁后的副本中

@@ -70,9 +70,9 @@ The wire protocol is specified in [PROTOCOL.md](PROTOCOL.md)
 
 | Item | Value |
 | --- | --- |
-| Build SDK | .NET 9, selected by `global.json` (`9.0.100`, `rollForward: latestFeature`) |
+| Build SDK | .NET 11, selected by `global.json` (`11.0.100`, `rollForward: latestFeature`) |
 | Library target | `netstandard2.1`, `LangVersion` 9.0, nullable enabled |
-| Test host | `net9.0`, xUnit v3 |
+| Test host | `net11.0`, xUnit v3 |
 | Direct dependencies | `BouncyCastle.Cryptography` 2.7.0, `Microsoft.Extensions.Logging.Abstractions` 10.0.13 |
 | Dependency pinning | `packages.lock.json` (restore with `--locked-mode`) |
 
@@ -83,7 +83,7 @@ The wire protocol is specified in [PROTOCOL.md](PROTOCOL.md)
 | `MajDHTNetwork.csproj` | Library project, package metadata and the explicit `Compile` glob for `src/MajDHTNetwork/**/*.cs`. |
 | `MajDHTNetwork.slnx` | Solution containing the library project only. |
 | `src/MajDHTNetwork/` | Production sources: node, discovery, content, NAT, protocol and transport. |
-| `src/MajDHTNetwork.Tests/` | .NET 9 xUnit v3 test project with real loopback sockets; excluded from the library project. |
+| `src/MajDHTNetwork.Tests/` | .NET 11 xUnit v3 test project with real loopback sockets; excluded from the library project. |
 | `PROTOCOL.md`, `PROTOCOL.zh-CN.md` | Wire protocol specification (English / Chinese). |
 | `IMPLEMENTING.md`, `IMPLEMENTING.zh-CN.md` | Guide to the protocol flows, the public API and building a custom node (English / Chinese). |
 | `Publish.ps1` | Release script: build, test, pack, loose-DLL archive and consumer validation. |
@@ -1031,7 +1031,7 @@ isolated NuGet and direct-DLL consumers. It produces:
 For direct DLL consumers, deploy the dependency DLLs included in the ZIP as well
 as `MajDHTNetwork.dll`; target frameworks with equivalent built-in assemblies may
 resolve those dependencies from their framework. The binary-consumer regression
-checks this form of integration on .NET 9.
+checks this form of integration on .NET 11.
 
 `Publish.ps1` and `ValidatePackage.ps1` resolve the test project, the runtime
 license and the repository root relative to the upstream repository layout
