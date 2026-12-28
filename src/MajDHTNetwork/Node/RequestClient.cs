@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
+using MajDHTNetwork.Transport;
 
 #nullable enable
 
@@ -56,7 +57,8 @@ namespace MajDHTNetwork.Node
         /// <param name="cancellationToken">The operation lifetime.</param>
         /// <param name="routing">How much effort to spend on reaching the recipient.</param>
         /// <returns>The authenticated response body, which the caller releases by disposing it after copying whatever it keeps.</returns>
-        /// <exception cref="IOException">All permitted routes failed or a peer rejected the request.</exception>
+        /// <exception cref="RequestRejectedException">The recipient rejected the request.</exception>
+        /// <exception cref="IOException">All permitted routes failed.</exception>
         internal async Task<OwnedMemory> RequestAsync(DHTPeer peer, Operation operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
             RequestRouting routing = RequestRouting.DirectOrPunched)
         {
@@ -73,7 +75,8 @@ namespace MajDHTNetwork.Node
                 response = _exchange.AuthenticateResponse(direct.Response, peer.Contact, request);
                 observed = direct.Observed;
             }
-            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && routing == RequestRouting.DirectOrPunched)
+            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && routing == RequestRouting.DirectOrPunched
+                && !OutgoingLimitException.Explains(exception))
             {
                 response = await ExchangePunchedAsync(peer, envelope, request, cancellationToken).ConfigureAwait(false);
             }

@@ -70,18 +70,23 @@ namespace MajDHTNetwork.Node
             _swarms.Announce(infoHash, DHTPeer.Observed(packet.Sender, transport, source), source.Address);
         }
 
-        /// <summary>Answers with the manifest of served content and the blocks this node holds so far.</summary>
+        /// <summary>
+        /// Answers with the manifest of served content and the blocks this node holds so far. A download of the content learns
+        /// about the sender, which may have blocks itself.
+        /// </summary>
+        /// <param name="sender">The authenticated sender at the endpoint observed for it.</param>
         /// <param name="request">The operation arguments.</param>
         /// <param name="response">The encoder receiving the result.</param>
         /// <param name="cancellationToken">The handler lifetime.</param>
         /// <returns>Completion after the result was written.</returns>
         /// <exception cref="IOException">The content is not available.</exception>
         /// <exception cref="InvalidDataException">The request is malformed.</exception>
-        internal async Task DispatchHaveAsync(Wire request, Wire response, CancellationToken cancellationToken)
+        internal async Task DispatchHaveAsync(DHTPeer sender, Wire request, Wire response, CancellationToken cancellationToken)
         {
             var infoHash = HaveMessage.ReadRequest(request);
             var content = await _blocks.FindServedAsync(infoHash, cancellationToken).ConfigureAwait(false);
             content.WriteHave(response);
+            content.Visited(sender);
         }
 
         /// <summary>Serves one block of locally available content.</summary>

@@ -87,7 +87,7 @@ namespace MajDHTNetwork.Node
         /// <summary>Validates the operation status and takes over the response frame as a view of the bounded response body.</summary>
         /// <param name="response">The already authenticated response, which must not be disposed afterwards.</param>
         /// <returns>The operation payload, releasing the response frame when disposed.</returns>
-        /// <exception cref="IOException">The authenticated peer rejected the request; the frame has been released.</exception>
+        /// <exception cref="RequestRejectedException">The authenticated peer rejected the request; the frame has been released.</exception>
         /// <exception cref="InvalidDataException">The response framing is malformed; the frame has been released.</exception>
         internal static OwnedMemory TakeResponseBody(OwnedPacket response)
         {

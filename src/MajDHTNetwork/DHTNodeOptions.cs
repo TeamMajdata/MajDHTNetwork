@@ -72,6 +72,18 @@ namespace MajDHTNetwork
         public int MaxConcurrentBlockRequests { get; set; } = 8;
         /// <summary>Gets or sets the maximum block requests one download keeps in flight to a single provider, from 1 to 16.</summary>
         public int MaxBlockRequestsPerPeer { get; set; } = 2;
+        /// <summary>
+        /// Gets or sets how long a download may go without a new block before it fails, from 100 milliseconds to one hour.
+        /// Meanwhile it keeps looking for peers that have the missing blocks.
+        /// </summary>
+        public TimeSpan DownloadStallTimeout { get; set; } = TimeSpan.FromSeconds(60);
+        /// <summary>
+        /// Gets or sets how often a download asks a peer that does not have every block yet which ones it has, from 50
+        /// milliseconds to five minutes. A download without any peer looks for peers again after this interval.
+        /// </summary>
+        public TimeSpan HaveRefreshInterval { get; set; } = TimeSpan.FromSeconds(2);
+        /// <summary>Gets or sets how often a download looks for further peers of its swarm, from 50 milliseconds to one hour.</summary>
+        public TimeSpan PeerRefreshInterval { get; set; } = TimeSpan.FromSeconds(30);
         /// <summary>Gets or sets the timeout for each transport attempt.</summary>
         public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(5);
         /// <summary>Gets or sets the total UDP transmissions per request, including the first transmission.</summary>
@@ -139,8 +151,9 @@ namespace MajDHTNetwork
         public DHTNodeOptions Snapshot()
         {
             var hasInvalidLimits = HasInvalidLookupLimits() || HasInvalidStorageLimits() || HasInvalidRequestLimits();
+            var hasInvalidTimes = HasInvalidMaintenanceTimes() || HasInvalidDownloadTimes();
             var hasInvalidTraversal = HasInvalidTraversalTimes() || HasInvalidTraversalLimits();
-            if (HasInvalidEndpoints() || hasInvalidLimits || HasInvalidMaintenanceTimes() || hasInvalidTraversal)
+            if (HasInvalidEndpoints() || hasInvalidLimits || hasInvalidTimes || hasInvalidTraversal)
             {
                 throw new ArgumentException("Invalid DHT node port, limit or timeout.");
             }
@@ -191,6 +204,16 @@ namespace MajDHTNetwork
             var hasInvalidBlockRequests = IsOutside(MaxConcurrentBlockRequests, 1, 64) || IsOutside(MaxBlockRequestsPerPeer, 1, 16);
             var hasInvalidTimeout = IsOutside(RequestTimeout, TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(2));
             return hasInvalidRequests || hasInvalidBlockRequests || hasInvalidTimeout;
+        }
+
+        /// <summary>Checks the stall timeout and the refresh intervals of downloads.</summary>
+        /// <returns>Whether any of these times is out of range.</returns>
+        private bool HasInvalidDownloadTimes()
+        {
+            var hasInvalidStall = IsOutside(DownloadStallTimeout, TimeSpan.FromMilliseconds(100), TimeSpan.FromHours(1));
+            var hasInvalidHave = IsOutside(HaveRefreshInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(5));
+            var hasInvalidPeers = IsOutside(PeerRefreshInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromHours(1));
+            return hasInvalidStall || hasInvalidHave || hasInvalidPeers;
         }
 
         /// <summary>Checks the maintenance and republish intervals.</summary>

@@ -108,7 +108,8 @@ namespace MajDHTNetwork.Node
                     _content.DispatchAnnounce(packet, request, transport, source);
                     return;
                 case Operation.Have:
-                    await _content.DispatchHaveAsync(request, response, cancellationToken).ConfigureAwait(false);
+                    await _content.DispatchHaveAsync(DHTPeer.Observed(packet.Sender, transport, source), request, response, cancellationToken)
+                        .ConfigureAwait(false);
                     return;
                 case Operation.Block:
                     await _content.DispatchBlockAsync(request, response, cancellationToken).ConfigureAwait(false);

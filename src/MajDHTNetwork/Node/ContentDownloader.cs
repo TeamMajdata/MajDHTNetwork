@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
+using MajDHTNetwork.Transport;
 
 #nullable enable
 
@@ -19,57 +19,38 @@ namespace MajDHTNetwork.Node
         private readonly LocalContactState _contact;
         /// <summary>The content this node serves.</summary>
         private readonly LocalContentTable _contents;
-        /// <summary>The bootstrap and iterative lookups.</summary>
-        private readonly PeerDiscovery _discovery;
         /// <summary>The announcement of served content.</summary>
         private readonly ContentAnnouncer _announcer;
-        /// <summary>The requests for manifests.</summary>
-        private readonly SwarmClient _swarm;
-        /// <summary>The authenticated block transfers.</summary>
-        private readonly BlockDownloader _downloads;
+        /// <summary>The way to the swarm.</summary>
+        private readonly SwarmLink _swarm;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
         /// <param name="contents">The content this node serves.</param>
-        /// <param name="discovery">The bootstrap and iterative lookups.</param>
         /// <param name="announcer">The announcement of served content.</param>
-        /// <param name="swarm">The requests for manifests.</param>
-        /// <param name="downloads">The authenticated block transfers.</param>
-        internal ContentDownloader(PeerLink link, LocalContentTable contents, PeerDiscovery discovery, ContentAnnouncer announcer,
-            SwarmClient swarm, BlockDownloader downloads)
+        /// <param name="swarm">The way to the swarm.</param>
+        internal ContentDownloader(PeerLink link, LocalContentTable contents, ContentAnnouncer announcer, SwarmLink swarm)
         {
             _context = link.Context;
             _contact = link.Contact;
             _contents = contents;
-            _discovery = discovery;
             _announcer = announcer;
             _swarm = swarm;
-            _downloads = downloads;
         }
 
         /// <inheritdoc cref="MajDHTNode.DownloadAsync(string, Stream, CancellationToken)" />
         internal async Task<DHTManifest> DownloadAsync(string infoHash, Stream destination, CancellationToken cancellationToken)
         {
             Crypto.ParseHash(infoHash);
-            if (destination == null || !destination.CanWrite)
-            {
-                throw new ArgumentException("A writable destination is required.", nameof(destination));
-            }
+            BlockDestination.Check(destination);
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            var found = await _discovery.LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
-            var peers = found.Peers;
             var manifest = _contents.Find(infoHash)?.Manifest;
-            if (manifest != null)
-            {
-                peers.Insert(0, new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()));
-            }
-            else
-            {
-                manifest = await _swarm.GetManifestAsync(infoHash, peers, cancellation.Token).ConfigureAwait(false);
-            }
+            ManifestSearch? search = null;
             if (manifest == null)
             {
-                throw new IOException("No peer that serves the content is currently reachable through the DHT.");
+                var found = await _swarm.Discovery.LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
+                search = await _swarm.Swarm.FindManifestAsync(infoHash, found.Peers, cancellation.Token).ConfigureAwait(false);
+                manifest = search.Manifest ?? throw new IOException("No peer that serves the content is currently reachable through the DHT.");
             }
             if (manifest.Length > _context.Options.MaxFileSize || manifest.BlockCount > _context.Options.MaxLocalLeaves)
             {
@@ -79,17 +60,49 @@ namespace MajDHTNetwork.Node
             var succeeded = false;
             try
             {
-                using var download = new BlockDownload(_downloads, content, peers, destination, cancellation.Token);
-                await download.RunAsync().ConfigureAwait(false);
+                using var download = new SwarmDownload(_swarm, content, new BlockDestination(destination, manifest), cancellation.Token);
+                if (search != null)
+                {
+                    download.AddPeers(search);
+                }
+                await RunAsync(download, content, cancellation).ConfigureAwait(false);
                 succeeded = true;
             }
             finally
             {
                 _contents.EndDownload(content, succeeded);
             }
-            await _announcer.AnnounceAsync(infoHash, publication: true, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Content download and full verification completed.");
             return manifest;
+        }
+
+        /// <summary>Runs a prepared download and announces this node to the swarm meanwhile, so that others can ask it for blocks.</summary>
+        /// <param name="download">The download.</param>
+        /// <param name="content">The local content that gains the blocks.</param>
+        /// <param name="cancellation">The lifetime of the operation, cancelled if the download fails.</param>
+        /// <returns>Completion after the last block was written and this node was announced.</returns>
+        /// <exception cref="IOException">No peer supplied a missing block in time, or the store or destination failed.</exception>
+        /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
+        private async Task RunAsync(SwarmDownload download, LocalContent content, CancellationTokenSource cancellation)
+        {
+            var held = content.CopyHeld();
+            if (held.HeldCount > 0)
+            {
+                download.AddLocal(new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()), held);
+            }
+            var announcement = _announcer.AnnounceAsync(content.Manifest.InfoHash, publication: true, cancellation.Token);
+            try
+            {
+                // A store and a destination in memory never suspend the download, which must not block the caller for its duration.
+                await Task.Run(download.RunAsync).ConfigureAwait(false);
+            }
+            catch
+            {
+                cancellation.Cancel();
+                TaskObserver.ObserveFault(announcement);
+                throw;
+            }
+            await announcement.ConfigureAwait(false);
         }
     }
 }

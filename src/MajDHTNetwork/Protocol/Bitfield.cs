@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 
 #nullable enable
 
@@ -73,6 +74,36 @@ namespace MajDHTNetwork.Protocol
             _bits[index >> 3] ^= (byte)(0x80 >> (index & 7));
             HeldCount += held ? 1 : -1;
             return true;
+        }
+
+        /// <summary>Checks whether some block is held in both bitfields.</summary>
+        /// <param name="other">A bitfield of the same content.</param>
+        /// <returns>Whether the bitfields have a held block in common.</returns>
+        /// <exception cref="ArgumentException">The bitfields describe different numbers of blocks.</exception>
+        public bool Overlaps(Bitfield other)
+        {
+            if (other.Count != Count)
+            {
+                throw new ArgumentException("The bitfields describe different numbers of blocks.", nameof(other));
+            }
+            // Eight bytes at a time, because a download compares the bitfields of all its peers whenever it schedules.
+            var words = MemoryMarshal.Cast<byte, ulong>(_bits);
+            var otherWords = MemoryMarshal.Cast<byte, ulong>(other._bits);
+            for (var index = 0; index < words.Length; index++)
+            {
+                if ((words[index] & otherWords[index]) != 0)
+                {
+                    return true;
+                }
+            }
+            for (var index = words.Length * sizeof(ulong); index < _bits.Length; index++)
+            {
+                if ((_bits[index] & other._bits[index]) != 0)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>Creates an independent copy.</summary>

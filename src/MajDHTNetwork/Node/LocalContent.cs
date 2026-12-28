@@ -19,6 +19,8 @@ namespace MajDHTNetwork.Node
         private Bitfield _blocks;
         /// <summary>The authentication tree.</summary>
         private MerkleTree _tree;
+        /// <summary>Receives the peers that ask for the blocks of the content while it is being downloaded, otherwise null.</summary>
+        private Action<DHTPeer>? _visitorHandler;
 
         /// <summary>Gets the manifest.</summary>
         internal DHTManifest Manifest { get; }
@@ -98,6 +100,38 @@ namespace MajDHTNetwork.Node
             {
                 _blocks.Set(index, false);
             }
+        }
+
+        /// <summary>Copies the set of held blocks.</summary>
+        /// <returns>An independent copy.</returns>
+        internal Bitfield CopyHeld()
+        {
+            lock (_gate)
+            {
+                return _blocks.Clone();
+            }
+        }
+
+        /// <summary>Sets who learns about the peers that ask for the blocks of the content.</summary>
+        /// <param name="handler">The handler, or null when nobody needs to know any more.</param>
+        internal void ReportVisitors(Action<DHTPeer>? handler)
+        {
+            lock (_gate)
+            {
+                _visitorHandler = handler;
+            }
+        }
+
+        /// <summary>Takes note that a peer asked for the blocks of the content.</summary>
+        /// <param name="peer">The peer at the endpoint observed for it.</param>
+        internal void Visited(DHTPeer peer)
+        {
+            Action<DHTPeer>? handler;
+            lock (_gate)
+            {
+                handler = _visitorHandler;
+            }
+            handler?.Invoke(peer);
         }
 
         /// <summary>Finds the storage identifier of a held block.</summary>

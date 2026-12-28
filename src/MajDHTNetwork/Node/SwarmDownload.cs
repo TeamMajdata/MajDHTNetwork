@@ -1,0 +1,574 @@
+using Microsoft.Extensions.Logging;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
+using MajDHTNetwork.Protocol;
+using MajDHTNetwork.Transport;
+
+#nullable enable
+
+namespace MajDHTNetwork.Node
+{
+    /// <summary>
+    /// Downloads the missing blocks of one content from the peers of its swarm. Every block is stored, and served to others,
+    /// as soon as it is verified, and then written to its place in the destination.
+    /// </summary>
+    /// <remarks>
+    /// One loop decides what to do next and starts it; everything it starts reports back under the lock and wakes the loop. A
+    /// request to a peer is never cancelled, because that would close a session that other requests share. When the download
+    /// ends first, the answer is discarded.
+    /// </remarks>
+    internal sealed class SwarmDownload : IDisposable
+    {
+        /// <summary>The most peers asked at once for the blocks they have.</summary>
+        private const int MaxQuestions = SwarmClient.MaxQuestions;
+        /// <summary>Gets how long to send nothing after this node had too many exchanges in flight.</summary>
+        private static TimeSpan OwnLimitPause { get; } = TimeSpan.FromMilliseconds(100);
+        /// <summary>The way to the swarm.</summary>
+        private readonly SwarmLink _link;
+        /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
+        private readonly NodeContext _context;
+        /// <summary>The local content that gains every verified block.</summary>
+        private readonly LocalContent _content;
+        /// <summary>The destination of the blocks.</summary>
+        private readonly BlockDestination _destination;
+        /// <summary>Protects the state of the download; never taken around storage, stream or network work.</summary>
+        private readonly object _gate = new object();
+        /// <summary>The choice of peers and blocks.</summary>
+        private readonly SwarmScheduler _scheduler;
+        /// <summary>Measures the time of the download.</summary>
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        /// <summary>Wakes the loop after a change; at most one wake-up is pending.</summary>
+        private readonly SemaphoreSlim _wake = new SemaphoreSlim(0);
+        /// <summary>Ends the work on this node once the download ends for any reason.</summary>
+        private readonly CancellationTokenSource _cancellation;
+        /// <summary>The token of <see cref="_cancellation"/>.</summary>
+        private readonly CancellationToken _token;
+        /// <summary>The block requests the loop decided to start; used by the loop only.</summary>
+        private readonly List<BlockLease> _dueLeases = new List<BlockLease>();
+        /// <summary>The peers the loop decided to ask for their blocks; used by the loop only.</summary>
+        private readonly List<SwarmPeer> _dueQuestions = new List<SwarmPeer>();
+        /// <summary>Whether the loop decided to look for further peers; used by the loop only.</summary>
+        private bool _isLookupDue;
+        /// <summary>The number of peers being asked for their blocks.</summary>
+        private int _questions;
+        /// <summary>The number of blocks being read from the store, stored or written to the destination.</summary>
+        private int _keeping;
+        /// <summary>Whether a lookup of further peers is running.</summary>
+        private bool _isLookingUp;
+        /// <summary>When the last lookup ended, or null to look up at once.</summary>
+        private TimeSpan? _lastLookup;
+        /// <summary>When the last block was finished.</summary>
+        private TimeSpan _lastProgress;
+        /// <summary>Until when to send nothing.</summary>
+        private TimeSpan _pausedUntil;
+        /// <summary>The last failure of a peer, which explains a stalled download.</summary>
+        private Exception? _lastPeerFailure;
+        /// <summary>The failure of the store or the destination that ends the download.</summary>
+        private Exception? _fatalFailure;
+        /// <summary>Whether the download ended, so that late answers are discarded.</summary>
+        private bool _isOver;
+
+        /// <summary>Prepares a download.</summary>
+        /// <param name="link">The way to the swarm.</param>
+        /// <param name="content">The local content that gains every verified block.</param>
+        /// <param name="destination">The destination of the blocks.</param>
+        /// <param name="cancellationToken">The operation lifetime, already linked to the node lifetime.</param>
+        internal SwarmDownload(SwarmLink link, LocalContent content, BlockDestination destination, CancellationToken cancellationToken)
+        {
+            _link = link;
+            _context = link.Blocks.Context;
+            _content = content;
+            _destination = destination;
+            _scheduler = new SwarmScheduler(new Bitfield(content.Manifest.BlockCount), _context.Options, link.Blocks.PacketLossRate);
+            _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _token = _cancellation.Token;
+        }
+
+        /// <summary>Uses the blocks the content store already holds.</summary>
+        /// <param name="self">This node.</param>
+        /// <param name="held">The stored blocks.</param>
+        internal void AddLocal(DHTPeer self, Bitfield held)
+        {
+            lock (_gate)
+            {
+                _scheduler.AddLocal(self, held);
+                if (held.IsComplete)
+                {
+                    // The store most likely has everything, so looking for peers can wait until it turns out not to.
+                    _lastLookup = TimeSpan.Zero;
+                }
+            }
+        }
+
+        /// <summary>Uses the peers found while searching for the manifest, together with the answers they gave or still owe.</summary>
+        /// <param name="search">The search that returned the manifest.</param>
+        internal void AddPeers(ManifestSearch search)
+        {
+            var answers = new List<(SwarmPeer Peer, Task<HaveAnswer> Answer)>();
+            lock (_gate)
+            {
+                _lastLookup = TimeSpan.Zero;
+                foreach (var peer in search.Peers)
+                {
+                    var added = _scheduler.Add(peer);
+                    if (added != null && search.Answers.TryGetValue(peer.NodeId, out var answer))
+                    {
+                        added.IsBeingAsked = true;
+                        _questions++;
+                        answers.Add((added, answer));
+                    }
+                }
+            }
+            foreach (var (peer, answer) in answers)
+            {
+                _link.Detached.Track(AwaitAnswerAsync(peer, answer));
+            }
+        }
+
+        /// <summary>Downloads until every block is written to the destination.</summary>
+        /// <returns>Completion after the last block was written; nothing uses the destination any more, even after a failure.</returns>
+        /// <exception cref="IOException">No peer supplied a missing block in time, or the store or destination failed.</exception>
+        /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
+        internal async Task RunAsync()
+        {
+            _content.ReportVisitors(AddVisitor);
+            using var timer = new Timer(ignored => Wake(), null, Timeout.Infinite, Timeout.Infinite);
+            try
+            {
+                while (Schedule(timer))
+                {
+                    StartDueWork();
+                    await _wake.WaitAsync(_token).ConfigureAwait(false);
+                }
+                await _destination.CompleteAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _content.ReportVisitors(null);
+                await EndAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Releases the lifetime of the ended download.</summary>
+        public void Dispose()
+        {
+            _cancellation.Dispose();
+        }
+
+        /// <summary>Decides what to start now and arms the timer for the next time something is due.</summary>
+        /// <param name="timer">The timer that wakes the loop.</param>
+        /// <returns>Whether the download goes on; false once every block is written.</returns>
+        /// <exception cref="IOException">No peer supplied a missing block in time, or the store or destination failed.</exception>
+        private bool Schedule(Timer timer)
+        {
+            _dueLeases.Clear();
+            _dueQuestions.Clear();
+            lock (_gate)
+            {
+                if (_fatalFailure != null)
+                {
+                    ExceptionDispatchInfo.Capture(_fatalFailure).Throw();
+                }
+                if (_scheduler.MissingCount == 0 && _keeping == 0)
+                {
+                    return false;
+                }
+                var now = _clock.Elapsed;
+                if (_keeping == 0 && now - _lastProgress >= _context.Options.DownloadStallTimeout)
+                {
+                    throw new IOException("No peer supplied a missing block in time.", _lastPeerFailure);
+                }
+                if (now >= _pausedUntil)
+                {
+                    CollectLeasesLocked();
+                    CollectQuestionsLocked(now, true);
+                    CollectQuestionsLocked(now, false);
+                }
+                _isLookupDue = !_isLookingUp && now >= NextLookupLocked();
+                _isLookingUp |= _isLookupDue;
+                var wait = NextDeadlineLocked(now) - now;
+                timer.Change(Math.Max(1, (long)Math.Ceiling(wait.TotalMilliseconds)), Timeout.Infinite);
+                return true;
+            }
+        }
+
+        /// <summary>Leases as many blocks as the limits allow.</summary>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void CollectLeasesLocked()
+        {
+            while (true)
+            {
+                var lease = _scheduler.TryLease();
+                if (lease == null)
+                {
+                    return;
+                }
+                if (lease.Value.Peer.IsLocal)
+                {
+                    _keeping++;
+                }
+                _dueLeases.Add(lease.Value);
+            }
+        }
+
+        /// <summary>Selects peers to ask for their blocks: those that did not answer yet, or those that lacked some blocks.</summary>
+        /// <param name="now">The time of the download.</param>
+        /// <param name="hasAnswered">Whether to select peers that answered before.</param>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void CollectQuestionsLocked(TimeSpan now, bool hasAnswered)
+        {
+            foreach (var peer in _scheduler.Peers)
+            {
+                var isSelected = hasAnswered == (peer.Blocks != null) && NeedsQuestion(peer) && now >= peer.NextQuestion;
+                if (isSelected && _questions < MaxQuestions)
+                {
+                    peer.IsBeingAsked = true;
+                    _questions++;
+                    _dueQuestions.Add(peer);
+                }
+            }
+        }
+
+        /// <summary>Checks whether a peer must be asked for its blocks sooner or later.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <returns>Whether it is a remote peer that is not being asked and did not claim to have every block.</returns>
+        private static bool NeedsQuestion(SwarmPeer peer)
+        {
+            var isComplete = peer.Blocks != null && peer.Blocks.IsComplete;
+            return !peer.IsLocal && !peer.IsBeingAsked && !isComplete;
+        }
+
+        /// <summary>Finds the next time at which the loop has something to do even if nothing changes.</summary>
+        /// <param name="now">The time of the download.</param>
+        /// <returns>The time of the download.</returns>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private TimeSpan NextDeadlineLocked(TimeSpan now)
+        {
+            // While a block is being stored or written, it is this node that holds the download up.
+            var deadline = (_keeping == 0 ? _lastProgress : now) + _context.Options.DownloadStallTimeout;
+            if (!_isLookingUp)
+            {
+                deadline = Earlier(deadline, NextLookupLocked());
+            }
+            if (now < _pausedUntil)
+            {
+                return Earlier(deadline, _pausedUntil);
+            }
+            if (_questions < MaxQuestions)
+            {
+                foreach (var peer in _scheduler.Peers)
+                {
+                    if (NeedsQuestion(peer))
+                    {
+                        deadline = Earlier(deadline, peer.NextQuestion);
+                    }
+                }
+            }
+            return deadline;
+        }
+
+        /// <summary>Finds the time of the next lookup, which comes sooner while no remote peer is left.</summary>
+        /// <returns>The time of the download.</returns>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private TimeSpan NextLookupLocked()
+        {
+            if (_lastLookup == null)
+            {
+                return TimeSpan.Zero;
+            }
+            var interval = _context.Options.PeerRefreshInterval;
+            foreach (var peer in _scheduler.Peers)
+            {
+                if (!peer.IsLocal)
+                {
+                    return _lastLookup.Value + interval;
+                }
+            }
+            return _lastLookup.Value + Earlier(interval, _context.Options.HaveRefreshInterval);
+        }
+
+        /// <summary>Selects the earlier of two times or the shorter of two durations.</summary>
+        /// <param name="first">One time.</param>
+        /// <param name="second">Another time.</param>
+        /// <returns>The smaller value.</returns>
+        private static TimeSpan Earlier(TimeSpan first, TimeSpan second)
+        {
+            return first < second ? first : second;
+        }
+
+        /// <summary>Starts what the loop decided on, outside the lock because sending seals the requests.</summary>
+        private void StartDueWork()
+        {
+            foreach (var lease in _dueLeases)
+            {
+                _link.Detached.Track(TransferAsync(lease));
+            }
+            foreach (var peer in _dueQuestions)
+            {
+                _link.Detached.Track(AwaitAnswerAsync(peer, _link.Swarm.AskAsync(peer.Peer, _content.Manifest.InfoHash)));
+            }
+            if (_isLookupDue)
+            {
+                _link.Detached.Track(LookUpAsync());
+            }
+        }
+
+        /// <summary>Requests one block, then stores it and writes it to the destination unless another peer was faster.</summary>
+        /// <param name="lease">The block and its peer.</param>
+        /// <returns>Completion after the outcome was recorded; never faults.</returns>
+        private async Task TransferAsync(BlockLease lease)
+        {
+            var lifetime = lease.Peer.IsLocal ? _token : _context.Lifetime;
+            ReceivedBlock block;
+            try
+            {
+                block = await _link.Blocks.ReceiveBlockAsync(_content.Manifest, lease.Peer.Peer, lease.Index, lifetime).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                RecordFailedTransfer(lease, exception, lifetime);
+                return;
+            }
+            using (block)
+            {
+                if (!BeginKeeping(lease))
+                {
+                    return;
+                }
+                try
+                {
+                    await _link.Blocks.KeepBlockAsync(_content, lease.Index, block, _token).ConfigureAwait(false);
+                    await _destination.WriteAsync(lease.Index, block.Bytes, _token).ConfigureAwait(false);
+                    EndKeeping(null);
+                }
+                catch (Exception exception)
+                {
+                    EndKeeping(exception);
+                }
+            }
+        }
+
+        /// <summary>Records that a verified block arrived.</summary>
+        /// <param name="lease">The block and its peer.</param>
+        /// <returns>Whether to keep the block; false when it arrived twice or too late.</returns>
+        private bool BeginKeeping(BlockLease lease)
+        {
+            lock (_gate)
+            {
+                var isKept = _scheduler.Finish(lease) && !_isOver;
+                if (isKept && !lease.Peer.IsLocal)
+                {
+                    _keeping++;
+                }
+                else if (!isKept && lease.Peer.IsLocal)
+                {
+                    _keeping--;
+                }
+                WakeLocked();
+                return isKept;
+            }
+        }
+
+        /// <summary>Records that a block was stored and written, or that this failed and the download with it.</summary>
+        /// <param name="failure">The failure of the store or the destination, or null.</param>
+        private void EndKeeping(Exception? failure)
+        {
+            lock (_gate)
+            {
+                _keeping--;
+                _lastProgress = _clock.Elapsed;
+                _fatalFailure ??= failure;
+                WakeLocked();
+            }
+        }
+
+        /// <summary>Records that a peer did not deliver a block and draws the consequences for the peer.</summary>
+        /// <param name="lease">The block and its peer.</param>
+        /// <param name="failure">The failure.</param>
+        /// <param name="lifetime">The lifetime of the request.</param>
+        private void RecordFailedTransfer(BlockLease lease, Exception failure, CancellationToken lifetime)
+        {
+            var isExpected = PeerExchange.IsPeerFailure(failure) || lifetime.IsCancellationRequested;
+            lock (_gate)
+            {
+                if (lease.Peer.IsLocal)
+                {
+                    _keeping--;
+                }
+                if (!isExpected)
+                {
+                    _fatalFailure ??= failure;
+                }
+                if (lease.Peer.IsLocal || failure is RequestRejectedException)
+                {
+                    _scheduler.Refuse(lease);
+                    lease.Peer.NextQuestion = _clock.Elapsed + _context.Options.HaveRefreshInterval;
+                }
+                else
+                {
+                    _scheduler.Return(lease);
+                    RecordPeerFailureLocked(lease.Peer, failure);
+                }
+                _lastPeerFailure = failure;
+                WakeLocked();
+            }
+            LogPeerFailure(failure);
+        }
+
+        /// <summary>Waits for a peer to tell which blocks it has.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <param name="answer">The answer, which never faults.</param>
+        /// <returns>Completion after the answer was recorded; never faults.</returns>
+        private async Task AwaitAnswerAsync(SwarmPeer peer, Task<HaveAnswer> answer)
+        {
+            var outcome = await answer.ConfigureAwait(false);
+            lock (_gate)
+            {
+                _questions--;
+                peer.IsBeingAsked = false;
+                if (outcome.Response != null)
+                {
+                    _scheduler.SetBlocks(peer, outcome.Response.Value.Blocks);
+                    peer.NextQuestion = _clock.Elapsed + _context.Options.HaveRefreshInterval;
+                }
+                else
+                {
+                    RecordPeerFailureLocked(peer, outcome.Failure!);
+                    _lastPeerFailure = outcome.Failure;
+                }
+                WakeLocked();
+            }
+            if (outcome.Failure != null)
+            {
+                LogPeerFailure(outcome.Failure);
+            }
+        }
+
+        /// <summary>
+        /// Bans a peer that sent false data and drops one that no direct or punched path reaches or that does not serve the
+        /// content. A request this node had no exchange for says nothing about the peer and only delays further requests.
+        /// </summary>
+        /// <param name="peer">The peer.</param>
+        /// <param name="failure">The failure of a request to it.</param>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void RecordPeerFailureLocked(SwarmPeer peer, Exception failure)
+        {
+            if (OutgoingLimitException.Explains(failure))
+            {
+                _pausedUntil = _clock.Elapsed + OwnLimitPause;
+            }
+            else if (failure is InvalidDataException)
+            {
+                _scheduler.Ban(peer);
+            }
+            else
+            {
+                _scheduler.Drop(peer);
+            }
+        }
+
+        /// <summary>Logs why a peer did not deliver what it was asked for.</summary>
+        /// <param name="failure">The failure.</param>
+        private void LogPeerFailure(Exception failure)
+        {
+            if (failure is InvalidDataException)
+            {
+                _context.Log(LogLevel.Warning, "A download received false data: ", failure);
+            }
+            else
+            {
+                _context.Log(LogLevel.Debug, "A download request failed: ", failure);
+            }
+        }
+
+        /// <summary>Looks for further peers of the swarm.</summary>
+        /// <returns>Completion after the peers were added; never faults.</returns>
+        private async Task LookUpAsync()
+        {
+            IReadOnlyList<DHTPeer> found = Array.Empty<DHTPeer>();
+            Exception? failure = null;
+            try
+            {
+                var result = await _link.Discovery.LookupAsync(FindMode.Peers, _content.Manifest.InfoHash, _token).ConfigureAwait(false);
+                found = result.Peers;
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+            lock (_gate)
+            {
+                _isLookingUp = false;
+                _lastLookup = _clock.Elapsed;
+                if (failure != null && !_token.IsCancellationRequested)
+                {
+                    _fatalFailure ??= failure;
+                }
+                foreach (var peer in found)
+                {
+                    _scheduler.Add(peer);
+                }
+                WakeLocked();
+            }
+        }
+
+        /// <summary>Adds a peer that asked this node for the blocks of the content, because it takes part in the swarm too.</summary>
+        /// <param name="peer">The peer at the endpoint observed for it.</param>
+        private void AddVisitor(DHTPeer peer)
+        {
+            lock (_gate)
+            {
+                if (_scheduler.Add(peer, SwarmScheduler.MaxPeersWithVisitors) != null)
+                {
+                    WakeLocked();
+                }
+            }
+        }
+
+        /// <summary>Discards all answers from now on and waits until nothing uses the store or the destination any more.</summary>
+        /// <returns>Completion after the local work ended.</returns>
+        private async Task EndAsync()
+        {
+            lock (_gate)
+            {
+                _isOver = true;
+            }
+            _cancellation.Cancel();
+            while (true)
+            {
+                lock (_gate)
+                {
+                    if (_keeping == 0 && !_isLookingUp)
+                    {
+                        return;
+                    }
+                }
+                await _wake.WaitAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Wakes the loop.</summary>
+        private void Wake()
+        {
+            lock (_gate)
+            {
+                WakeLocked();
+            }
+        }
+
+        /// <summary>Wakes the loop.</summary>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void WakeLocked()
+        {
+            if (_wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+    }
+}

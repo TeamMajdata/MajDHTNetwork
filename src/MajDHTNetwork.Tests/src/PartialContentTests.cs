@@ -121,7 +121,7 @@ namespace MajDHTNetwork.Tests
         /// <param name="token">The test deadline.</param>
         /// <returns>The offered blocks.</returns>
         /// <exception cref="OperationCanceledException">The peer did not offer the blocks in time.</exception>
-        private static async Task<Bitfield> WaitForBlocksAsync(MajDHTNode asker, DHTPeer peer, DHTManifest manifest, int count, CancellationToken token)
+        internal static async Task<Bitfield> WaitForBlocksAsync(MajDHTNode asker, DHTPeer peer, DHTManifest manifest, int count, CancellationToken token)
         {
             while (true)
             {

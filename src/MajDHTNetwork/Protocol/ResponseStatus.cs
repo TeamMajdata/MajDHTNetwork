@@ -36,7 +36,7 @@ namespace MajDHTNetwork.Protocol
         /// <summary>Validates the status of an authenticated response body and returns its result.</summary>
         /// <param name="body">The decrypted response body, as <see cref="Packet.Body"/> exposes it.</param>
         /// <returns>The operation result, borrowing the body memory.</returns>
-        /// <exception cref="IOException">The authenticated peer rejected the request.</exception>
+        /// <exception cref="RequestRejectedException">The authenticated peer rejected the request.</exception>
         /// <exception cref="InvalidDataException">The body is not a status byte followed by exactly one result value.</exception>
         public static ReadOnlyMemory<byte> ReadResult(ReadOnlyMemory<byte> body)
         {
@@ -46,7 +46,7 @@ namespace MajDHTNetwork.Protocol
             reader.End();
             if (status != Success)
             {
-                throw new IOException("The authenticated peer rejected the request.");
+                throw new RequestRejectedException();
             }
             return result;
         }

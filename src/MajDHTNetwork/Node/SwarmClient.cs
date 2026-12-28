@@ -12,8 +12,8 @@ namespace MajDHTNetwork.Node
     /// <summary>Asks the peers of a swarm for the manifest and the blocks they serve.</summary>
     internal sealed class SwarmClient
     {
-        /// <summary>The maximum peers asked for a manifest at once.</summary>
-        private const int MaxManifestRequests = 8;
+        /// <summary>The maximum peers one operation asks for a manifest or their blocks at once.</summary>
+        internal const int MaxQuestions = 8;
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
         /// <summary>The content this node serves.</summary>
@@ -22,20 +22,23 @@ namespace MajDHTNetwork.Node
         private readonly PeerDiscovery _discovery;
         /// <summary>The authenticated requests to peers.</summary>
         private readonly RequestClient _requests;
-        /// <summary>The manifest requests that were overtaken by a faster peer and still wait for their answers.</summary>
-        private readonly List<Task> _overtaken = new List<Task>();
+        /// <summary>The requests that may outlive the operation that sent them.</summary>
+        private readonly DetachedWork _detached;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="contents">The content this node serves.</param>
         /// <param name="discovery">The bootstrap and iterative lookups.</param>
         /// <param name="requests">The authenticated requests to peers.</param>
-        internal SwarmClient(NodeContext context, LocalContentTable contents, PeerDiscovery discovery, RequestClient requests)
+        /// <param name="detached">The requests that may outlive the operation that sent them.</param>
+        internal SwarmClient(NodeContext context, LocalContentTable contents, PeerDiscovery discovery, RequestClient requests,
+            DetachedWork detached)
         {
             _context = context;
             _contents = contents;
             _discovery = discovery;
             _requests = requests;
+            _detached = detached;
         }
 
         /// <inheritdoc cref="MajDHTNode.GetManifestAsync(string, CancellationToken)" />
@@ -49,51 +52,56 @@ namespace MajDHTNetwork.Node
                 return local.Manifest;
             }
             var swarm = await _discovery.LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
-            return await GetManifestAsync(infoHash, swarm.Peers, cancellation.Token).ConfigureAwait(false);
+            var search = await FindManifestAsync(infoHash, swarm.Peers, cancellation.Token).ConfigureAwait(false);
+            return search.Manifest;
         }
 
         /// <summary>Asks several peers at once for a manifest and takes the first authentic one.</summary>
         /// <param name="infoHash">The infohash, which authenticates the manifest.</param>
         /// <param name="peers">The peers to ask, in order.</param>
         /// <param name="cancellationToken">Cancels waiting for an answer.</param>
-        /// <returns>The manifest, or null when no peer returned it.</returns>
+        /// <returns>The search with the manifest, if a peer returned it, and the answers given or still owed by the peers.</returns>
         /// <exception cref="OperationCanceledException">Waiting was cancelled.</exception>
-        internal async Task<DHTManifest?> GetManifestAsync(string infoHash, IReadOnlyList<DHTPeer> peers, CancellationToken cancellationToken)
+        internal async Task<ManifestSearch> FindManifestAsync(string infoHash, IReadOnlyList<DHTPeer> peers, CancellationToken cancellationToken)
         {
-            var pending = new List<Task<HaveResponse?>>();
+            var search = new ManifestSearch(peers);
+            var pending = new List<Task<HaveAnswer>>();
             var next = 0;
-            var cancelled = new TaskCompletionSource<HaveResponse?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cancelled = new TaskCompletionSource<HaveAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var registration = cancellationToken.Register(() => cancelled.TrySetCanceled(cancellationToken));
-            try
+            while (search.Manifest == null)
             {
-                while (true)
+                while (next < peers.Count && pending.Count < MaxQuestions)
                 {
-                    while (next < peers.Count && pending.Count < MaxManifestRequests)
-                    {
-                        // Cancelling a request closes its session, so an overtaken request keeps the node lifetime instead.
-                        pending.Add(TryHaveAsync(peers[next++], infoHash, _context.Lifetime));
-                    }
-                    if (pending.Count == 0)
-                    {
-                        return null;
-                    }
-                    var answered = await Task.WhenAny(new List<Task<HaveResponse?>>(pending) { cancelled.Task }).ConfigureAwait(false);
-                    var answer = await answered.ConfigureAwait(false);
-                    pending.Remove(answered);
-                    if (answer != null)
-                    {
-                        return answer.Value.Manifest;
-                    }
+                    var peer = peers[next++];
+                    var question = AskAsync(peer, infoHash);
+                    search.Answers[peer.NodeId] = question;
+                    pending.Add(question);
                 }
-            }
-            finally
-            {
-                lock (_context.Gate)
+                if (pending.Count == 0)
                 {
-                    _overtaken.RemoveAll(request => request.IsCompleted);
-                    _overtaken.AddRange(pending);
+                    break;
                 }
+                var answered = await Task.WhenAny(new List<Task<HaveAnswer>>(pending) { cancelled.Task }).ConfigureAwait(false);
+                var answer = await answered.ConfigureAwait(false);
+                pending.Remove(answered);
+                search.Manifest = answer.Response?.Manifest;
             }
+            return search;
+        }
+
+        /// <summary>
+        /// Asks one peer which blocks it serves, for as long as the node runs, because cancelling the request would close a
+        /// session that other requests share.
+        /// </summary>
+        /// <param name="peer">The peer.</param>
+        /// <param name="infoHash">The infohash.</param>
+        /// <returns>The answer or the failure of the peer; never faults.</returns>
+        internal Task<HaveAnswer> AskAsync(DHTPeer peer, string infoHash)
+        {
+            var question = TryHaveAsync(peer, infoHash);
+            _detached.Track(question);
+            return question;
         }
 
         /// <summary>Asks one peer which blocks of content it serves.</summary>
@@ -112,29 +120,20 @@ namespace MajDHTNetwork.Node
             return HaveMessage.ReadResponse(reader, infoHash);
         }
 
-        /// <summary>Lists the overtaken requests for shutdown draining.</summary>
-        /// <returns>A snapshot of the retained tasks.</returns>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        internal List<Task> WorkLocked()
-        {
-            return new List<Task>(_overtaken);
-        }
-
-        /// <summary>Asks one peer which blocks it serves, treating its failure as no answer.</summary>
+        /// <summary>Asks one peer which blocks it serves and reports its failure as a result.</summary>
         /// <param name="peer">The peer.</param>
         /// <param name="infoHash">The infohash.</param>
-        /// <param name="cancellationToken">The request lifetime.</param>
-        /// <returns>The answer, or null when the peer failed or the lifetime ended.</returns>
-        private async Task<HaveResponse?> TryHaveAsync(DHTPeer peer, string infoHash, CancellationToken cancellationToken)
+        /// <returns>The answer or the failure.</returns>
+        private async Task<HaveAnswer> TryHaveAsync(DHTPeer peer, string infoHash)
         {
             try
             {
-                return await HaveAsync(peer, infoHash, cancellationToken).ConfigureAwait(false);
+                return new HaveAnswer(await HaveAsync(peer, infoHash, _context.Lifetime).ConfigureAwait(false));
             }
-            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) || cancellationToken.IsCancellationRequested)
+            catch (Exception exception)
             {
-                _context.Log(LogLevel.Debug, "Swarm peer returned no manifest: ", exception);
-                return null;
+                _context.Log(LogLevel.Debug, "A swarm peer did not tell which blocks it has: ", exception);
+                return new HaveAnswer(exception);
             }
         }
     }

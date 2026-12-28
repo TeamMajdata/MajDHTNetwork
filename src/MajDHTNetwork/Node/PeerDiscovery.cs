@@ -316,7 +316,7 @@ namespace MajDHTNetwork.Node
             }
             catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
             {
-                var isOwnLimit = exception is OutgoingLimitException || exception.InnerException is OutgoingLimitException;
+                var isOwnLimit = OutgoingLimitException.Explains(exception);
                 if (!query.IsAbandoned && !isOwnLimit)
                 {
                     _peers.ReportFailure(query.Peer.NodeId);

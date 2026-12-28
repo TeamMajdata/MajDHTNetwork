@@ -49,6 +49,8 @@ namespace MajDHTNetwork
         private readonly ContentPublisher _publisher;
         /// <summary>The requests for manifests and served blocks.</summary>
         private readonly SwarmClient _swarm;
+        /// <summary>The requests that may outlive the operation that sent them.</summary>
+        private readonly DetachedWork _detached;
         /// <summary>The authenticated block transfers.</summary>
         private readonly BlockDownloader _downloads;
         /// <summary>The verified content downloads.</summary>
@@ -160,10 +162,11 @@ namespace MajDHTNetwork
             _announcer = new ContentAnnouncer(_context, _contents, _discovery, requests);
             _reannouncer = new ContentReannouncer(_context, _contents, _announcer);
             _publisher = new ContentPublisher(_context, _contents, _announcer, store);
-            _swarm = new SwarmClient(_context, _contents, _discovery, requests);
+            _detached = new DetachedWork(_context);
+            _swarm = new SwarmClient(_context, _contents, _discovery, requests, _detached);
             var blocks = new LocalBlockReader(_context, _contents, store, contentFallback);
             _downloads = new BlockDownloader(link, requests, _contents, blocks, store);
-            _downloader = new ContentDownloader(link, _contents, _discovery, _announcer, _swarm, _downloads);
+            _downloader = new ContentDownloader(link, _contents, _announcer, new SwarmLink(_discovery, _swarm, _downloads, _detached));
             var traversal = new TraversalService(_context, hosted, _punches);
             var content = new ContentService(link, _peers, swarms, _contents, blocks);
             _dispatcher = new RequestDispatcher(link, _peers, content, traversal);
@@ -499,17 +502,24 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Downloads content from its swarm to a caller-owned stream, verifying every block against the infohash. This node
-        /// serves every block to others as soon as it is verified, and stops doing so if the download fails.
+        /// Downloads content from its swarm to a caller-owned stream, verifying every block against the infohash and requesting
+        /// the blocks that the fewest peers have first. This node joins the swarm when the download starts and serves every
+        /// block to others as soon as it is verified; it stops doing so if the download fails.
         /// </summary>
         /// <param name="infoHash">The lowercase infohash obtained through a trusted application channel.</param>
-        /// <param name="destination">A writable stream; remains open and may contain partial bytes on failure.</param>
+        /// <param name="destination">
+        /// A writable and seekable stream, which receives the content at its current position. It remains open, and after a
+        /// failure it may contain some of the blocks.
+        /// </param>
         /// <param name="cancellationToken">Cancels discovery, downloading and storage.</param>
         /// <returns>The manifest after all blocks were verified and written.</returns>
-        /// <exception cref="ArgumentException">The infohash is invalid or the destination is not writable.</exception>
+        /// <exception cref="ArgumentException">The infohash is invalid, or the destination is not writable and seekable.</exception>
         /// <exception cref="InvalidOperationException">The node is not running, or it is already downloading the content.</exception>
         /// <exception cref="InvalidDataException">The content exceeds the configured limits.</exception>
-        /// <exception cref="IOException">No peer supplied a valid manifest or block, or the stream or store failed.</exception>
+        /// <exception cref="IOException">
+        /// No peer supplied a valid manifest, no missing block arrived for <see cref="DHTNodeOptions.DownloadStallTimeout"/>, or
+        /// the stream or store failed.
+        /// </exception>
         /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
         public Task<DHTManifest> DownloadAsync(string infoHash, Stream destination, CancellationToken cancellationToken = default)
         {
@@ -607,7 +617,7 @@ namespace MajDHTNetwork
                 work.Add(_reannouncer.ContactAnnouncementLocked);
                 work.AddRange(_peers.VerificationWorkLocked());
                 work.AddRange(_discovery.WorkLocked());
-                work.AddRange(_swarm.WorkLocked());
+                work.AddRange(_detached.WorkLocked());
                 work.Add(_keepAlive.Work);
                 work.AddRange(_punches.WorkLocked());
                 return Task.WhenAll(work);

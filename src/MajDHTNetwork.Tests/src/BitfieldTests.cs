@@ -61,5 +61,26 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<ArgumentOutOfRangeException>(() => new Bitfield(8).Has(8));
             Assert.ThrowsAny<ArgumentOutOfRangeException>(() => new Bitfield(8).Set(-1, true));
         }
+
+        /// <summary>Two bitfields overlap exactly if they have a held block in common, wherever it lies.</summary>
+        /// <param name="count">The number of blocks.</param>
+        /// <param name="index">The common block.</param>
+        [Theory]
+        [InlineData(1, 0)]
+        [InlineData(64, 63)]
+        [InlineData(131, 0)]
+        [InlineData(131, 127)]
+        [InlineData(131, 130)]
+        public void OverlapsAreFoundInEveryPosition(int count, int index)
+        {
+            var single = new Bitfield(count);
+            var others = Bitfield.Full(count);
+            Assert.False(single.Overlaps(others));
+            single.Set(index, true);
+            Assert.True(single.Overlaps(others) && others.Overlaps(single));
+            others.Set(index, false);
+            Assert.False(single.Overlaps(others) || others.Overlaps(single));
+            Assert.Throws<ArgumentException>(() => single.Overlaps(new Bitfield(count + 1)));
+        }
     }
 }

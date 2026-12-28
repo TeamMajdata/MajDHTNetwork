@@ -64,7 +64,8 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var honest = new MajDHTNode(Options(DHTTransport.Tcp));
+            var honestStore = new GatedStore();
+            await using var honest = new MajDHTNode(Options(DHTTransport.Tcp), contentStore: honestStore);
             await using var client = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(honest.StartAsync(token), client.StartAsync(token));
             await client.JoinAsync(honest.LocalPeer, token);
@@ -88,7 +89,11 @@ namespace MajDHTNetwork.Tests
                 }
                 else if (packet.Kind == (byte)Operation.Block)
                 {
-                    Interlocked.Increment(ref corruptBlocks);
+                    if (Interlocked.Increment(ref corruptBlocks) >= 2)
+                    {
+                        // The honest provider waits until the download has received a corrupt block.
+                        honestStore.Release();
+                    }
                     using var request = new Wire(packet.Body);
                     var index = BlockMessage.ReadRequest(request).Index;
                     operation.Put(new byte[manifest.BlockLength(index)]);
@@ -109,6 +114,11 @@ namespace MajDHTNetwork.Tests
             var announce = new Packet(maliciousPeer, Crypto.Random(16), (byte)Operation.Announce, announcement.ToArray()).Seal(identity, honest.LocalPeer);
             await malicious.ExchangeAsync(honest.LocalPeer, announce, token);
             Assert.True((await client.FindPeersAsync(manifest.InfoHash, token)).Count == 2, "Provider lookup must support independent seeders for one hash.");
+            var tree = Describe(input, manifest.BlockSize).Tree;
+            for (var index = 0; index < tree.Count; index++)
+            {
+                honestStore.Hold(tree.LeafId(index));
+            }
             using var destination = new MemoryStream();
             await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(BytesEqual(input, destination.ToArray()) && corruptBlocks >= 2, "Download must reject corrupt blocks and retry the healthy provider.");
