@@ -217,6 +217,25 @@ namespace MajDHTNetwork.Tests
             AssertResponse(localIdentity, remote, request, await exchange);
         }
 
+        /// <summary>Carries the largest request and response over UDP despite a smaller system default send buffer.</summary>
+        /// <returns>Completion after the maximum-size envelope is echoed unchanged.</returns>
+        [Fact]
+        public async Task UdpExchangeCarriesMaximumSizeEnvelopesInBothDirections()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var server = new SocketTransport(ClientOptions(DHTTransport.Udp).Snapshot(),
+                (bytes, token) => Task.FromResult<ReadOnlyMemory<byte>>(bytes.ToArray()));
+            server.Bind();
+            server.Run();
+            await using var client = CreateUdpTransport();
+            var packet = Crypto.Random(Wire.MaxPacket);
+
+            using var response = await client.ExchangeAtAsync(DHTTransport.Udp, new IPEndPoint(IPAddress.Loopback, server.UdpPort),
+                packet, deadline.Token);
+
+            Assert.True(response.Bytes.Span.SequenceEqual(packet));
+        }
+
         /// <summary>Creates listener options with enough time for deliberate response ordering and handler gates.</summary>
         /// <param name="protocol">The only enabled protocol.</param>
         /// <returns>Independent node options for the socket cases.</returns>
