@@ -5,7 +5,7 @@
 MajDHTNetwork is an independent **.NET Standard 2.1** class library in the
 `MajDHTNetwork` namespace. A `MajDHTNode` is a DHT participant and a content
 provider, and can also act as a Traversal node that coordinates direct
-connections or as a Forwarder that relays end-to-end encrypted envelopes. The
+connections between nodes behind NAT. The
 library has no Unity assembly dependency and never opens files or directories
 by itself: every stream is supplied by the caller. This is the **MajDHT v1**
 protocol, not the BitTorrent DHT.
@@ -23,7 +23,7 @@ The wire protocol is specified in [PROTOCOL.md](PROTOCOL.md)
 - [Public API](#public-api)
 - [Implementing a node with the protocol API](#implementing-a-node-with-the-protocol-api)
 - [Identity, keys and integrity](#identity-keys-and-integrity)
-- [Encryption and forwarding](#encryption-and-forwarding)
+- [Encryption](#encryption)
 - [Bootstrap and discovery](#bootstrap-and-discovery)
 - [TCP, UDP and NAT traversal](#tcp-udp-and-nat-traversal)
 - [Custom routing](#custom-routing)
@@ -47,14 +47,13 @@ The wire protocol is specified in [PROTOCOL.md](PROTOCOL.md)
 - **Observed endpoints only.** No node announces where it listens: a peer's
   endpoint is what the nodes exchanging packets with it observe, and referrals
   carry the referrer's observations alongside the signed contact.
-- **Traversal and Forwarder roles.** Peers advertising `Traversal` observe the
+- **Traversal role, no relays.** Peers advertising `Traversal` observe the
   endpoints of registered peers, let them exchange those endpoints and
-  coordinate TCP/UDP hole punching; peers advertising `Forwarder` host
-  forwarding sessions and relay opaque encrypted envelopes, so two peers that
-  cannot connect directly still communicate.
+  coordinate TCP/UDP hole punching. As in the BitTorrent DHT, no node carries
+  traffic for others: every request travels directly between its two peers.
 - **Reachability discovery for home networks.** Nodes behind NAT learn their
   external address from independent observers, verify it with an independent
-  dial-back and otherwise carry signed hints to Traversal nodes and Forwarders.
+  dial-back and otherwise carry signed hints to Traversal nodes.
 - **Dual-stack listeners and endpoint bootstrap.** One node can listen on IPv4 and
   IPv6 at once and join the network through configured bootstrap endpoints.
 - **Pluggable storage.** Blocks live behind `IDHTContentStore`; the default
@@ -125,7 +124,7 @@ await using var provider = new MajDHTNode(new DHTNodeOptions
     ListenAddresses = new List<IPAddress> { IPAddress.Loopback, IPAddress.IPv6Loopback },
     TcpPort = 42000,
     UdpPort = 42000,
-    Capabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal | DHTCapabilities.Forwarder
+    Capabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal
 });
 await provider.StartAsync(cancellationToken);
 
@@ -182,9 +181,8 @@ process.
 | `FindProvidersAsync(string fileHash, CancellationToken)` | Finds providers of a complete-file hash, independently of keys. |
 | `DownloadAsync(DHTKey, Stream, string? expectedFileHash, CancellationToken)` | Resolves, downloads and verifies the complete file. |
 | `DownloadAsync(DHTRecord, Stream, string? expectedFileHash, CancellationToken)` | Downloads a known signed record. |
-| `ReadBlockAsync(DHTRecord, DHTPeer, int index, DHTPeer? forwarder, CancellationToken)` | Verified single-block read for application-managed resume or through a specific Forwarder. |
+| `ReadBlockAsync(DHTRecord, DHTPeer, int index, CancellationToken)` | Verified single-block read for application-managed resume. |
 | `RegisterTraversalAsync(DHTPeer traversal, CancellationToken)` | Registers the node's observed endpoints with a Traversal node and keeps the registration alive. |
-| `RegisterForwarderAsync(DHTPeer forwarder, CancellationToken)` | Opens a forwarding session with a Forwarder and keeps it alive, so the Forwarder can deliver traffic to this node. |
 | `TryPunchAsync(DHTPeer peer, DHTPeer traversal, DHTTransport, CancellationToken)` | Attempts a direct TCP or UDP route coordinated by a Traversal node. |
 | `PeerStatistics`, `GetPeerStatistics(string nodeId)` | Packet-loss statistics per peer and route collected during the node lifetime. |
 
@@ -215,15 +213,14 @@ process.
 | `RecordLifetime` | `24 h` (1 s–7 days accepted) |
 | `MaintenanceInterval` | `5 min` |
 | `RepublishInterval` | `30 min` (1 s–45 min accepted) |
-| `EnableNatTraversal` | `true` (register with Traversal nodes, open forwarding sessions, check reachability, punch) |
+| `EnableNatTraversal` | `true` (register with Traversal nodes, check reachability, punch) |
 | `NatTraversalTimeout` | `5 s` |
 | `NatPollInterval` | `1 s` |
 | `NatRegistrationLifetime` | `30 s` (must cover at least three poll intervals) |
 | `NatKeepAliveInterval` | `15 s` (50 ms–25 s; longest idle gap of a punched route before a keepalive Ping) |
 | `ReachabilityCheckInterval` | `30 min` (1 min–1 day accepted) |
-| `MaxNatRegistrations` | `256` (hosted traversal registrations, hosted forwarding sessions and retained direct routes, each) |
+| `MaxNatRegistrations` | `256` (hosted traversal registrations and retained direct routes, each) |
 | `MaxTraversalNodes` | `4` (1–16 accepted) |
-| `MaxForwarders` | `4` (1–16 accepted) |
 | `Logger` | `NullLogger.Instance` |
 
 ### Value types and contracts
@@ -242,13 +239,13 @@ process.
 | `MemoryDHTContentStore` | `MemoryDHTContentStore(long capacity = 64 MiB, int maxEntries = 65536)` |
 | `IDHTRoutingTable` | `Initialize(string localNodeId, int bucketSize)`, `Observe(DHTContact, DHTEndpoint? observed)`, `Remove(string nodeId)`, `Closest(string routingId, int count)` |
 | `KademliaDHTRoutingTable` | `KademliaDHTRoutingTable(int maxPerNetworkInBucket = 2, int maxPerNetwork = 10)`; default table of 256 XOR buckets with per-network limits |
-| `IDHTRouteSelector` | `SelectDirectRoutes(DHTPeer, DHTRouteContext)`, `SelectAssistedRoutes(DHTPeer, IReadOnlyList<DHTPeer> knownAssistants, DHTRouteContext)` |
+| `IDHTRouteSelector` | `SelectDirectRoutes(DHTPeer, DHTRouteContext)`, `SelectTraversalNodes(DHTPeer, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext)` |
 | `DefaultDHTRouteSelector` | Default route selection described in [Custom routing](#custom-routing) |
-| `DHTRouteContext` | `PreferredTransport`, `AlternateTransport`, `NatTraversalEnabled`, `MaxAssistedAttempts`, `IsRegisteredWith(string)`, `GetPeerStatistics(string)`, `PacketLossRate(string)`, `PacketLossRate(string, DHTDirectRoute)` |
+| `DHTRouteContext` | `PreferredTransport`, `AlternateTransport`, `NatTraversalEnabled`, `MaxPunchAttempts`, `IsRegisteredWith(string)`, `GetPeerStatistics(string)`, `PacketLossRate(string)`, `PacketLossRate(string, DHTDirectRoute)` |
 | `DHTPeerStatistics` | `NodeId`, `SentPackets`, `LostPackets`, `PacketLossRate`, `LastUpdated`, `Routes`, `GetRoute(IPEndPoint, DHTTransport)` |
 | `DHTRouteStatistics` | `Endpoint`, `Transport`, `SentPackets`, `LostPackets`, `PacketLossRate`, `LastUpdated` |
-| `DHTDirectRoute`, `DHTAssistedRoute` | `Endpoint`, `Transport`; `Assistant`, `AttemptPunch` |
-| `DHTCapabilities` | `Download = 1`, `Provide = 2`, `Traversal = 4`, `Forwarder = 8` |
+| `DHTDirectRoute` | `Endpoint`, `Transport` |
+| `DHTCapabilities` | `Download = 1`, `Provide = 2`, `Traversal = 4` |
 | `DHTTransport` | `Tcp`, `Udp` |
 
 ## Implementing a node with the protocol API
@@ -266,13 +263,12 @@ its constructor, and how to build an independent node step by step.
 | Type (`MajDHTNetwork.Protocol` unless noted) | Purpose |
 | --- | --- |
 | `Wire` | Canonical encoder over a pooled buffer and zero-copy decoder: `PutByte`/`Byte`, `PutLong`/`Long`, `Put`/`Bytes(limit)`, `PutText`/`Text(limit)`, `PutRaw`, `PutHex`, `Tag`, `End`, `WrittenMemory`, `ToArray`, `MaxPacket`. |
-| `Operation` | The operation byte: `Ping`, `Find`, `Store`, `Block`, `Forward`, `Traversal`, `Punch`, `Hello`, `Probe`; responses set bit 7. |
-| `Packet` | One request or response: `Packet(sender, requestId, kind, body)`, `Seal(identity, recipient)`, `SealHello(identity)`, `Open(identity, envelope)`, `CheckForward(envelope, destinationId)`, `Sender`, `RequestId`, `Kind`, `Body`, `RequestIdLength`. |
+| `Operation` | The operation byte: `Ping`, `Find`, `Store`, `Block`, `Traversal`, `Punch`, `Hello`, `Probe`; responses set bit 7. |
+| `Packet` | One request or response: `Packet(sender, requestId, kind, body)`, `Seal(identity, recipient)`, `SealHello(identity)`, `Open(identity, envelope)`, `Sender`, `RequestId`, `Kind`, `Body`, `RequestIdLength`. |
 | `ResponseStatus` | The status wrapper of every response body: `WriteSuccess`, `WriteRejection`, `ReadResult`. |
 | `FindMessage`, `FindMode`, `FindRequest`, `FindResponse`, `PeerList` | Find request and result codecs with bounded, independently verified peer lists: each entry is a signed contact with the responder's observed endpoints. |
 | `StoreMessage`, `BlockMessage`, `BlockRequest` | Store and Block codecs; `BlockMessage.ReadResponse` verifies block length, position and Merkle proof against the requester's own record. |
-| `ForwardMessage`, `ForwardAction`, `ForwardRelayRequest` | Forwarding codec: forwarding sessions, relaying an opaque envelope through a Forwarder and delivering it to the destination; `ReadRelayRequest` and `ReadDeliverRequest` enforce the forwarding rules on the inner envelope. |
-| `HelloMessage`, `ObservedEndpoint` | Hello result and the observed-endpoint encoding shared with Traversal and Forward sessions. |
+| `HelloMessage`, `ObservedEndpoint` | Hello result and the observed-endpoint encoding shared with Traversal registrations. |
 | `TraversalMessage`, `TraversalAction`, `TraversalIntroduction`, `TraversalPollResponse`, `DialBackArrangement`, `DialBackDelegation`, `PunchMessage`, `ProbeMessage`, `ProbeRequest` | Registration, introduction, dial-back, punch and probe codecs for Traversal-coordinated direct connections and reachability. |
 | `MerkleTree` | Domain-separated leaf and parent hashing: `Leaf`, `AppendLeaf`, `Root`, `Count`, `LeafId`, `WriteProof`, `Proof`, `Verify`, `VerifyLocal`. |
 | `Crypto` | `Hash`, `HashPrefixed`, `Hex`, `HexTo`, `ParseHash`, `IsHash`, `AsciiEquals`, `Random`, `Fill`, `Shuffle`, `Verify`, `Hkdf` and the digest, agreement-key, nonce and tag lengths. |
@@ -433,7 +429,7 @@ background; the peer otherwise fails over to other providers. Implementations mu
 be thread-safe and should coalesce concurrent requests for the same content, and
 must decide which publishers they trust.
 
-## Encryption and forwarding
+## Encryption
 
 Every request and response uses fresh ephemeral X25519 agreement, HKDF-SHA256
 and ChaCha20-Poly1305, with an Ed25519 signature covering the envelope transcript
@@ -448,30 +444,17 @@ forward secrecy** against later compromise of an identity seed. Fresh ephemeral
 sender keys do not change this property. It has not undergone an independent
 cryptographic audit.
 
-When direct access fails, a node first uses the hints in the destination's
-signed contact, then other routed peers advertising `Traversal` or `Forwarder`.
-A hinted Traversal node this node is already registered with is asked to
-introduce a direct TCP or UDP path; a Forwarder relays the request. The
-Forwarder receives a separately encrypted outer RPC containing the destination
-ID and an opaque inner envelope, delivers the inner envelope unchanged inside
-its own authenticated request to the destination's forwarding session and
-returns the opaque response. Only the original downloader and provider can open
-the file request and block response; the Forwarder can observe endpoints,
-packet sizes, timing and the visible operation number. Corrupt forwarded
-responses are rejected and other known Forwarders can be attempted. A Forwarder
-only relays to a node holding a live forwarding session with it or to an
-already authenticated routed peer, and rejects nested forwards and control
-operations. A destination accepts a delivery only from a Forwarder and learns
-no endpoint for the origin from it. A malicious participant can still create
-multiple separate connections; this is not anonymous routing or protection
+When direct access fails, a node asks a Traversal node to introduce a direct TCP
+or UDP path (see [TCP, UDP and NAT traversal](#tcp-udp-and-nat-traversal)) and
+sends the request over it. No third node ever receives the request or its
+response, not even in encrypted form; a Traversal node learns which peers want to
+connect and at which endpoints. This is not anonymous routing or protection
 against Sybil/eclipse attacks.
 
-Use the low-level verified block API for application-managed resume or a
-specific Forwarder:
+Use the low-level verified block API for application-managed resume:
 
 ```csharp
-var block = await downloader.ReadBlockAsync(record, providerPeer, 0,
-    forwarder: forwarderPeer, cancellationToken: cancellationToken);
+var block = await downloader.ReadBlockAsync(record, providerPeer, 0, cancellationToken);
 ```
 
 Provider claims are availability hints; a signed contact alone does not prove
@@ -492,8 +475,7 @@ parallelism mainly comes from using several providers.
 For its whole lifetime a node records, per peer and per route (endpoint and
 transport), how many request transmissions it sent and how many received no
 response before their attempt timeout. Every UDP retransmission and TCP attempt
-counts; hole-punching and dial-back probes do not, and requests relayed
-through a Forwarder count towards the Forwarder. `GetPeerStatistics(nodeId)` and
+counts; hole-punching and dial-back probes do not. `GetPeerStatistics(nodeId)` and
 `PeerStatistics` return immutable `DHTPeerStatistics` snapshots whose
 `PacketLossRate` is `LostPackets / SentPackets`, with a per-route breakdown in
 `Routes` and `GetRoute(endpoint, transport)`. At most 4,096 peers and 16 routes
@@ -520,15 +502,14 @@ learned at run time, for example an address a user typed or one the application
 received through its own channel: it sends the Hello through the given transport
 first (the node's `PreferredTransport` when null), then through the other
 transport at the same port if the first does not answer, admits the node that
-answered, registers with it when it is a Traversal node or Forwarder, discovers
+answered, registers with it when it is a Traversal node, discovers
 neighbors and returns the node at the endpoint that answered. It throws
 `IOException` when neither transport answers.
 
 An endpoint does not identify a node: whoever answers at a configured or added
 endpoint becomes the first contact. Configure bootstrap endpoints and add peers
 only from trusted sources. Peers with the `Traversal` capability coordinate
-direct connections and reachability checks; peers with the `Forwarder`
-capability relay traffic for the nodes holding a forwarding session with them.
+direct connections and reachability checks.
 
 ### Persisting the routing table
 
@@ -538,7 +519,7 @@ node starts and after it stopped, and the library never writes it anywhere
 itself. After a restart, `RestoreRoutingTableAsync(snapshot)` on a running node
 sends a Hello to every saved endpoint, at most sixteen contacts at a time, admits
 each node that still answers under its saved identity, registers with the
-answering Traversal nodes and Forwarders when NAT traversal is enabled, and then
+answering Traversal nodes when NAT traversal is enabled, and then
 discovers the current neighbors; it returns how many contacts were admitted.
 Endpoints that no longer
 answer, or now answer under another identity, are skipped, so an old snapshot
@@ -621,7 +602,7 @@ makes them costly and limits what they can reach:
   costs a full puzzle for every candidate. A node's identity must reach
   `IdentityWorkBits` (default 12, a one-time cost of seconds to tens of seconds
   that persists with the seed), and nodes reject requests, responses, referrals,
-  assisted routes and introductions below it. Each identity is evaluated once per
+  Traversal nodes and introductions below it. Each identity is evaluated once per
   process; at most 128 unknown identities are evaluated per second, so floods of
   fresh identities cannot exhaust the CPU. All nodes of one network must use the
   same value.
@@ -632,13 +613,13 @@ makes them costly and limits what they can reach:
   node that sends from a new source, such as after a restart on another port,
   is verified there again and learned at its new endpoint. Referred
   endpoints are tried but never admitted on the referrer's word. Peers reachable
-  only through Forwarders or punched routes are used but never referred to others.
+  only through punched routes are used but never referred to others.
 - **Network diversity.** The routing table keeps at most two contacts per IPv4
   /24 or IPv6 /32 in a bucket and ten in total, and each file keeps at most three
   provider claims per such network, counted by observed source addresses.
   Loopback, private and link-local peers are exempt, so LANs keep working.
 - **Randomized selection.** Dial-back helpers are drawn at random, one per
-  network; routed Traversal nodes and Forwarders are drawn at random from the
+  network; routed Traversal nodes are drawn at random from the
   nearest candidates; download providers start in random order. Identities ground
   near a target cannot predictably capture these roles.
 - **Disjoint lookups.** Each lookup follows `DisjointLookupPaths` paths that never
@@ -648,23 +629,17 @@ makes them costly and limits what they can reach:
 
 ## TCP, UDP and NAT traversal
 
-Two capabilities assist nodes that cannot reach each other directly, and a node
-can advertise either or both:
+A **Traversal** node helps nodes that cannot reach each other directly.
+Registered peers refresh their observed TCP and UDP endpoints with it, ask it to
+introduce them to another registrant, and punch holes towards the endpoints it
+hands out. It also arranges the dial-backs that probe whether a node accepts
+unsolicited packets. It never relays traffic.
 
-- A **Traversal** node coordinates direct connections. Registered peers refresh
-  their observed TCP and UDP endpoints with it, ask it to introduce them to
-  another registrant, and punch holes towards the endpoints it hands out. It also
-  arranges the dial-backs that probe whether a node accepts unsolicited packets.
-- A **Forwarder** relays traffic. Peers open forwarding sessions with it, so it
-  knows the endpoint, or duplex TCP connection, at which to deliver to them, and
-  any node can relay an opaque envelope to a session owner through it. Two peers
-  that cannot connect directly still communicate through a Forwarder.
-
-Bootstrapping through a peer advertising either capability automatically
-registers each common enabled transport with it. The assistant observes the
+Bootstrapping through a peer advertising `Traversal` automatically
+registers each common enabled transport with it. The Traversal node observes the
 actual source address and port of each authenticated request; UDP requests
 retain their cookie validation, and TCP registrations originate from the
-listening port. Clients refresh these short-lived registrations and sessions,
+listening port. Clients refresh these short-lived registrations
 and poll for pending introductions, until shutdown. A node can also register
 explicitly and request a particular direct transport:
 
@@ -673,7 +648,6 @@ await provider.RegisterTraversalAsync(traversalPeer, cancellationToken);
 await downloader.RegisterTraversalAsync(traversalPeer, cancellationToken);
 var connected = await downloader.TryPunchAsync(providerPeer, traversalPeer,
     DHTTransport.Udp, cancellationToken);
-await provider.RegisterForwarderAsync(forwarderPeer, cancellationToken);
 ```
 
 Use `DHTTransport.Tcp` to request TCP simultaneous open. The Traversal node
@@ -686,27 +660,28 @@ node is offline. Both peers keep a punched route open while it lives: when it
 has been idle for about `NatKeepAliveInterval` (15 seconds by default), each
 sends an authenticated Ping over it, so NAT mappings, firewall state and the TCP
 session do not expire between transfers. A route that stops answering two
-keepalives in a row is dropped, and the next request falls back to an assisted
-route at once. The session loops, keepalives and outstanding probes drain during
+keepalives in a row is dropped, and the next request selects its routes anew at
+once. The session loops, keepalives and outstanding probes drain during
 `StopAsync`.
 
-Assisted traversal requires a local listener for the transport being punched,
+Hole punching requires a local listener for the transport being punched,
 because the outgoing probe must reuse that listener's port. Set
-`EnableNatTraversal = false` to disable client registration, forwarding sessions
-and automatic traversal; a peer advertising `Traversal` or `Forwarder` still
+`EnableNatTraversal = false` to disable client registration and automatic
+traversal; a peer advertising `Traversal` still
 serves requests subject to its registry limits. Defaults are a five-second
 traversal budget, one-second polling interval, 30-second lease, at most four
-Traversal nodes and four Forwarders per client, and 256 registrations and 256
-sessions hosted per node. Introduction queues are bounded by
+maintained Traversal nodes per client, and 256 registrations hosted per node. Introduction queues are bounded by
 `MaxConcurrentRequests`, and active tickets by four times that value.
 
 This is best-effort traversal: endpoint-dependent NAT mappings, blocked UDP, TCP
 stacks or firewalls that reject simultaneous open, and router policies can
-prevent a direct path. Forwarding remains available while a Forwarder holds the
-destination's session, including its existing TCP connection or observed UDP
-mapping. If an introduced probe through a node that is both a Traversal node and
-a Forwarder succeeds but the following RPC fails, the requester still forwards
-through that same node.
+prevent a direct path. If punching through one Traversal node fails, or succeeds
+but the following request fails, the requester tries the other transport and then
+the next Traversal node. When none opens a usable path the request fails: **two
+peers that can neither dial nor punch each other cannot communicate**, which
+typically concerns peers behind symmetric NAT. Content stays available to them
+only from providers they can reach, so networks should include publicly reachable
+providers.
 
 ### Reachability on home networks
 
@@ -714,7 +689,7 @@ A node behind a home router usually has no fixed reachable address. Leave
 `PubliclyReachable` off and keep `EnableNatTraversal` enabled; the node then
 determines its reachability itself:
 
-1. **External address.** Traversal registrations, forwarding sessions and Hello
+1. **External address.** Traversal registrations and Hello
    responses report the endpoint each remote node observed. An address reported
    by observers in at least two distinct networks (different IPv4 /24 or IPv6
    /32 prefixes) becomes a confirmed external address, exposed through
@@ -730,12 +705,13 @@ determines its reachability itself:
    confirmed external address, so one Traversal node cannot make a node claim a
    foreign address.
 3. **Private contacts.** When dial-backs through Traversal nodes in two distinct
-   networks time out, the contact becomes `Private` as soon as a public Forwarder
-   with a live session can be hinted: it embeds up to three public Traversal
-   nodes and Forwarders with live sessions, Forwarders first, as `Hints`, each
-   with the endpoints the node observed for it. Requesters dial none of its
-   endpoints and reach it through a hinted Forwarder, punching first through a
-   hinted Traversal node they already hold a registration with.
+   networks time out, the contact becomes `Private` as soon as a public Traversal
+   node with a live registration can be hinted: it embeds up to three of them as
+   `Hints`, each with the endpoints the node observed for it. Requesters dial none
+   of its endpoints and punch through a hinted Traversal node. They need no
+   earlier contact with that node: they register with it for the introduction
+   only, which occupies no `MaxTraversalNodes` slot, and ignore the external
+   address it reports, because the hints chose it.
 
 Private nodes act as DHT clients: they search, download and provide content,
 but are never added to routing tables or returned as lookup hops. A contact
@@ -769,18 +745,16 @@ await using var node = new MajDHTNode(options, identity, store,
   the table.
 - **`IDHTRouteSelector`** decides how a destination is reached. It returns the
   ordered direct attempts (endpoint and transport) and, after they all fail, the
-  ordered assisted attempts: which Traversal nodes and Forwarders to try and
-  whether to punch through each first. The `DHTRouteContext` reports the
+  ordered Traversal nodes to punch through. The `DHTRouteContext` reports the
   preferred transport, whether NAT traversal is enabled and the Traversal nodes
   this node is registered with. A selector may be shared between nodes.
 
 `DefaultDHTRouteSelector` dials a destination's observed endpoints, most recently
-observed first, and no endpoint of a private destination. Assisted routes list
-the destination's hints, punching only through hinted Traversal nodes this node
-is registered with, followed by at most `BucketSize` routed Traversal nodes and
-Forwarders; destinations with an endpoint-dependent mapping are never punched,
-and an assistant without the `Forwarder` capability is used for punching only.
-Within each of these tiers, routes and assistants with a lower measured packet
+observed first, and no endpoint of a private destination. It then punches through
+the Traversal nodes the destination hints, followed by at most `BucketSize`
+routed Traversal nodes; destinations with an endpoint-dependent mapping are never
+punched.
+Within each of these tiers, routes and Traversal nodes with a lower measured packet
 loss come first; untried routes count as lossless, and equal rates keep the
 preferred transport and routing order first. Custom selectors read the same
 measurements through `DHTRouteContext.GetPeerStatistics` and
@@ -789,11 +763,10 @@ measurements through `DHTRouteContext.GetPeerStatistics` and
 Both implementations must be thread-safe, return quickly and perform no network
 I/O. Routes are attempts, not trust decisions: every response is authenticated
 against the destination's identity whichever route carried it. Authenticated
-routes learned through punching, hosted traversal registrations or hosted
-forwarding sessions are always tried before the selected direct routes. The node
-attempts at most sixteen direct and thirty-two assisted routes and skips
-assisted routes through itself, the destination, expired contacts or peers with
-neither the `Traversal` nor the `Forwarder` capability.
+routes learned through punching or hosted traversal registrations are always tried before the selected direct routes. The node
+attempts at most sixteen direct routes and thirty-two Traversal nodes and skips
+itself, the destination, expired contacts and peers without the `Traversal`
+capability as Traversal nodes.
 
 ## Storage, quotas and lifecycle
 
@@ -954,8 +927,8 @@ pooled frames; its budget of 130,000 B/block fails if the frame copy returns.
 - Recipient keys are long-lived, so the protocol **does not** provide full
   forward secrecy; compromising an identity seed exposes historical traffic.
 - The implementation has **not** been independently audited.
-- Forwarders hide payloads but observe endpoints, sizes, timing and operation
-  numbers. This is not anonymous routing and does not resist Sybil or eclipse
+- Peers see each other's endpoints, and Traversal nodes see the endpoints of the
+  peers they introduce. This is not anonymous routing and does not resist Sybil or eclipse
   attacks.
 - Provider advertisements are hints; only signed records, Merkle proofs and the
   complete-file hash are authoritative.
@@ -989,9 +962,8 @@ dotnet test src/MajDHTNetwork.Tests/MajDHTNetwork.Tests.csproj --configuration R
 
 Coverage includes protocol vectors and malformed input, authenticated envelopes
 and impersonation, Merkle geometry, three-node discovery and downloads,
-forwarding fallback, dual-transport, IPv6 and dual-stack transfers, endpoint
-bootstrap, UDP loss/replay, traversal registration and punching, forwarding
-sessions and deliveries, external-address voting, dial-back and hinted private
+dual-transport, IPv6 and dual-stack transfers, endpoint
+bootstrap, UDP loss/replay, traversal registration and punching, external-address voting, dial-back and hinted private
 nodes, packet-loss statistics and loss-ranked routes,
 concurrent multi-provider downloads, quota and lifecycle limits, pooled frame
 release checked by churning the array pool after a download, and warmed

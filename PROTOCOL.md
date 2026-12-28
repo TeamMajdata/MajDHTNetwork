@@ -32,7 +32,7 @@ Payload fields, in order:
 | Domain | string `MajDHT/1/contact` |
 | Signing key | bytes, exactly 32 |
 | Agreement key | bytes, exactly 32 |
-| Capabilities | byte flags: Download=1, Provide=2, Traversal=4, Forwarder=8 |
+| Capabilities | byte flags: Download=1, Provide=2, Traversal=4; other bits are rejected |
 | Reachability | byte: bits 0–1 state (0 Unknown, 1 Public, 2 Private; 3 is rejected), bit 2 endpoint-dependent mapping, other bits zero |
 | Sequence | integer, the owner's issue time in Unix **milliseconds**, strictly increasing per identity |
 | Expiry | Unix seconds, future and at most two days ahead at validation |
@@ -62,19 +62,19 @@ Argon2id (version 0x13, 1,024 KiB memory, one iteration, parallelism one, 32-byt
 output) with the 32-byte node digest as password and the ASCII bytes of
 `MajDHT/1/identity-work` as salt. The work is a property of the signing key, so
 the contact carries no proof field. Nodes reject requests, responses, lookup
-referrals, provider entries, assisted routes, introductions and dial-back
+referrals, provider entries, Traversal nodes, introductions and dial-back
 delegations whose identity work is below their configured `IdentityWorkBits`
 (default 12); every node of a network must use the same value. A node evaluates
 each identity once per process and at most 128 unknown identities per second; an
 identity beyond that budget counts as having no work until it is evaluated later.
 
-A **hint** names a Traversal node or Forwarder that the owner holds a live
+A **hint** names a Traversal node that the owner holds a live
 session with, as a peer: the hinted contact, of at most 1,024 encoded bytes,
 followed by the endpoints at which the owner observed it. Each hinted contact
-must be valid, unexpired, advertise Traversal or Forwarder with Public
+must be valid, unexpired, advertise Traversal with Public
 reachability and carry no hints of its own; it has at least one endpoint, and
-hints are distinct and differ from the owner. A requester punches through a
-hinted Traversal node and forwards through a hinted Forwarder.
+hints are distinct and differ from the owner. A requester that cannot reach the
+owner directly punches through a hinted Traversal node.
 
 The signed payload is at most 2,048 bytes and an encoded contact at most 2,200
 bytes. Reachability constraints:
@@ -82,8 +82,9 @@ bytes. Reachability constraints:
 - **Public** means the owner accepts unsolicited packets at its observed
   endpoint, confirmed by an independent dial-back or configured by the
   application; public contacts carry no hints, so they stay usable as hints.
-- **Private** requires at least one Forwarder among the hints; the owner's
-  observed endpoints are NAT mappings that failed a dial-back and are not dialed.
+- **Private** requires at least one hint, because the owner is reached only by
+  hole punching; its observed endpoints are NAT mappings that failed a dial-back
+  and are not dialed.
 - **Unknown** permits any hints, including none (a client-only node).
 
 The owner's expiry must not exceed any hint's expiry. Receivers replace a stored
@@ -137,7 +138,7 @@ The outer envelope is `bytes(header), bytes(ciphertextWith16ByteTag)`.
 The header is the following canonical sequence:
 
 1. string `MajDHT/1/envelope`.
-2. One operation byte: Ping=1, Find=2, Store=3, Block=4, Forward=5, Traversal=6, Punch=7, Hello=8, Probe=9. Set bit 7 for a response.
+2. One operation byte: Ping=1, Find=2, Store=3, Block=4, Traversal=6, Punch=7, Hello=8, Probe=9. The value 5 is unassigned and, like every other value, rejected. Set bit 7 for a response.
 3. Final recipient node-ID string.
 4. Fresh ephemeral X25519 public key, exactly 32 bytes.
 5. Fresh random nonce, exactly 12 bytes.
@@ -184,7 +185,6 @@ long-lived TCP session.
 | Find (2) | byte mode, string target | bytes record-or-empty, peer list nearest, peer list providers |
 | Store (3) | bytes signed record | empty |
 | Block (4) | bytes signed record, integer block index | bytes raw block, integer proof count, proof-count byte arrays |
-| Forward (5) | byte action, action-specific fields | see forwarding |
 | Traversal (6) | byte action, action-specific fields | see traversal |
 | Punch (7) | raw 16-byte introduction ticket | empty |
 | Hello (8) | empty | string observed source address, integer observed source port |
@@ -205,8 +205,7 @@ returns providers for its target hash. Other cases have an empty provider list.
 
 Store records an authenticated sender's provider claim and requires its Provide
 flag; it never trusts an unrelated provider supplied in the body. The claim
-keeps the sender's observed source endpoint when the request arrived directly,
-and no endpoint when a Forwarder delivered it. A withdrawal is accepted from any
+keeps the sender's observed source endpoint. A withdrawal is accepted from any
 authenticated sender and records no provider claim; the receiver then drops
 provider claims and local content geometries that no unexpired, non-withdrawn
 record references, and Find mode 1 returns the withdrawal with an empty provider
@@ -215,8 +214,7 @@ equal-revision content consistency. Receivers retain bounded revision floors
 past record expiry. Store success is not proof that the provider owns every
 block. For each file, a node keeps at most three provider claims whose
 announcements came from one globally routed IPv4 /24 or IPv6 /32, by observed
-source address, which is the Forwarder's address for a delivered announcement;
-loopback, private and link-local sources are not limited.
+source address; loopback, private and link-local sources are not limited.
 
 Block requires the server's Provide flag and exact local Merkle geometry. The
 server reauthenticates stored bytes before responding. A receiver verifies a
@@ -227,56 +225,16 @@ Hello lets a node learn the signed contact listening at a configured bootstrap
 endpoint. The response also reports the requester's observed source endpoint,
 which feeds the external-address vote.
 
-## Forwarding
-
-A **Forwarder** relays encrypted envelopes between two peers that cannot
-connect directly. It hosts forwarding sessions, addresses their owners by the
-endpoints it observed for them and forwards the traffic; it never opens the
-envelopes it carries. Every Forward request starts with an action byte.
-
-Action 0, **Session**, has no further request fields and requires the server's
-Forwarder flag. The server records the authenticated sender's observed socket
-source for the receiving transport, independently for TCP and UDP, with a lease
-of `NatRegistrationLifetime` (default 30 seconds, refreshed every poll interval)
-bounded by the sender's contact expiry, and answers with that endpoint (string
-canonical address, integer port). Sessions and their bindings are bounded by the
-server's registry quota and reclaimed when they expire. A session must arrive
-directly from its owner; a Forwarder-delivered Session is rejected.
-
-Action 1, **Relay**, carries `string(destinationNodeId), bytes(envelope)` and
-requires the server's Forwarder flag. The destination must hold a live
-forwarding session with the Forwarder or be an already authenticated routed
-peer, and must differ from the requester. The visible inner header must name the
-destination, have no response bit and use Ping, Find, Store or Block; Forward,
-Traversal, Punch, Hello and Probe requests cannot be relayed. The Forwarder
-delivers the envelope unchanged inside its own authenticated request, action 2,
-to the destination's session binding, including its existing duplex TCP
-connection, or else to the destination's observed endpoints, and returns the
-destination's opaque response envelope as the Relay result.
-
-Action 2, **Deliver**, carries `bytes(envelope)`. The destination accepts it only
-when it arrived directly from a sender advertising Forwarder, checks that the
-inner header names the destination itself and is a Ping, Find, Store or Block
-request, opens the inner envelope and handles it exactly as a request from its
-origin, with one difference: the socket source is the Forwarder, so the
-destination learns no endpoint for the origin and never admits or verifies it
-from this request. The destination's sealed inner response, which only the
-origin can open, is the Deliver result. The origin authenticates it against the
-destination exactly like a direct response.
-
-If a direct introduction through a node that is both a Traversal node and a
-Forwarder succeeds but the subsequent direct RPC fails, the requester still
-forwards through that same node.
-
 ## Traversal
 
 A **Traversal** node coordinates direct connections: it observes the endpoints
 of its registrants, lets two registrants exchange those endpoints and a shared
 ticket for TCP or UDP hole punching, and arranges the dial-backs that probe
 whether a node accepts unsolicited packets. Every Traversal request starts with
-an action byte and requires the server's Traversal flag. Registrations are
-separate from forwarding sessions: a node that is both a Traversal node and a
-Forwarder keeps the two registries apart.
+an action byte and requires the server's Traversal flag. A Traversal node never
+carries traffic between its registrants: like the BitTorrent DHT, the network has
+no relay, so two peers that can neither dial nor punch each other cannot
+communicate.
 
 Clients register and poll with action 0 and no further request fields. The
 response contains an endpoint (string canonical IP address, integer port), a
@@ -328,8 +286,9 @@ exchange limit was reached does not count.
 
 ## Reachability and dial-back
 
-A node records every endpoint observed for it by an authenticated Traversal,
-Forward session or Hello response for ten minutes. An address reported by
+A node records every endpoint observed for it by an authenticated Traversal
+or Hello response for ten minutes, except by a Traversal node it registered with
+only to punch, because the destination's hints choose that node. An address reported by
 observers in at least two distinct networks (IPv4 /24 or IPv6 /32 prefixes;
 loopback addresses compare exactly) becomes the confirmed external address of
 its family. Different observed ports for that address on one transport set the
@@ -374,18 +333,20 @@ confirmed by observers in two distinct networks. A node configured as publicly
 reachable advertises Public at once and skips its own dial-backs.
 A dial-back that times out records a failure for the Traversal node's network.
 Without a verified or configured public endpoint, failures from two distinct
-networks make the contact Private when at least one public Forwarder with a live
+networks make the contact Private when at least one public Traversal node with a live
 session can be listed as a hint. Checks run after each new traversal
 registration, after an epoch change and every `ReachabilityCheckInterval`. A
 rejection, such as no available helper, is inconclusive and is not a failure.
 
 A requester tries a destination's observed endpoints, most recently observed
 first, each with the preferred and then the other transport; it dials no
-endpoint of a Private contact. After direct failure it tries each hint: it
-punches through a hinted Traversal node only when it already holds a
-registration there and the destination's mapping is not endpoint-dependent, and
-forwards through a hinted Forwarder. Other routed Traversal nodes and Forwarders
-are tried afterwards.
+endpoint of a Private contact. After direct failure it punches through each
+hinted Traversal node and then through other routed Traversal nodes, repeating
+the request over the first path that opens; a path that accepts probes but drops
+the request does not end the search. Punching needs a registration on the
+punched transport only: the requester registers right before asking for the
+introduction and need not keep a session with that Traversal node. A destination
+whose mapping is endpoint-dependent is not punched.
 
 ## TCP
 
@@ -408,8 +369,8 @@ configured port numbers. The listener and outgoing sockets of an address family
 enable endpoint reuse and use the same bound source address and port, so the
 source a peer observes is the listening port. Successful punched sessions remain
 available for subsequent RPCs and file blocks. Platforms and middleboxes can
-reject reuse or simultaneous open; failure permits another transport or an
-assisted route.
+reject reuse or simultaneous open; failure permits another transport or another
+Traversal node.
 
 ## UDP
 
@@ -474,10 +435,9 @@ eight per source network per minute. A routed sender that sends from a source
 the node never observed for it, such as after a restart on another port or
 behind a new NAT mapping, is verified at that source the same way, and the
 answered source is merged into its endpoints. A sender with Unknown reachability that
-holds a traversal registration or forwarding session with the node asked for NAT
+holds a traversal registration with the node asked for NAT
 assistance, so it is not verified until a dial-back makes its contact public.
-Responses over punched routes, hosted registrations and sessions or Forwarders
-never admit a contact; they refresh a known one. A bucket admits at most two
+Responses over punched routes and hosted registrations never admit a contact; they refresh a known one. A bucket admits at most two
 contacts and the table at most ten whose admission addresses share one globally
 routed IPv4 /24 or IPv6 /32. A higher contact sequence replaces the stored
 contact; a new observation of a known contact merges into its endpoints, at most
@@ -495,8 +455,8 @@ The lookup merges the paths: the highest valid record revision, the union of
 providers and the nearest responsive peers.
 Returned peers, provider sets and candidate counts are bounded. Local
 records are replicated near both key routing IDs and file hashes. A node can
-serve Find and Store independently of its download, provide, traversal and
-forwarding roles, so any node can bootstrap a new participant.
+serve Find and Store independently of its download, provide and traversal
+roles, so any node can bootstrap a new participant.
 
 Maintenance refreshes contact signatures, prunes expired index entries, retries
 the configured bootstrap endpoints while the routing table is empty, schedules

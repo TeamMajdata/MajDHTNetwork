@@ -56,17 +56,17 @@
 | `Download` | 节点从提供者读取数据块。没有协议义务。 |
 | `Provide` | 节点为自己持有的内容应答 `Block` 请求，并可以用 `Store` 通告内容。没有该标志的节点，其内容通告会被拒绝。 |
 | `Traversal` | 节点协调直连：托管带观测端点的穿透登记，为进行 TCP/UDP 打洞的双方互相引荐（`Traversal`），并安排或执行探测直连可达性的回拨。 |
-| `Forwarder` | 节点在两个对等节点之间中继流量：托管转发会话，按观测端点寻址会话拥有者，中继不透明信封并把它们投递给目标（`Forward`），因此无法直连的双方仍能通信。 |
 
 无论能力如何，任何节点都应答 `Ping`、`Hello`、`Find` 与 `Store`，因为每个节点都是索引的一部分。
 不愿提供某项操作的节点以状态 1 拒绝；请求方把拒绝视为对端失败并继续尝试其他节点。
+没有任何角色中继流量：既无法直连也无法打洞的两个对等节点不能通信。
 
 ### 对象
 
 | 对象 | 类型 | 说明 |
 | --- | --- | --- |
 | 身份 | `DHTIdentity` | 32 字节 Ed25519 种子。节点 ID 是签名公钥的 SHA-256；X25519 协商密钥由种子派生。身份工作量是节点摘要的 Argon2id 哈希的前导零位数，因此它是密钥本身的属性，每个候选密钥都要花费一次谜题求值。 |
-| 联系人 | `DHTContact` | 自签名的通告：签名密钥、协商密钥、能力、可达性、严格递增的序号、过期时间，以及最多三个提示，每个提示是拥有者与之保持有效会话的 Traversal 节点或 Forwarder，附带拥有者为其观测到的端点。联系人从不写明拥有者自己的端点。接收方保留序号最高的那份。 |
+| 联系人 | `DHTContact` | 自签名的通告：签名密钥、协商密钥、能力、可达性、严格递增的序号、过期时间，以及最多三个提示，每个提示是拥有者与之保持有效会话的 Traversal 节点，附带拥有者为其观测到的端点。联系人从不写明拥有者自己的端点。接收方保留序号最高的那份。 |
 | 对等节点 | `DHTPeer` | 联系人配上本节点（或推荐它的节点）观测到它的端点：最多四个地址及各自的 TCP 与 UDP 端口。一个节点的端点以对端从实际数据包中观测到的为准；`DHTEndpoint.Observed` 从套接字源构造一个端点。 |
 | 密钥 | `DHTKey` | `publisherFingerprint:name`。名称限定在发布它的签名身份之下，其他人无法重新绑定。路由 ID 是密钥 UTF-8 字节的 SHA-256。 |
 | 记录 | `DHTRecord` | 发布者签名的清单：密钥、整文件 SHA-256、带域分隔的 Merkle 根、长度、块大小、修订号与过期时间；或者是同一密钥、更高修订号、无内容的撤销记录。高修订号取代低修订号；相同修订号但内容不同视为背叛并被拒绝。 |
@@ -102,9 +102,8 @@
 
 1. 加入的节点向配置的端点发送 `Hello`（先用首选传输，再用另一种）。应答方在信封中返回其签名
    联系人，在请求体中返回它为请求方观测到的端点。
-2. 应答方在该端点作出了应答，因此以加入方观测到的端点进入路由表。若它声明 `Traversal` 或
-   `Forwarder` 且启用了 NAT 穿透，加入方向它登记或与它建立转发会话（见[穿透协调](#穿透协调)与
-   [转发](#转发)）。
+2. 应答方在该端点作出了应答，因此以加入方观测到的端点进入路由表。若它声明 `Traversal`
+   且启用了 NAT 穿透，加入方向它登记（见[穿透协调](#穿透协调)）。
 3. 加入方查找自己的节点 ID（`Find` 模式 `Nodes`）以填充邻近联系人，并在路由表为空期间于
    维护中反复重试引导端点。
 
@@ -163,42 +162,27 @@
 `Block` 的服务端要求自己具有 `Provide` 能力，在提供之前把存储的字节重新与 Merkle 叶子核对，
 并写出块与它的证明。
 
-### 转发
-
-Forwarder 在无法直连的对等节点之间中继加密信封。
-
-1. **会话。** 希望经 Forwarder 被访问的节点，从监听端口在每个它监听的传输上向 Forwarder 发送
-   `Forward` 动作 `Session`。Forwarder 记录该传输上观测到的源端点、保留其 TCP 连接并返回该端点。
-   会话在 `NatRegistrationLifetime` 租约内每隔 `NatPollInterval` 刷新。
-2. **中继。** 当到某目标的所有直连路径都失败时，请求方保留已封装好的内层信封，把它包进动作
-   `Relay`：目标节点 ID 与不透明信封。Forwarder 用 `Packet.CheckForward` 检查内层头部确实指向该
-   目标、没有响应位、且是 `Ping`、`Find`、`Store` 或 `Block`，并且只中继给自己已知的目标（有效的
-   转发会话或路由中的对等节点，绝不是请求方自己）。
-3. **投递。** Forwarder 把内层信封包进自己的已认证动作 `Deliver`，发送到目标的会话绑定，包括现有
-   的双工 TCP 连接。目标只接受来自 Forwarder 的投递，把内层请求当作其来源节点自己的请求处理而
-   不学到来源的任何端点，并返回封装好的内层响应，Forwarder 再把它返回给请求方。只有请求方能
-   打开它，并像直连响应一样按目标身份认证它。Forwarder 只能看到端点、大小、时序与操作字节。
-
 ### 穿透协调
 
-Traversal 节点协调直连。即使节点同时具备两种能力，它的穿透登记也与转发会话相互独立。
+Traversal 节点协调直连，从不承载登记者之间的流量。
 
 1. **登记。** 客户端从监听端口在每个它监听的传输上向 Traversal 节点发送 `Traversal` 动作
    `Register`。该节点记录该传输上观测到的源端点并返回，若有排队的引荐也一并返回。客户端在
    `NatRegistrationLifetime` 租约内每隔 `NatPollInterval` 刷新。
 2. **引荐。** 请求方发送动作 `Introduce` 与目标节点 ID。Traversal 节点要求双方在该传输上都有有效
    登记，生成随机 16 字节、短期有效的票据，把请求方的引荐排入目标队列，并把目标的引荐（联系人、
-   观测端点、票据、过期时间）返回给请求方。
+   观测端点、票据、过期时间）返回给请求方。请求方在请求之前即时登记，因此可以使用目标提示的任意
+   Traversal 节点而不必与它保持会话；这类节点报告的端点不计入外部地址投票。
 3. **打洞。** 双方从监听端口直接向对方的观测端点发送 `Punch`，请求体就是原始票据，在票据有效期
    内重试。接收方只接受票据有效、对端身份、传输与精确源端点都匹配的探测，随后缓存直连路径。路径
    有效期间，只要它空闲约 `NatKeepAliveInterval`，双方都会经它发送 `Ping`，使 NAT 映射与 TCP 会话保持
    打开；报文已发出的保活连续失败两次后，该路径即被丢弃。
-4. **回退。** 若打洞失败，或打洞后的直连请求失败，请求方改经 Forwarder 转发；若该节点同时声明
-   两种能力，Forwarder 就是同一个节点。
+4. **回退。** 若打洞失败，或经打洞路径的请求失败，请求方改用另一种传输，再尝试下一个被提示或路由中的
+   Traversal 节点；都无法打通可用路径时请求失败。
 
 ### 可达性
 
-1. **观测。** 每个 `Hello`、`Register` 与 `Session` 响应都报告应答方观测到的端点。被两个不同网络
+1. **观测。** 每个 `Hello` 与 `Register` 响应都报告应答方观测到的端点。被两个不同网络
    的观测者报告的地址成为已确认外部地址；端口不一致则标记端点相关映射，并禁止向该节点打洞。
 2. **回拨。** 客户端发送动作 `DialBack` 以及最多两个额外候选端口。Traversal 节点在另一网络中挑选
    独立的公网 Traversal 节点作为助手，向其发送动作 `DialBackAssist`（客户端联系人、传输、观测
@@ -207,8 +191,8 @@ Traversal 节点协调直连。即使节点同时具备两种能力，它的穿�
    nonce 的探测；在被探测的地址与已确认外部地址一致期间，联系人变为 `Public`。配置为
    `PubliclyReachable` 的节点无需回拨即声明 `Public`。
 3. **私有联系人。** 当经两个不同网络 Traversal 节点发起的回拨都超时、且没有验证或配置过公开
-   可达性时，只要能提示一个持有有效会话的公网 Forwarder，联系人就变为 `Private`：它携带最多三个
-   提示，Forwarder 优先，每个都附带拥有者观测到的端点。私有联系人可作为提供者使用，但从不作为
+   可达性时，只要能提示一个持有有效会话的公网 Traversal 节点，联系人就变为 `Private`：它携带最多三个
+   提示，每个都附带拥有者观测到的端点。私有联系人可作为提供者使用，但从不作为
    路由跳点，也不会拨打它们的任何观测端点。
 
 每一步都有配额约束：Traversal 节点对每个请求方每分钟最多三次回拨请求；助手对每个委托节点每分钟
@@ -236,7 +220,7 @@ Traversal 节点协调直连。即使节点同时具备两种能力，它的穿�
 `new Packet(sender, requestId, kind, body)` 借用其参数，因此在 `Seal` 返回自有的信封字节之前要
 保持它们有效。`Packet.Open(identity, envelope)` *就地*解密密文：信封必须独占持有、不能打开两次，
 返回的 `Sender`、`RequestId` 与 `Body` 都借用它。认证失败会在抛出 `CryptographicException` 之前把
-密文区域清零。`Packet.CheckForward` 在不解密的情况下执行 Forwarder 与投递目标所需的内层头部检查。
+密文区域清零。
 
 ### 操作编解码器
 
@@ -247,14 +231,13 @@ Traversal 节点协调直连。即使节点同时具备两种能力，它的穿�
 | `FindMessage` | `FindMode` + 目标（`FindRequest`） | 记录或空、最近的 `PeerList`、提供者 `PeerList`（`FindResponse`）；每个对等节点都带有应答方观测到的端点 |
 | `StoreMessage` | 一条签名记录 | 空 |
 | `BlockMessage` | 记录 + 索引（`BlockRequest`） | 原始块 + 证明；`ReadResponse(reader, record, index)` 校验后才返回块 |
-| `ForwardMessage` | 先 `ReadAction`，再用 `Session`（空）、`Relay`（目标 ID + 不透明信封，`ForwardRelayRequest`）或 `Deliver`（不透明信封）的读取器；后两者执行 `CheckForward` | 会话返回 `ObservedEndpoint`，其余返回不透明的响应信封 |
 | `TraversalMessage` | 先 `ReadAction`，再用 `Register`、`Introduce`、`DialBack`、`DialBackAssist` 之一的读取器 | `TraversalPollResponse`、`TraversalIntroduction`、`DialBackArrangement` 或空 |
 | `PunchMessage` | 原始 16 字节票据 | 空 |
 | `ProbeMessage` | nonce + 端口索引（`ProbeRequest`） | 空 |
 
 写入器把内容追加到你提供的 `Wire` 中，因此一个请求体或一个结果可以在同一个池化缓冲区内组装，
 再用 `ResponseStatus.WriteSuccess` 或 `WriteRejection` 包装。读取器消费定位在请求体起点（对
-`ForwardMessage` 与 `TraversalMessage` 则是动作字节之后）的 `Wire`，返回小型结构体，其中的 `ReadOnlyMemory<byte>`
+`TraversalMessage` 则是动作字节之后）的 `Wire`，返回小型结构体，其中的 `ReadOnlyMemory<byte>`
 字段借用请求体。任何需要在处理器之外保留的内容（例如后台任务要用的 nonce）都必须用
 `ToArray()` 复制。
 
@@ -308,7 +291,7 @@ IPv6 /32 网络键，并防御性地复制地址。`XorDistanceComparer` 按到�
 | `DHTIdentity` | 节点 ID 与发布者命名空间 | 用 `DHTIdentity.Create` 创建一次，持久化种子，启动时恢复。 |
 | `IDHTContentStore` | 数据块存放位置 | 以 Merkle 叶子哈希为键；必须线程安全、响应取消并复制保留的输入。节点会重新校验每次读取。 |
 | `IDHTRoutingTable` | 哪些已认证联系人作为跳点保留、保留在哪些观测端点上、哪些作为最近节点返回 | 节点只调用一次 `Initialize`，只把已认证的非私有联系人连同与之交换过数据包的端点传给 `Observe`，并丢弃 `Closest` 返回的不可用结果。 |
-| `IDHTRouteSelector` | 到某目标的直连与辅助尝试顺序 | 收到包含传输、穿透登记与丢包统计的 `DHTRouteContext`；可在节点间共享。 |
+| `IDHTRouteSelector` | 到某目标的直连尝试顺序，以及依次经哪些 Traversal 节点打洞 | 收到包含传输、穿透登记与丢包统计的 `DHTRouteContext`；可在节点间共享。 |
 | `ILogger` | 诊断 | 结构化日志，包含异常类型，但绝不包含消息正文、密钥或用户地址。 |
 
 在这些扩展之下，协议对节点的全部要求（认证、校验、重放保护、配额）仍留在 `MajDHTNode` 内，
@@ -333,7 +316,7 @@ transport.Run();
 
 联系人不写明你自己的任何端点：与你通信的节点会观测你的数据包来自哪里，而你从监听端口发送，
 使它们观测到的位置可达。只有在确知未经请求的数据包能到达监听器时才声明 `Public`，不能到达时
-声明 `Private` 并附上 Forwarder 提示，其余情况声明 `Unknown`。在 `ExpiresAt` 之前以及能力、
+声明 `Private` 并附上 Traversal 提示，其余情况声明 `Unknown`。在 `ExpiresAt` 之前以及能力、
 可达性或提示变化时重新签名联系人；`DHTContact.Create` 会自动签发严格递增的序号。
 
 ### 2. 请求处理器
@@ -375,7 +358,7 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
                 break;
             }
             default:
-                throw new IOException("Unsupported operation.");       // Forward、Traversal、Punch、Probe 是可选角色
+                throw new IOException("Unsupported operation.");       // Traversal、Punch、Probe 是可选角色
         }
         ResponseStatus.WriteSuccess(body, result.WrittenSpan);
     }
@@ -421,11 +404,10 @@ private async Task<byte[]> RequestAsync(DHTPeer peer, DHTTransport transport, IP
 
 按从新到旧的观测顺序拨打对等节点的观测端点，每个端点先用首选传输再用另一种，跳过 `Private`
 联系人的端点，并把 `IOException`、`InvalidDataException`、`CryptographicException`、
-`ArgumentException` 与 `SocketException` 视为“尝试下一条路径”。所有直连路径都失败后，用
-`ForwardMessage.WriteRelayRequest` 包装已封装好的信封，发送给目标提示的某个 Forwarder 或其他具备
-Forwarder 能力的节点；用 `ForwardMessage.ReadEnvelopeResponse` 取出不透明结果，并完全按上述方式
-认证。要让自己能经 Forwarder 被访问，需与它保持刷新的 `Session` 并接受它的 `Deliver` 请求，把内层
-信封当作其来源的请求处理而不学到来源的端点。`Hello` 用 `SealHello` 发送，事先不知道发送方，因此
+`ArgumentException` 与 `SocketException` 视为“尝试下一条路径”。所有直连路径都失败后，
+向目标提示的某个 Traversal 节点登记，请求它引荐目标并打洞，再经打通的路径重发已封装好的信封。要让
+自己能以这种方式被访问，需在公网 Traversal 节点保持刷新的登记，把它写入自己的提示，并响应轮询到的
+引荐。`Hello` 用 `SealHello` 发送，事先不知道发送方，因此
 只校验类型与请求 ID，然后把发送方当作在该端点观测到的联系人。
 
 ### 4. 需要维护的状态
@@ -437,7 +419,7 @@ Forwarder 能力的节点；用 `ForwardMessage.ReadEnvelopeResponse` 取出不�
 | 提供者声明 | 应答 `Find` 模式 `Providers`；丢弃过期联系人；每个文件最多 16 条、每个全球网络最多三条 | `NetworkScope.NetworkKey`、`IsDiversityLimited` |
 | 本地内容 | 应答 `Block`；提供前校验 | `IDHTContentStore`、`MemoryDHTContentStore`、`MerkleTree` |
 | 重放缓存 | 合并重传，两分钟内拒绝内容不同的重复请求 ID | 用 `Crypto.Hash` 计算 `packet.Body` 的摘要 |
-| 穿透与转发状态（可选） | 每个传输的登记与转发会话及其观测端点、引荐队列、票据、回拨配额 | `TraversalMessage` 与 `ForwardMessage` 的结构体 |
+| 穿透状态（可选） | 每个传输的登记及其观测端点、引荐队列、票据、回拨配额 | `TraversalMessage` 的结构体 |
 
 ### 5. 与参考节点互测
 
@@ -459,7 +441,5 @@ Forwarder 能力的节点；用 `ForwardMessage.ReadEnvelopeResponse` 取出不�
 - 绝不宣告自己的端点，只在自己观测到的端点上把联系人纳入路由，以自己观测到的端点推荐对等节点，
   绝不推荐私有联系人，并限制每个全球网络的联系人数；
 - 在过期前以递增序号重新签名联系人，并如实声明可达性：仅在能于观测端点接受未经请求的数据包时
-  为 `Public`，仅在至少有一个 Forwarder 提示时为 `Private`；
-- 若声明 `Forwarder`，只把 `Packet.CheckForward` 允许的内容中继到它已知的目标，并在自己的已认证
-  请求内投递；若声明 `Traversal`，执行登记与回拨配额；并且只接受来自 Forwarder 的投递，不从中学
-  到任何端点。
+  为 `Public`，仅在至少有一条提示时为 `Private`；
+- 若声明 `Traversal`，执行登记与回拨配额。

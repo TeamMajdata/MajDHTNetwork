@@ -68,19 +68,19 @@ contact:
 | `Download` | The node reads blocks from providers. It has no protocol obligations. |
 | `Provide` | The node serves `Block` requests for content it holds and may announce content with `Store`. Nodes without this flag have their content announcements rejected. |
 | `Traversal` | The node coordinates direct connections: it hosts traversal registrations with observed endpoints, introduces registrants to each other for TCP/UDP hole punching (`Traversal`), and arranges or performs dial-backs that probe direct reachability. |
-| `Forwarder` | The node relays traffic between two peers: it hosts forwarding sessions, addresses their owners by observed endpoint, relays opaque envelopes and delivers them (`Forward`), so peers that cannot connect directly still communicate. |
 
 Any node, whatever its capabilities, answers `Ping`, `Hello`, `Find` and
 `Store`, because every node is part of the index. A node that does not want to
 serve an operation rejects it with status 1; a requester treats a rejection as
-a peer failure and moves on.
+a peer failure and moves on. No role relays traffic: two peers that can neither
+dial nor punch each other cannot communicate.
 
 ### Objects
 
 | Object | Type | What it is |
 | --- | --- | --- |
 | Identity | `DHTIdentity` | A 32-byte Ed25519 seed. The node ID is the SHA-256 of the signing public key; the X25519 agreement key is derived from the seed. The identity work is the number of leading zero bits of an Argon2id hash of the node digest, so it is a property of the key and costs one puzzle evaluation per candidate key. |
-| Contact | `DHTContact` | A self-signed advertisement: signing key, agreement key, capabilities, reachability, a strictly increasing sequence, an expiry and up to three hints, each a Traversal node or Forwarder the owner holds a live session with, at the endpoints the owner observed for it. It never names the owner's own endpoints. Receivers keep the highest sequence. |
+| Contact | `DHTContact` | A self-signed advertisement: signing key, agreement key, capabilities, reachability, a strictly increasing sequence, an expiry and up to three hints, each a Traversal node the owner holds a live session with, at the endpoints the owner observed for it. It never names the owner's own endpoints. Receivers keep the highest sequence. |
 | Peer | `DHTPeer` | A contact paired with the endpoints at which this node, or the node that referred it, observed it: up to four addresses with their TCP and UDP ports. A node's endpoint is whatever its counterpart observed from actual packets; `DHTEndpoint.Observed` builds one from a socket source. |
 | Key | `DHTKey` | `publisherFingerprint:name`. Names are scoped to the signing identity that published them, so nobody else can rebind a name. The routing ID is the SHA-256 of the UTF-8 key. |
 | Record | `DHTRecord` | A publisher-signed manifest: key, whole-file SHA-256, domain-separated Merkle root, length, block size, revision and expiry; or a withdrawal with the same key and a higher revision and no content. Higher revisions supersede lower ones; equal revisions with different content are equivocation and rejected. |
@@ -128,10 +128,9 @@ how much of each flow it implements depends on its role.
    first, then the other). The responder answers with its signed contact in the
    envelope and the endpoint it observed for the requester in the body.
 2. The responder answered at that endpoint, so it enters the routing table at
-   the endpoint the joiner observed. If it advertises `Traversal` or
-   `Forwarder` and NAT traversal is enabled, the joiner registers with it or
-   opens a forwarding session (see [traversal](#traversal) and
-   [forwarding](#forwarding)).
+   the endpoint the joiner observed. If it advertises `Traversal` and NAT
+   traversal is enabled, the joiner registers with it (see
+   [traversal](#traversal)).
 3. The joiner looks up its own node ID (`Find` mode `Nodes`) to fill its
    buckets with close contacts, and keeps retrying bootstrap endpoints during
    maintenance while its routing table is empty.
@@ -213,37 +212,10 @@ The server side of `Block` requires its own `Provide` capability, re-verifies
 the stored bytes against the Merkle leaf before serving them, and writes the
 block followed by its proof.
 
-### Forwarding
-
-A Forwarder relays encrypted envelopes between peers that cannot connect
-directly.
-
-1. **Session.** A peer that wants to be reachable through a Forwarder sends
-   `Forward` action `Session` over each transport it listens on, from its
-   listening port. The Forwarder records the observed source endpoint for that
-   transport, keeps its TCP connection, and returns the endpoint. Sessions are
-   refreshed every `NatPollInterval` within a `NatRegistrationLifetime` lease.
-2. **Relay.** When every direct route to a destination fails, the requester keeps
-   the already sealed inner envelope and wraps it in action `Relay`: the
-   destination node ID and the opaque envelope. The Forwarder checks with
-   `Packet.CheckForward` that the inner header names that destination, has no
-   response bit and is a `Ping`, `Find`, `Store` or `Block`, and relays only to a
-   destination it knows (a live forwarding session or a routed peer, never the
-   requester itself).
-3. **Deliver.** The Forwarder wraps the inner envelope in its own authenticated
-   action `Deliver` and sends it to the destination's session binding, including
-   the existing duplex TCP connection. The destination accepts a delivery only
-   from a Forwarder, handles the inner request as its origin's own request
-   without learning any endpoint for the origin, and returns the sealed inner
-   response, which the Forwarder returns to the requester. Only the requester
-   can open it, and it authenticates it against the destination exactly as a
-   direct response. Forwarders see endpoints, sizes, timing and the operation
-   byte, nothing else.
-
 ### Traversal
 
-A Traversal node coordinates direct connections. Its registrations are separate
-from forwarding sessions, even on a node that has both capabilities.
+A Traversal node coordinates direct connections and never carries the traffic of
+its registrants.
 
 1. **Registration.** A client sends `Traversal` action `Register` to a Traversal
    node over each transport it listens on, from its listening port. The node
@@ -254,7 +226,10 @@ from forwarding sessions, even on a node that has both capabilities.
    ID. The Traversal node requires live registrations of both on that transport,
    creates a random 16-byte ticket with a short expiry, queues the requester's
    introduction for the target and returns the target's introduction (contact,
-   observed endpoint, ticket, expiry) to the requester.
+   observed endpoint, ticket, expiry) to the requester. The requester registers
+   right before it asks, so it can use any Traversal node the target hints
+   without keeping a session with it; it ignores the endpoint such a node reports
+   for the external-address vote.
 3. **Punching.** Both peers send `Punch`, whose body is the raw ticket, directly
    to each other's observed endpoint from their listening ports, retrying within
    the ticket lifetime. A receiver accepts a probe only for an active ticket
@@ -263,13 +238,13 @@ from forwarding sessions, even on a node that has both capabilities.
    whenever it has been idle for about `NatKeepAliveInterval`, so the NAT
    mappings and the TCP session stay open, and drops it after two consecutive
    keepalive failures that reached the network.
-4. **Fallback.** If punching fails, or a direct request after punching fails,
-   the requester forwards through a Forwarder, which is the same node when it
-   advertises both capabilities.
+4. **Fallback.** If punching fails, or the request over the punched path fails,
+   the requester tries the other transport and then the next hinted or routed
+   Traversal node, and fails when none opens a usable path.
 
 ### Reachability
 
-1. **Observation.** Every `Hello`, `Register` and `Session` response reports the
+1. **Observation.** Every `Hello` and `Register` response reports the
    endpoint the responder observed. An address reported by observers in two
    distinct networks becomes the confirmed external address; differing ports mark
    an endpoint-dependent mapping, which disables punching towards that node.
@@ -285,8 +260,8 @@ from forwarding sessions, even on a node that has both capabilities.
    `PubliclyReachable` advertises `Public` without dial-backs.
 3. **Private contacts.** When dial-backs through Traversal nodes in two distinct
    networks time out and no public reachability was verified or configured, the
-   contact becomes `Private` as soon as it can hint a public Forwarder with a
-   live session: it carries up to three hints, Forwarders first, each at the
+   contact becomes `Private` as soon as it can hint a public Traversal node with
+   a live session: it carries up to three hints, each at the
    endpoints the owner observed. Private contacts are used as providers but
    never as routing hops, and none of their observed endpoints is dialed.
 
@@ -328,8 +303,7 @@ alive until `Seal` returns the owned envelope bytes. `Packet.Open(identity,
 envelope)` decrypts the ciphertext *in place*: the envelope must be exclusively
 owned, cannot be opened twice, and the returned `Sender`, `RequestId` and `Body`
 borrow it. A failed authentication zeroes the ciphertext region before throwing
-`CryptographicException`. `Packet.CheckForward` performs the inner header check
-of a Forwarder and of a delivery's destination without decrypting.
+`CryptographicException`.
 
 ### Operation codecs
 
@@ -340,7 +314,6 @@ of a Forwarder and of a delivery's destination without decrypting.
 | `FindMessage` | `FindMode` + target (`FindRequest`) | record or empty, nearest `PeerList`, provider `PeerList` (`FindResponse`); every peer carries the responder's observed endpoints |
 | `StoreMessage` | one signed record | empty |
 | `BlockMessage` | record + index (`BlockRequest`) | raw block + proof; `ReadResponse(reader, record, index)` returns the block only after verifying it |
-| `ForwardMessage` | `ReadAction` then `Session` (empty), `Relay` (destination ID + opaque envelope, `ForwardRelayRequest`) or `Deliver` (opaque envelope) readers; the last two apply `CheckForward` | `ObservedEndpoint` for a session, otherwise the opaque response envelope |
 | `TraversalMessage` | `ReadAction` then one of `Register`, `Introduce`, `DialBack`, `DialBackAssist` readers | `TraversalPollResponse`, `TraversalIntroduction`, `DialBackArrangement` or empty |
 | `PunchMessage` | the raw 16-byte ticket | empty |
 | `ProbeMessage` | nonce + port index (`ProbeRequest`) | empty |
@@ -348,7 +321,7 @@ of a Forwarder and of a delivery's destination without decrypting.
 Writers append to a `Wire` you supply, so one request body or one result can be
 assembled in a single pooled buffer and wrapped with `ResponseStatus.WriteSuccess`
 or `WriteRejection`. Readers consume a `Wire` positioned at the body (or, for
-`ForwardMessage` and `TraversalMessage`, just after the action byte) and return small structs whose
+`TraversalMessage`, just after the action byte) and return small structs whose
 `ReadOnlyMemory<byte>` fields borrow the body. Anything retained beyond the
 handler, such as a nonce for a background job, must be copied with `ToArray()`.
 
@@ -421,7 +394,7 @@ decisions, extend `MajDHTNode` through its constructor instead of replacing it:
 | `DHTIdentity` | The node ID and publisher namespace | Create once with `DHTIdentity.Create`, persist the seed, restore on start. |
 | `IDHTContentStore` | Where blocks live | Keyed by Merkle leaf hash; must be thread-safe, honour cancellation and copy retained input. The node re-verifies every read. |
 | `IDHTRoutingTable` | Which authenticated contacts are kept as hops, at which observed endpoints, and which are returned as nearest | The node calls `Initialize` once, passes only authenticated non-private contacts to `Observe` with the endpoint it exchanged a packet with, and discards unusable results of `Closest`. |
-| `IDHTRouteSelector` | The order of direct and assisted attempts for a destination | Receives a `DHTRouteContext` with transports, traversal registrations and loss statistics; may be shared between nodes. |
+| `IDHTRouteSelector` | The order of direct attempts and of the Traversal nodes to punch through for a destination | Receives a `DHTRouteContext` with transports, traversal registrations and loss statistics; may be shared between nodes. |
 | `ILogger` | Diagnostics | Structured, with exception types but never message text, keys or addresses of users. |
 
 Everything that the protocol requires of a node (authentication, verification,
@@ -451,7 +424,7 @@ transport.Run();
 The contact names no endpoint of your own: the nodes you talk to observe where
 your packets come from, and you send from the listening ports so that what they
 observe is reachable. Advertise `Public` only when you know unsolicited packets
-reach your listeners, `Private` with Forwarder hints when they do not, and
+reach your listeners, `Private` with Traversal hints when they do not, and
 `Unknown` otherwise. Re-sign the contact before `ExpiresAt` and whenever
 capabilities, reachability or hints change; `DHTContact.Create` issues the
 strictly increasing sequence for you.
@@ -495,7 +468,7 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
                 break;
             }
             default:
-                throw new IOException("Unsupported operation.");       // Forward, Traversal, Punch, Probe are optional roles
+                throw new IOException("Unsupported operation.");       // Traversal, Punch, Probe are optional roles
         }
         ResponseStatus.WriteSuccess(body, result.WrittenSpan);
     }
@@ -548,13 +521,11 @@ Dial a peer's observed endpoints, most recently observed first, each with the
 preferred and then the other transport, skip the endpoints of a `Private`
 contact, and treat `IOException`, `InvalidDataException`,
 `CryptographicException`, `ArgumentException` and `SocketException` as "try the
-next route". When all direct routes fail, wrap the already sealed envelope with
-`ForwardMessage.WriteRelayRequest` and send it to one of the destination's
-hinted Forwarders or another Forwarder-capable peer; open the opaque result
-with `ForwardMessage.ReadEnvelopeResponse` and authenticate it exactly as above.
-To be reachable through a Forwarder yourself, keep a `Session` refreshed with it
-and accept its `Deliver` requests, handling the inner envelope as its origin's
-request without learning an endpoint for the origin. A `Hello` is sent with
+next route". When all direct routes fail, register with one of the destination's
+hinted Traversal nodes, ask it to introduce the destination, punch, and send the
+already sealed envelope again over the punched path. To be reachable that way
+yourself, keep a registration refreshed with a public Traversal node, name it in
+your hints and answer the introductions you poll. A `Hello` is sent with
 `SealHello` and its sender is unknown beforehand, so verify only kind and request
 ID and then adopt the sender as the contact observed at that endpoint.
 
@@ -567,7 +538,7 @@ ID and then adopt the sender as the contact observed at that endpoint.
 | Provider claims | Serve `Find` mode `Providers`; drop expired contacts; at most 16 per file, three per global network | `NetworkScope.NetworkKey`, `IsDiversityLimited` |
 | Local content | Serve `Block`; verify before serving | `IDHTContentStore`, `MemoryDHTContentStore`, `MerkleTree` |
 | Replay cache | Coalesce retransmissions, reject reused request IDs with different content for two minutes | hash of `packet.Body` with `Crypto.Hash` |
-| Traversal and forwarding state (optional) | Registrations and forwarding sessions with observed endpoints per transport, introduction queues, tickets, dial-back quotas | `TraversalMessage` and `ForwardMessage` structs |
+| Traversal state (optional) | Registrations with observed endpoints per transport, introduction queues, tickets, dial-back quotas | `TraversalMessage` structs |
 
 ### 5. Testing against the reference node
 
@@ -599,8 +570,5 @@ A node is compatible with MajDHT v1 reference nodes when it:
   private contacts, and limits contacts per global network;
 - re-signs its contact before expiry with increasing sequences and advertises
   reachability honestly: `Public` only when it accepts unsolicited packets at
-  its observed endpoint, `Private` only with at least one Forwarder hint;
-- if it advertises `Forwarder`, relays only what `Packet.CheckForward` allows to
-  destinations it knows and delivers inside its own authenticated request; if it
-  advertises `Traversal`, applies the registration and dial-back quotas; and it
-  accepts deliveries only from Forwarders, learning no endpoint from them.
+  its observed endpoint, `Private` only with at least one hint;
+- if it advertises `Traversal`, applies the registration and dial-back quotas.
