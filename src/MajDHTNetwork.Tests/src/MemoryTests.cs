@@ -126,9 +126,9 @@ namespace MajDHTNetwork.Tests
         {
             var identity = new DHTIdentity();
             var content = new byte[] { 2, 4, 6 };
-            var sender = DHTPeer.Create(identity, IPAddress.Loopback, 22000, 0, DHTCapabilities.Download);
+            var sender = DHTPeer.Create(identity, IPAddress.Loopback, 22000, 0);
             var recipientIdentity = new DHTIdentity();
-            var recipient = DHTPeer.Create(recipientIdentity, IPAddress.Loopback, 22001, 0, DHTCapabilities.Download);
+            var recipient = DHTPeer.Create(recipientIdentity, IPAddress.Loopback, 22001, 0);
             Packet opened;
             using (var payload = new Wire())
             {

@@ -74,7 +74,7 @@ namespace MajDHTNetwork.Tests
             using var announcement = new Wire();
             announcement.Put(record.ToBytes());
             var replay = new Packet(provider.LocalPeer, Crypto.Random(16), (byte)Operation.Store, announcement.ToArray()).Seal(providerIdentity, bootstrap.LocalPeer);
-            await using (var raw = new SocketTransport(Options(transport, DHTCapabilities.Download).Snapshot(), (bytes, ct) => Task.FromResult(bytes), NullLogger.Instance))
+            await using (var raw = new SocketTransport(Options(transport).Snapshot(), (bytes, ct) => Task.FromResult(bytes), NullLogger.Instance))
             {
                 await raw.ExchangeAsync(bootstrap.LocalPeer, replay, token);
             }
@@ -89,8 +89,8 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var honest = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Provide));
-            await using var client = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var honest = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var client = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(honest.StartAsync(token), client.StartAsync(token));
             await client.JoinAsync(honest.LocalPeer, token);
             var input = Crypto.Random(40000);
@@ -124,9 +124,9 @@ namespace MajDHTNetwork.Tests
                 body.Put(operation.ToArray());
                 return Task.FromResult<ReadOnlyMemory<byte>>(new Packet(maliciousPeer!, packet.RequestId, (byte)(packet.Kind | 128), body.ToArray()).Seal(identity, packet.Sender));
             });
-            await using var malicious = new SocketTransport(Options(DHTTransport.Tcp, DHTCapabilities.Provide).Snapshot(), handler, NullLogger.Instance);
+            await using var malicious = new SocketTransport(Options(DHTTransport.Tcp).Snapshot(), handler, NullLogger.Instance);
             malicious.Bind();
-            maliciousPeer = DHTPeer.Create(identity, IPAddress.Loopback, malicious.TcpPort, 0, DHTCapabilities.Provide);
+            maliciousPeer = DHTPeer.Create(identity, IPAddress.Loopback, malicious.TcpPort, 0);
             malicious.Run();
             await Assert.ThrowsAnyAsync<InvalidDataException>(() => client.ReadBlockAsync(record, maliciousPeer, 0, cancellationToken: token));
             using var announcement = new Wire();

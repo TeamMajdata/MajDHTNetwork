@@ -23,13 +23,13 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             var identity = new DHTIdentity();
-            await using var server = new MajDHTNode(Options(DHTTransport.Udp, DHTCapabilities.Download), identity);
+            await using var server = new MajDHTNode(Options(DHTTransport.Udp), identity);
             await server.StartAsync(token);
             await using var proxy = new LossyUdpProxy(new IPEndPoint(IPAddress.Loopback, server.LocalPeer.UdpPort()));
-            await using var client = new MajDHTNode(Options(DHTTransport.Udp, DHTCapabilities.Download));
+            await using var client = new MajDHTNode(Options(DHTTransport.Udp));
             await client.StartAsync(token);
             Assert.Null(client.GetPeerStatistics(server.NodeId));
-            await client.JoinAsync(DHTPeer.Create(identity, IPAddress.Loopback, 0, proxy.Port, DHTCapabilities.Download), token);
+            await client.JoinAsync(DHTPeer.Create(identity, IPAddress.Loopback, 0, proxy.Port), token);
             var statistics = client.GetPeerStatistics(server.NodeId);
             Assert.NotNull(statistics);
             Assert.Equal(1, statistics!.LostPackets);
@@ -47,10 +47,9 @@ namespace MajDHTNetwork.Tests
         [Fact]
         public void DefaultSelectorRanksRoutesAndTraversalNodesByPacketLoss()
         {
-            var destination = new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Public, false,
-                Array.Empty<DHTPeer>(), TimeSpan.FromHours(1)), new[] { new DHTEndpoint(IPAddress.Parse("203.0.113.2"), 1000, 2000) });
-            var lossyTraversal = PublicTraversal("203.0.113.10");
-            var cleanTraversal = PublicTraversal("203.0.113.11");
+            var destination = new DHTPeer(DHTContact.Create(new DHTIdentity(), Array.Empty<DHTTraversalNode>(), TimeSpan.FromHours(1)), new[] { new DHTEndpoint(IPAddress.Parse("203.0.113.2"), 1000, 2000) });
+            var lossyTraversal = Traversal("203.0.113.10");
+            var cleanTraversal = Traversal("203.0.113.11");
             var tcp = new IPEndPoint(IPAddress.Parse("203.0.113.2"), 1000);
             var statistics = new Dictionary<string, DHTPeerStatistics>
             {
@@ -58,7 +57,7 @@ namespace MajDHTNetwork.Tests
                     new[] { new DHTRouteStatistics(tcp, DHTTransport.Tcp, 10, 5, DateTimeOffset.UtcNow) }),
                 [lossyTraversal.NodeId] = new DHTPeerStatistics(lossyTraversal.NodeId, 10, 9, DateTimeOffset.UtcNow, Array.Empty<DHTRouteStatistics>())
             };
-            var context = new DHTRouteContext(DHTTransport.Tcp, true, Array.Empty<string>(), 8,
+            var context = new DHTRouteContext(DHTTransport.Tcp, true,
                 nodeId => statistics.TryGetValue(nodeId, out var entry) ? entry : null);
             var selector = new DefaultDHTRouteSelector();
             var routes = selector.SelectDirectRoutes(destination, context);
@@ -80,11 +79,11 @@ namespace MajDHTNetwork.Tests
             var tracker = new ConcurrencyTracker();
             var firstStore = new TrackingStore(tracker);
             var secondStore = new TrackingStore(tracker);
-            var providerOptions = Options(DHTTransport.Udp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var providerOptions = Options(DHTTransport.Udp);
             providerOptions.BlockSize = 1024;
             await using var first = new MajDHTNode(providerOptions, contentStore: firstStore);
             await using var second = new MajDHTNode(providerOptions, contentStore: secondStore);
-            var clientOptions = Options(DHTTransport.Udp, DHTCapabilities.Download);
+            var clientOptions = Options(DHTTransport.Udp);
             clientOptions.MaxConcurrentBlockRequests = 8;
             clientOptions.MaxBlockRequestsPerPeer = 2;
             await using var client = new MajDHTNode(clientOptions);
@@ -121,13 +120,12 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { MaxBlockRequestsPerPeer = 17 }.Snapshot());
         }
 
-        /// <summary>Creates a public Traversal node observed at one endpoint.</summary>
-        /// <param name="address">The observed address.</param>
-        /// <returns>The Traversal node.</returns>
-        private static DHTPeer PublicTraversal(string address)
+        /// <summary>Names a random Traversal node at one endpoint.</summary>
+        /// <param name="address">The address.</param>
+        /// <returns>The named node.</returns>
+        private static DHTTraversalNode Traversal(string address)
         {
-            return new DHTPeer(DHTContact.Create(new DHTIdentity(), DHTCapabilities.Traversal, DHTReachability.Public, false, Array.Empty<DHTPeer>(),
-                TimeSpan.FromHours(2)), new[] { new DHTEndpoint(IPAddress.Parse(address), 42000, 0) });
+            return new DHTTraversalNode(NodeHash(), new[] { new DHTEndpoint(IPAddress.Parse(address), 42000, 0) });
         }
 
         /// <summary>Tracks the peak number of block reads in progress across several stores.</summary>

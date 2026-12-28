@@ -57,10 +57,6 @@ namespace MajDHTNetwork.Node
             {
                 throw new InvalidDataException("Invalid or oversized manifest.");
             }
-            if (provider.NodeId != _context.NodeId)
-            {
-                RequireDownloader();
-            }
             using var cancellation = _context.OperationCancellation(cancellationToken);
             using var block = await ReadBlockCoreAsync(record, provider, index, cancellation.Token).ConfigureAwait(false);
             // A pooled frame never escapes as a public result: a remote block is copied before its frame is released.
@@ -94,16 +90,6 @@ namespace MajDHTNetwork.Node
             {
                 response.Dispose();
                 throw;
-            }
-        }
-
-        /// <summary>Enforces the local download capability for content transfers.</summary>
-        /// <exception cref="InvalidOperationException">Downloading is disabled.</exception>
-        internal void RequireDownloader()
-        {
-            if ((_context.Options.Capabilities & DHTCapabilities.Download) == 0)
-            {
-                throw new InvalidOperationException("Download capability is required for content transfers.");
             }
         }
 

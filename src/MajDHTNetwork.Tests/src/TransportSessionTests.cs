@@ -29,7 +29,7 @@ namespace MajDHTNetwork.Tests
             var endpoint = (IPEndPoint)listener.LocalEndpoint;
             var localIdentity = new DHTIdentity();
             var remoteIdentity = new DHTIdentity();
-            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, endpoint.Port, 0, DHTCapabilities.Download);
+            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, endpoint.Port, 0);
             DHTPeer? local = null;
             var entered = new TaskCompletionSource<Packet>(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseHandler = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -48,7 +48,7 @@ namespace MajDHTNetwork.Tests
                     return Response(request, local!).Seal(localIdentity, remote);
                 });
             transport.Bind();
-            local = DHTPeer.Create(localIdentity, IPAddress.Loopback, transport.TcpPort, 0, DHTCapabilities.Download);
+            local = DHTPeer.Create(localIdentity, IPAddress.Loopback, transport.TcpPort, 0);
             transport.Run();
             var punch = Request(local, Operation.Punch, 0);
             var punching = transport.PunchAsync(DHTTransport.Tcp, endpoint, punch.Seal(localIdentity, remote), token);
@@ -100,7 +100,7 @@ namespace MajDHTNetwork.Tests
             var endpoint = (IPEndPoint)listener.LocalEndpoint;
             var localIdentity = new DHTIdentity();
             var remoteIdentity = new DHTIdentity();
-            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, endpoint.Port, 0, DHTCapabilities.Download);
+            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, endpoint.Port, 0);
             var rejected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var incomingCount = 0;
             await using var transport = new SocketTransport(ClientOptions(DHTTransport.Tcp).Snapshot(),
@@ -111,7 +111,7 @@ namespace MajDHTNetwork.Tests
                     return Task.FromException<ReadOnlyMemory<byte>>(new IOException("This peer serves no requests."));
                 });
             transport.Bind();
-            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, transport.TcpPort, 0, DHTCapabilities.Download);
+            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, transport.TcpPort, 0);
             transport.Run();
             var first = Request(local, Operation.Ping, 1);
             var firstExchange = transport.ExchangeAtAsync(DHTTransport.Tcp, endpoint, first.Seal(localIdentity, remote), token);
@@ -149,9 +149,9 @@ namespace MajDHTNetwork.Tests
             var endpoint = Assert.IsType<IPEndPoint>(server.Client.LocalEndPoint);
             var localIdentity = new DHTIdentity();
             var remoteIdentity = new DHTIdentity();
-            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, 0, endpoint.Port, DHTCapabilities.Download);
+            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, 0, endpoint.Port);
             await using var transport = CreateUdpTransport();
-            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, 0, transport.UdpPort, DHTCapabilities.Download);
+            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, 0, transport.UdpPort);
             var first = Request(local, Operation.Ping, 11);
             var second = Request(local, Operation.Ping, 22);
             var firstBytes = first.Seal(localIdentity, remote);
@@ -194,9 +194,9 @@ namespace MajDHTNetwork.Tests
             Assert.NotEqual(endpoint.Port, Assert.IsType<IPEndPoint>(otherSource.Client.LocalEndPoint).Port);
             var localIdentity = new DHTIdentity();
             var remoteIdentity = new DHTIdentity();
-            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, 0, endpoint.Port, DHTCapabilities.Download);
+            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, 0, endpoint.Port);
             await using var transport = CreateUdpTransport();
-            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, 0, transport.UdpPort, DHTCapabilities.Download);
+            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, 0, transport.UdpPort);
             var request = Request(local, Operation.Ping, 33);
             var requestBytes = request.Seal(localIdentity, remote);
             var exchange = transport.ExchangeAtAsync(DHTTransport.Udp, endpoint, requestBytes, token);

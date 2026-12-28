@@ -8,9 +8,9 @@ namespace MajDHTNetwork.Protocol
     public static class ProtocolTags
     {
         /// <summary>The envelope version label, also used as the HKDF domain label.</summary>
-        public static readonly byte[] Envelope = Encoding.ASCII.GetBytes("MajDHT/1/envelope");
+        public static readonly byte[] Envelope = Encoding.ASCII.GetBytes("MajDHT/2/envelope");
         /// <summary>The signed contact version label.</summary>
-        public static readonly byte[] Contact = Encoding.ASCII.GetBytes("MajDHT/1/contact");
+        public static readonly byte[] Contact = Encoding.ASCII.GetBytes("MajDHT/2/contact");
         /// <summary>The signed record version label.</summary>
         public static readonly byte[] Record = Encoding.ASCII.GetBytes("MajDHT/1/record");
         /// <summary>The domain label that separates the agreement key from the signing seed.</summary>

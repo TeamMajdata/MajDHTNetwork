@@ -14,7 +14,7 @@ using MajDHTNetwork.Transport;
 
 namespace MajDHTNetwork
 {
-    /// <summary>Runs an authenticated DHT participant, content provider and optional Traversal node.</summary>
+    /// <summary>Runs one authenticated DHT participant. All nodes are alike: each finds, provides and downloads content and introduces other nodes.</summary>
     public sealed class MajDHTNode : IDisposable, IAsyncDisposable
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
@@ -25,7 +25,7 @@ namespace MajDHTNetwork
         private readonly AssistantSessionTable _sessions;
         /// <summary>The authenticated punched routes.</summary>
         private readonly DirectRouteTable _routes;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The signed records, provider claims and local content trees.</summary>
         private readonly ContentIndex _index;
@@ -35,14 +35,10 @@ namespace MajDHTNetwork
         private readonly RouteKeepAlive _keepAlive;
         /// <summary>The active direct introductions.</summary>
         private readonly PunchSessions _punches;
-        /// <summary>The dial-back checks of this node's public reachability.</summary>
-        private readonly ReachabilityChecker _reachability;
         /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
         /// <summary>The negotiation of direct paths through a Traversal node.</summary>
         private readonly PunchCoordinator _punching;
-        /// <summary>The dial-backs arranged and sent for other nodes.</summary>
-        private readonly DialBackService _dialBackService;
         /// <summary>The bootstrap and iterative lookups.</summary>
         private readonly PeerDiscovery _discovery;
         /// <summary>The replication of signed records to the nodes nearest their keys.</summary>
@@ -96,12 +92,6 @@ namespace MajDHTNetwork
         /// <summary>Gets a snapshot of all known live peers, each at the endpoints this node observed for it.</summary>
         public IReadOnlyList<DHTPeer> KnownPeers => _peers.RoutedPeers(NodeId, 4096).AsReadOnly();
 
-        /// <summary>
-        /// Gets copies of the external addresses of this node, at most one per address family, as confirmed by Traversal nodes and
-        /// Hello responders in at least two distinct networks; empty until confirmed.
-        /// </summary>
-        public IReadOnlyList<IPAddress> ExternalAddresses => _contact.ExternalAddresses;
-
         /// <summary>Gets a snapshot of the statistics of every peer contacted during this node's lifetime.</summary>
         public IReadOnlyList<DHTPeerStatistics> PeerStatistics => _statistics.PeerStatistics;
 
@@ -142,39 +132,38 @@ namespace MajDHTNetwork
             // These handlers only run once the node has started, when every component exists.
             _transport = new SocketTransport(settings,
                 (encoded, transport, source, cancellationToken) => _dispatcher!.HandleAsync(encoded, transport, source, cancellationToken), settings.Logger);
-            _contact = new LocalContactState(_context, _sessions, () => _reannouncer!.ScheduleContactAnnouncementLocked(),
-                () => _reachability!.TriggerReachabilityCheck());
+            _contact = new LocalContactState(_context, _sessions, () => _reannouncer!.ScheduleContactAnnouncementLocked());
             var link = new PeerLink(_context, _transport, _contact, new PeerExchange(_context, _transport, _statistics), _statistics);
             var hosted = new HostedRegistry(_context);
             var quota = new ProbeQuota(_context, ProbeQuota.DefaultWindow);
             var store = contentStore ?? new MemoryDHTContentStore();
             var routing = routingTable ?? new KademliaDHTRoutingTable();
             routing.Initialize(NodeId, settings.BucketSize);
-            _peers = new PeerDirectory(link, hosted, quota, routing);
+            _peers = new PeerDirectory(link, quota, routing);
             _index = new ContentIndex(_context, _contact);
             _punches = new PunchSessions(link, hosted, _routes);
             _keepAlive = new RouteKeepAlive(link, _routes);
             var requester = new AssistantRequester(link, _peers);
-            _reachability = new ReachabilityChecker(link, _sessions, requester);
-            _assistants = new AssistantClient(link, _sessions, requester, _punches, _reachability);
+            var hello = new HelloClient(link, _peers);
+            _assistants = new AssistantClient(link, _sessions, requester, _punches, _peers);
             _punching = new PunchCoordinator(_context, requester, _assistants, _punches);
-            var planner = new RoutePlanner(link, _sessions, _peers, routeSelector ?? new DefaultDHTRouteSelector());
+            var planner = new RoutePlanner(link, _sessions, routeSelector ?? new DefaultDHTRouteSelector());
             var slots = new LookupSlots(settings);
             var direct = new DirectExchanger(link, hosted, _routes, planner, slots);
-            var requests = new RequestClient(link, _peers, planner, direct, _punching);
-            _discovery = new PeerDiscovery(link, _peers, _index, _assistants, requests, slots);
-            _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants);
+            var requests = new RequestClient(link, _peers, planner, direct, _punching,
+                new TraversalResolver(_context, _sessions, _peers, hello));
+            _discovery = new PeerDiscovery(_context, hello, _peers, _index, _assistants, requests, slots);
+            _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants, hello);
             _replicator = new RecordReplicator(link, _index, _discovery, requests);
             _reannouncer = new RecordReannouncer(_context, _index, _replicator);
             _publisher = new ContentPublisher(_context, _index, _discovery, _replicator, store);
             var blocks = new LocalBlockReader(_context, _index, store, contentFallback);
             _downloads = new BlockDownloader(link, requests, blocks, store);
             _downloader = new ContentDownloader(link, _index, _discovery, _replicator, _downloads);
-            _dialBackService = new DialBackService(link, _peers, quota, requests);
-            var traversal = new TraversalService(_context, hosted, _punches, _dialBackService, _reachability);
+            var traversal = new TraversalService(_context, hosted, _punches);
             var content = new ContentService(_context, _peers, _index, blocks);
             _dispatcher = new RequestDispatcher(link, _peers, content, traversal);
-            _maintenance = new NodeMaintenance(_context, _contact, _index, _discovery, _reannouncer, _reachability);
+            _maintenance = new NodeMaintenance(_context, _contact, _index, _discovery, _reannouncer, _assistants);
         }
 
         /// <summary>
@@ -287,7 +276,7 @@ namespace MajDHTNetwork
         /// Adds the node listening at an address and port, for example one a user typed or the application learned through
         /// its own channel: sends a signed Hello request through the transport to try first and, when that fails, through
         /// the other transport at the same port, admits the authenticated responder to the routing table, registers with it
-        /// when it is a Traversal node and NAT traversal is enabled, and then discovers this node's neighbors through it.
+        /// for introductions when NAT traversal is enabled, and then discovers this node's neighbors through it.
         /// </summary>
         /// <param name="endpoint">The unicast address and port the node listens on.</param>
         /// <param name="preferredTransport">
@@ -335,7 +324,7 @@ namespace MajDHTNetwork
         /// <summary>Discovers content providers independently of the alias used to publish the file.</summary>
         /// <param name="fileHash">The SHA-256 digest of the complete file.</param>
         /// <param name="cancellationToken">Cancels provider lookup.</param>
-        /// <returns>Peers advertising content-providing capability, each at the endpoints observed for it.</returns>
+        /// <returns>Peers that announced the content, each at the endpoints observed for it.</returns>
         /// <exception cref="ArgumentException">The hash is invalid.</exception>
         /// <exception cref="OperationCanceledException">Lookup was cancelled.</exception>
         public Task<IReadOnlyList<DHTPeer>> FindProvidersAsync(string fileHash, CancellationToken cancellationToken = default)
@@ -362,8 +351,8 @@ namespace MajDHTNetwork
 
         /// <summary>
         /// Restores a routing table exported by <see cref="ExportRoutingTable"/>: asks the saved endpoints for their current
-        /// signed contacts, admits every node that still answers under its saved identity, registers with the answering
-        /// Traversal nodes when NAT traversal is enabled, and then discovers this node's current neighbors.
+        /// signed contacts, admits every node that still answers under its saved identity, registers with the first
+        /// answering nodes when NAT traversal is enabled, and then discovers this node's current neighbors.
         /// Endpoints that no longer answer, or answer under another identity, are skipped.
         /// </summary>
         /// <param name="snapshot">The exported snapshot.</param>
@@ -388,7 +377,7 @@ namespace MajDHTNetwork
         /// <param name="traversal">A Traversal node at the endpoints observed for it.</param>
         /// <param name="cancellationToken">Cancels initial registration; successful registrations subsequently follow the node lifetime.</param>
         /// <returns>Completion after at least one common transport has registered.</returns>
-        /// <exception cref="ArgumentException">The peer cannot coordinate traversal or has no observed endpoint.</exception>
+        /// <exception cref="ArgumentException">The peer is expired, local or has no observed endpoint.</exception>
         /// <exception cref="InvalidOperationException">The node is not running or traversal is disabled.</exception>
         /// <exception cref="IOException">No common transport could register or the Traversal node limit was reached.</exception>
         /// <exception cref="OperationCanceledException">Registration was cancelled.</exception>
@@ -397,7 +386,7 @@ namespace MajDHTNetwork
             return _assistants.RegisterTraversalAsync(traversal, cancellationToken);
         }
 
-        /// <summary>Asks a Traversal node to introduce this node and a peer, probes simultaneously, and retains an authenticated direct route. While this node is public, a peer behind an endpoint-dependent mapping can instead connect to it in reverse. This node registers for the introduction itself and needs no maintained registration.</summary>
+        /// <summary>Asks a Traversal node to introduce this node and a peer, probes simultaneously, and retains an authenticated direct route. When this node can be reached from outside, a peer behind an endpoint-dependent mapping can instead connect to it in reverse. This node registers for the introduction itself and needs no maintained registration.</summary>
         /// <param name="peer">The final peer, which must hold a registration with the Traversal node.</param>
         /// <param name="traversal">The Traversal node that holds the peer's registration.</param>
         /// <param name="transport">The TCP or UDP transport to punch.</param>
@@ -447,7 +436,7 @@ namespace MajDHTNetwork
         /// The name, revision or hash is invalid, the length exceeds the configured file limit, or the leaves are malformed,
         /// exceed the local leaf quota or do not cover the length at the configured block size.
         /// </exception>
-        /// <exception cref="InvalidOperationException">The local Provide capability is disabled.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="IOException">Metadata quotas prevent publication.</exception>
         /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
         public Task<DHTRecord> PublishAsync(string name, ReadOnlyMemory<byte> leaves, string fileHash, long length, long revision = 1,
@@ -497,7 +486,7 @@ namespace MajDHTNetwork
         /// <remarks>Blocks of rejected content may remain in the caller-owned content store.</remarks>
         /// <exception cref="ArgumentNullException">The record is null.</exception>
         /// <exception cref="ArgumentException">The record is a withdrawal or the source is not readable.</exception>
-        /// <exception cref="InvalidOperationException">The local Provide capability is disabled.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="InvalidDataException">
         /// The record is expired, exceeds configured limits or is below a retained revision, or the content differs from it.
         /// </exception>
@@ -525,7 +514,7 @@ namespace MajDHTNetwork
         /// <returns>The number of remote nodes accepting this node's provider announcement.</returns>
         /// <exception cref="ArgumentNullException">The record is null.</exception>
         /// <exception cref="ArgumentException">The record is a withdrawal, or the leaves are empty or not whole 32-byte digests.</exception>
-        /// <exception cref="InvalidOperationException">The local Provide capability is disabled.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="InvalidDataException">
         /// The record is expired, exceeds configured limits or is below a retained revision, or the leaves differ from its
         /// block count or Merkle root.
@@ -597,7 +586,7 @@ namespace MajDHTNetwork
         /// <param name="expectedFileHash">An optional independent complete-file hash pin.</param>
         /// <param name="cancellationToken">Cancels the complete operation.</param>
         /// <returns>The manifest after complete verification and optional provider announcement.</returns>
-        /// <exception cref="InvalidOperationException">The local Download capability is disabled.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="ArgumentException">The record is a withdrawal or the destination is not writable.</exception>
         /// <exception cref="InvalidDataException">Manifest, block, Merkle or whole-file verification failed.</exception>
         /// <exception cref="IOException">No provider supplied a valid block or a stream/store operation failed.</exception>
@@ -613,7 +602,7 @@ namespace MajDHTNetwork
         /// <param name="index">The zero-based block index.</param>
         /// <param name="cancellationToken">Cancels transfer.</param>
         /// <returns>The raw block after exact length, position and Merkle authentication.</returns>
-        /// <exception cref="InvalidOperationException">A remote transfer was requested with the local Download capability disabled.</exception>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="ArgumentException">The record is a withdrawal.</exception>
         /// <exception cref="ArgumentOutOfRangeException">The index is outside the signed file.</exception>
         /// <exception cref="InvalidDataException">The manifest or returned block is invalid.</exception>
@@ -680,7 +669,7 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Waits for every retained session loop, probe, route keepalive, reachability check and contact announcement after
+        /// Waits for every retained session loop, probe, route keepalive and contact announcement after
         /// lifetime cancellation.
         /// </summary>
         /// <returns>Completion after all background assistance work has drained.</returns>
@@ -688,16 +677,11 @@ namespace MajDHTNetwork
         {
             lock (_context.Gate)
             {
-                var work = _dialBackService.WorkLocked();
-                work.Add(_reachability.WorkLocked);
+                var work = _sessions.WorkLocked();
                 work.Add(_reannouncer.ContactAnnouncementLocked);
                 work.AddRange(_peers.VerificationWorkLocked());
                 work.AddRange(_discovery.WorkLocked());
                 work.Add(_keepAlive.Work);
-                foreach (var session in _sessions.SessionsLocked())
-                {
-                    work.Add(session.Work);
-                }
                 work.AddRange(_punches.WorkLocked());
                 return Task.WhenAll(work);
             }

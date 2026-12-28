@@ -33,9 +33,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            var providerOptions = Options(transport, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var providerOptions = Options(transport);
             providerOptions.BlockSize = BlockSize;
-            var downloaderOptions = Options(transport, DHTCapabilities.Download);
+            var downloaderOptions = Options(transport);
             downloaderOptions.BlockSize = BlockSize;
             var store = new MemoryDHTContentStore();
             await using var provider = new MajDHTNode(providerOptions);

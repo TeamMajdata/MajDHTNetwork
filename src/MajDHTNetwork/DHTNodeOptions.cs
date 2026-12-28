@@ -17,9 +17,8 @@ namespace MajDHTNetwork
         private const int MaxBootstrapEndpoints = 16;
 
         /// <summary>
-        /// Gets the longest <see cref="RepublishInterval"/>: three quarters of the one-hour lease of a contact whose reachability
-        /// is unverified, which the provider claims of its publications carry. It is also the age of a record's last
-        /// announcement beyond which its reannouncement stops yielding to publications, so claims are renewed before they lapse.
+        /// Gets the longest <see cref="RepublishInterval"/>. It is also the age of a record's last announcement beyond which its
+        /// reannouncement stops yielding to publications, so claims are renewed before they lapse.
         /// </summary>
         internal static TimeSpan MaxRepublishInterval { get; } = TimeSpan.FromMinutes(45);
 
@@ -34,12 +33,6 @@ namespace MajDHTNetwork
         /// Listing an IPv4 and an IPv6 address enables dual-stack listeners on the same configured ports.
         /// </summary>
         public IList<IPAddress> ListenAddresses { get; set; } = new List<IPAddress> { IPAddress.Loopback };
-        /// <summary>
-        /// Gets or sets whether the application knows that the listeners accept unsolicited packets from other networks, for
-        /// example on a fixed public address or behind a router port mapping. The contact then advertises Public reachability
-        /// at once and the node skips its own dial-back checks; otherwise reachability is discovered automatically.
-        /// </summary>
-        public bool PubliclyReachable { get; set; }
         /// <summary>Gets or sets up to sixteen endpoints of existing nodes contacted to join the network.</summary>
         public IList<IPEndPoint> BootstrapEndpoints { get; set; } = new List<IPEndPoint>();
         /// <summary>Gets or sets the TCP port, zero for an assigned port, or null to disable the TCP listener.</summary>
@@ -48,8 +41,6 @@ namespace MajDHTNetwork
         public int? UdpPort { get; set; } = 0;
         /// <summary>Gets or sets the transport to try first before trying the other advertised transport.</summary>
         public DHTTransport PreferredTransport { get; set; } = DHTTransport.Tcp;
-        /// <summary>Gets or sets the capabilities advertised and enforced by this node.</summary>
-        public DHTCapabilities Capabilities { get; set; } = DHTCapabilities.Download | DHTCapabilities.Provide;
         /// <summary>Gets or sets the maximum entries in each of the 256 XOR distance buckets.</summary>
         public int BucketSize { get; set; } = 8;
         /// <summary>Gets or sets the number of concurrent queries during an iterative lookup.</summary>
@@ -94,18 +85,17 @@ namespace MajDHTNetwork
         public TimeSpan MaintenanceInterval { get; set; } = TimeSpan.FromMinutes(5);
         /// <summary>
         /// Gets or sets how long after a record last reached a remote replica maintenance announces it again, from one second
-        /// to 45 minutes. Reannouncements renew the provider claims, which expire with the publisher's contact after one hour
-        /// while its reachability is unverified, and reach nodes that joined near the key since. A record is reannounced on
-        /// the first maintenance pass after its interval, while no publication is replicating, or once its last announcement
-        /// is 45 minutes old.
+        /// to 45 minutes. Reannouncements renew the provider claims and reach nodes that joined near the key since. A record is
+        /// reannounced on the first maintenance pass after its interval, while no publication is replicating, or once its last
+        /// announcement is 45 minutes old.
         /// </summary>
         public TimeSpan RepublishInterval { get; set; } = TimeSpan.FromMinutes(30);
         /// <summary>
-        /// Gets or sets whether this node registers with Traversal nodes, checks its reachability and attempts assisted direct
-        /// connections.
+        /// Gets or sets whether this node registers with Traversal nodes and attempts assisted direct connections. It
+        /// introduces other nodes to each other either way.
         /// </summary>
         public bool EnableNatTraversal { get; set; } = true;
-        /// <summary>Gets or sets the total budget for an assisted direct connection or dial-back, from 50 milliseconds to two minutes.</summary>
+        /// <summary>Gets or sets the total budget for an assisted direct connection, from 50 milliseconds to two minutes.</summary>
         public TimeSpan NatTraversalTimeout { get; set; } = TimeSpan.FromSeconds(5);
         /// <summary>Gets or sets the interval for refreshing mappings and receiving introductions, from 50 milliseconds to one minute.</summary>
         public TimeSpan NatPollInterval { get; set; } = TimeSpan.FromSeconds(1);
@@ -121,8 +111,6 @@ namespace MajDHTNetwork
         /// idle lifetime of a TCP session.
         /// </summary>
         public TimeSpan NatKeepAliveInterval { get; set; } = TimeSpan.FromSeconds(15);
-        /// <summary>Gets or sets the interval between reachability dial-back checks, from one minute to one day.</summary>
-        public TimeSpan ReachabilityCheckInterval { get; set; } = TimeSpan.FromMinutes(30);
         /// <summary>
         /// Gets or sets the maximum traversal registrations hosted by this node, and the maximum retained direct routes.
         /// </summary>
@@ -154,9 +142,9 @@ namespace MajDHTNetwork
         {
             var hasInvalidLimits = HasInvalidLookupLimits() || HasInvalidStorageLimits() || HasInvalidRequestLimits();
             var hasInvalidTraversal = HasInvalidTraversalTimes() || HasInvalidTraversalLimits();
-            if (HasInvalidEndpointsOrRoles() || hasInvalidLimits || HasInvalidRecordTimes() || hasInvalidTraversal)
+            if (HasInvalidEndpoints() || hasInvalidLimits || HasInvalidRecordTimes() || hasInvalidTraversal)
             {
-                throw new ArgumentException("Invalid DHT node port, capability, limit or timeout.");
+                throw new ArgumentException("Invalid DHT node port, limit or timeout.");
             }
             var copy = (DHTNodeOptions)MemberwiseClone();
             copy.Logger = Logger ?? NullLogger.Instance;
@@ -165,16 +153,14 @@ namespace MajDHTNetwork
             return copy;
         }
 
-        /// <summary>Checks the ports, the preferred transport and the capabilities.</summary>
-        /// <returns>Whether no port is configured, a port is out of range, or the transport or a capability is unknown.</returns>
-        private bool HasInvalidEndpointsOrRoles()
+        /// <summary>Checks the ports and the preferred transport.</summary>
+        /// <returns>Whether no port is configured, a port is out of range, or the transport is unknown.</returns>
+        private bool HasInvalidEndpoints()
         {
             var hasNoPort = TcpPort == null && UdpPort == null;
             var hasInvalidPort = TcpPort < 0 || TcpPort > 65535 || UdpPort < 0 || UdpPort > 65535;
             var hasInvalidTransport = PreferredTransport != DHTTransport.Tcp && PreferredTransport != DHTTransport.Udp;
-            var knownCapabilities = DHTCapabilities.Download | DHTCapabilities.Provide | DHTCapabilities.Traversal;
-            var hasUnknownCapabilities = (Capabilities & ~knownCapabilities) != 0;
-            return hasNoPort || hasInvalidPort || hasInvalidTransport || hasUnknownCapabilities;
+            return hasNoPort || hasInvalidPort || hasInvalidTransport;
         }
 
         /// <summary>Checks the routing, lookup and identity work limits.</summary>
@@ -218,7 +204,7 @@ namespace MajDHTNetwork
             return hasInvalidLifetime || hasInvalidMaintenance || hasInvalidRepublish;
         }
 
-        /// <summary>Checks the NAT traversal, registration, keepalive and reachability times.</summary>
+        /// <summary>Checks the NAT traversal, registration and keepalive times.</summary>
         /// <returns>Whether any of these times is out of range or a registration lasts less than three poll intervals.</returns>
         private bool HasInvalidTraversalTimes()
         {
@@ -226,8 +212,7 @@ namespace MajDHTNetwork
             var hasInvalidPoll = IsOutside(NatPollInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(1));
             var hasInvalidRegistration = IsOutside(NatRegistrationLifetime, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(5))
                 || NatRegistrationLifetime.Ticks / 3 < NatPollInterval.Ticks;
-            var hasInvalidUpkeep = IsOutside(NatKeepAliveInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromSeconds(25))
-                || IsOutside(ReachabilityCheckInterval, TimeSpan.FromMinutes(1), TimeSpan.FromDays(1));
+            var hasInvalidUpkeep = IsOutside(NatKeepAliveInterval, TimeSpan.FromMilliseconds(50), TimeSpan.FromSeconds(25));
             return hasInvalidTimeout || hasInvalidPoll || hasInvalidRegistration || hasInvalidUpkeep;
         }
 

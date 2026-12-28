@@ -22,6 +22,8 @@ namespace MajDHTNetwork.Node
         private readonly PeerDiscovery _discovery;
         /// <summary>The registrations with Traversal nodes.</summary>
         private readonly AssistantClient _assistants;
+        /// <summary>The requests for contacts of which only an endpoint is known.</summary>
+        private readonly HelloClient _hello;
         /// <summary>The maximum contacts in a routing snapshot: the largest possible routing table.</summary>
         private const int MaxSnapshotContacts = 4096;
         /// <summary>The maximum saved contacts contacted at once while a snapshot is restored.</summary>
@@ -37,12 +39,14 @@ namespace MajDHTNetwork.Node
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
         /// <param name="discovery">The bootstrap and iterative lookups.</param>
         /// <param name="assistants">The registrations with Traversal nodes.</param>
-        internal RoutingSnapshots(NodeContext context, PeerDirectory peers, PeerDiscovery discovery, AssistantClient assistants)
+        /// <param name="hello">The requests for contacts of which only an endpoint is known.</param>
+        internal RoutingSnapshots(NodeContext context, PeerDirectory peers, PeerDiscovery discovery, AssistantClient assistants, HelloClient hello)
         {
             _context = context;
             _peers = peers;
             _discovery = discovery;
             _assistants = assistants;
+            _hello = hello;
         }
 
         /// <inheritdoc cref="MajDHTNode.ExportRoutingTable()" />
@@ -117,7 +121,7 @@ namespace MajDHTNetwork.Node
                     }
                     try
                     {
-                        var peer = await _discovery.HelloAtAsync(transport, new IPEndPoint(endpoint.NetworkAddress, port), contact.NodeId, cancellationToken)
+                        var peer = await _hello.HelloAtAsync(transport, new IPEndPoint(endpoint.NetworkAddress, port), contact.NodeId, cancellationToken)
                             .ConfigureAwait(false);
                         await _assistants.RegisterBootstrapAssistantAsync(peer, cancellationToken).ConfigureAwait(false);
                         return true;

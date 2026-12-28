@@ -21,7 +21,7 @@ namespace MajDHTNetwork.Tests
             var all = new List<DHTPeer>();
             for (var i = 0; i < 20; i++)
             {
-                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 23000 + i, 0, DHTCapabilities.Download);
+                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 23000 + i, 0);
                 all.Add(peer);
                 routing.Observe(peer.Contact, peer.Endpoints[0]);
             }
@@ -36,7 +36,10 @@ namespace MajDHTNetwork.Tests
             }
             if (nearest.Count > 0)
             {
-                routing.Remove(nearest[0].NodeId);
+                for (var failure = 0; failure < 3; failure++)
+                {
+                    routing.ReportFailure(nearest[0].NodeId);
+                }
                 Assert.True(routing.Closest(target, 512).Count == nearest.Count - 1, "Sparse routing removal must update its count.");
             }
         }
@@ -47,7 +50,7 @@ namespace MajDHTNetwork.Tests
         {
             var routing = new KademliaDHTRoutingTable();
             routing.Initialize(new DHTIdentity().NodeId, 8);
-            var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 23000, 0, DHTCapabilities.Download);
+            var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 23000, 0);
             routing.Observe(peer.Contact, peer.Endpoints[0]);
             routing.ReportFailure(peer.NodeId);
             routing.ReportFailure(peer.NodeId);
@@ -72,7 +75,7 @@ namespace MajDHTNetwork.Tests
             var peers = new List<DHTPeer>();
             while (peers.Count < 4)
             {
-                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 23000 + peers.Count, 0, DHTCapabilities.Download);
+                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 23000 + peers.Count, 0);
                 if (((Convert.FromHexString(peer.NodeId)[0] ^ Convert.FromHexString(local.NodeId)[0]) & 0x80) != 0)
                 {
                     peers.Add(peer);

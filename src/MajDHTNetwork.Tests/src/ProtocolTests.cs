@@ -32,7 +32,7 @@ namespace MajDHTNetwork.Tests
         public void SignedContactsRejectModifiedSignatures()
         {
             var identity = new DHTIdentity();
-            var sender = DHTPeer.Create(identity, IPAddress.Loopback, 22001, 22002, DHTCapabilities.Download);
+            var sender = DHTPeer.Create(identity, IPAddress.Loopback, 22001, 22002);
             var parsed = new DHTContact(sender.Contact.Encoded.ToArray());
             Assert.True(parsed.NodeId == identity.NodeId && parsed.Sequence == sender.Sequence, "A signed contact must round trip.");
             // The endpoints belong to the observer's peer, never to the signed contact.
@@ -49,8 +49,8 @@ namespace MajDHTNetwork.Tests
         {
             var identity = new DHTIdentity();
             var remote = new DHTIdentity();
-            var sender = DHTPeer.Create(identity, IPAddress.Loopback, 22001, 22002, DHTCapabilities.Download);
-            var recipient = DHTPeer.Create(remote, IPAddress.Loopback, 22003, 22004, DHTCapabilities.Provide);
+            var sender = DHTPeer.Create(identity, IPAddress.Loopback, 22001, 22002);
+            var recipient = DHTPeer.Create(remote, IPAddress.Loopback, 22003, 22004);
             var secret = Encoding.UTF8.GetBytes("private lookup key and content bytes");
             var message = new Packet(sender, Crypto.Random(16), (byte)Operation.Ping, secret);
             var encrypted = message.Seal(identity, recipient);

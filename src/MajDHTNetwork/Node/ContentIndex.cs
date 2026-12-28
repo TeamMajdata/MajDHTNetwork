@@ -14,7 +14,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The maximum provider claims per file from one globally routed network.</summary>
         internal const int MaxProvidersPerNetwork = 3;
@@ -51,7 +51,7 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Creates an empty index.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
-        /// <param name="contact">The signed local contact and the evidence it is built from.</param>
+        /// <param name="contact">The signed local contact.</param>
         internal ContentIndex(NodeContext context, LocalContactState contact)
         {
             _context = context;
@@ -189,7 +189,7 @@ namespace MajDHTNetwork.Node
                         throw new IOException("The local Merkle metadata quota is full.");
                     }
                 }
-                CacheRecord(record, (_context.Options.Capabilities & DHTCapabilities.Provide) == 0 ? null : new DHTPeer(_contact.CurrentLocked, Array.Empty<DHTEndpoint>()));
+                CacheRecord(record, new DHTPeer(_contact.CurrentLocked, Array.Empty<DHTEndpoint>()));
                 SetLocalContentLocked(id, new LocalContent(record, tree));
             }
         }
@@ -227,7 +227,7 @@ namespace MajDHTNetwork.Node
                     PruneLocked();
                     return;
                 }
-                if (provider == null || provider.IsExpired || (provider.Capabilities & DHTCapabilities.Provide) == 0)
+                if (provider == null || provider.IsExpired)
                 {
                     return;
                 }
@@ -309,7 +309,7 @@ namespace MajDHTNetwork.Node
                     foreach (var claim in providers.Values)
                     {
                         var peer = claim.Peer;
-                        if (!peer.IsExpired && (peer.Capabilities & DHTCapabilities.Provide) != 0)
+                        if (!peer.IsExpired)
                         {
                             result.Add(peer.NodeId == _context.NodeId ? new DHTPeer(_contact.CurrentLocked, Array.Empty<DHTEndpoint>()) : peer);
                         }
@@ -577,7 +577,7 @@ namespace MajDHTNetwork.Node
             }
             else
             {
-                isAnnouncedHere = (_context.Options.Capabilities & DHTCapabilities.Provide) != 0 && _contents.ContainsKey(record.ContentId);
+                isAnnouncedHere = _contents.ContainsKey(record.ContentId);
             }
             if (!isAnnouncedHere)
             {

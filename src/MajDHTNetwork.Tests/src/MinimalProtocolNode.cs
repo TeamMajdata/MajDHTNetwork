@@ -66,8 +66,7 @@ namespace MajDHTNetwork.Tests
             _transport.Bind();
             Endpoint = new IPEndPoint(address, _transport.TcpPort);
             // The contact carries no endpoint; this node pairs it with its own listener for the peers it lists itself to.
-            var contact = DHTContact.Create(_identity, DHTCapabilities.Download | DHTCapabilities.Provide, DHTReachability.Public, false,
-                Array.Empty<DHTPeer>(), TimeSpan.FromHours(1));
+            var contact = DHTContact.Create(_identity, Array.Empty<DHTTraversalNode>(), TimeSpan.FromHours(1));
             LocalPeer = new DHTPeer(contact, new[] { new DHTEndpoint(address, _transport.TcpPort, 0) });
             using var leaves = new Wire();
             var blockCount = Math.Max(1, (_content.Length + blockSize - 1) / blockSize);
@@ -107,7 +106,7 @@ namespace MajDHTNetwork.Tests
                 throw new CryptographicException("The Hello response was not correlated with the request.");
             }
             using var reader = new Wire(ResponseStatus.ReadResult(response.Body));
-            HelloMessage.ReadResponse(reader);
+            reader.End();
             // The contact answered at this endpoint, which is how this node learns where the contact can be reached.
             var peer = DHTPeer.Observed(response.Sender, DHTTransport.Tcp, endpoint);
             Remember(peer);
@@ -239,11 +238,8 @@ namespace MajDHTNetwork.Tests
             switch ((Operation)packet.Kind)
             {
                 case Operation.Ping:
-                    request.End();
-                    return;
                 case Operation.Hello:
-                    HelloMessage.ReadRequest(request);
-                    HelloMessage.WriteResponse(result, source);
+                    request.End();
                     return;
                 case Operation.Find:
                     DispatchFind(FindMessage.ReadRequest(request), packet.Sender, result);
@@ -305,13 +301,8 @@ namespace MajDHTNetwork.Tests
         /// <summary>Indexes an announced record and its provider at the source the announcement came from.</summary>
         /// <param name="record">The announced record.</param>
         /// <param name="provider">The authenticated announcing peer at its observed source.</param>
-        /// <exception cref="InvalidDataException">The sender cannot provide content.</exception>
         private void DispatchStore(DHTRecord record, DHTPeer provider)
         {
-            if (!record.IsWithdrawn && (provider.Capabilities & DHTCapabilities.Provide) == 0)
-            {
-                throw new InvalidDataException("A provider capability is required to announce content.");
-            }
             lock (_gate)
             {
                 var key = record.Key.ToString();

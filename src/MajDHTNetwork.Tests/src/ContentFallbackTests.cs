@@ -20,9 +20,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), mirror.StartAsync(token), reader.StartAsync(token));
             await mirror.JoinAsync(publisher.LocalPeer, token);
             await reader.JoinAsync(publisher.LocalPeer, token);
@@ -43,13 +43,13 @@ namespace MajDHTNetwork.Tests
         /// <summary>Rejects imports whose content or record cannot be served.</summary>
         /// <returns>Completion after every rejected import.</returns>
         [Fact]
-        public async Task ImportRejectsDifferentContentWithdrawalsAndDownloadOnlyNodes()
+        public async Task ImportRejectsDifferentContentAndWithdrawals()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), mirror.StartAsync(token), reader.StartAsync(token));
             await mirror.JoinAsync(publisher.LocalPeer, token);
             await reader.JoinAsync(publisher.LocalPeer, token);
@@ -64,7 +64,6 @@ namespace MajDHTNetwork.Tests
             content.CopyTo(longer, 0);
             await Assert.ThrowsAnyAsync<InvalidDataException>(() => mirror.ImportContentAsync(record, new MemoryStream(longer), token));
             await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, mirror.LocalPeer, 0, cancellationToken: token));
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => reader.ImportContentAsync(record, new MemoryStream(content), token));
             var withdrawal = DHTRecord.CreateWithdrawal(new DHTIdentity(), "songs/withdrawn", 2, DateTimeOffset.UtcNow.AddHours(1));
             await Assert.ThrowsAnyAsync<ArgumentException>(() => mirror.ImportContentAsync(withdrawal, new MemoryStream(content), token));
             await Assert.ThrowsAnyAsync<ArgumentNullException>(() => mirror.ImportContentAsync(null!, new MemoryStream(content), token));
@@ -79,9 +78,9 @@ namespace MajDHTNetwork.Tests
             var token = deadline.Token;
             Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { MaxLocalLeaves = 0 }.Snapshot());
             Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { MaxLocalLeaves = 16777217 }.Snapshot());
-            var limitedOptions = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var limitedOptions = Options(DHTTransport.Tcp);
             limitedOptions.MaxLocalLeaves = 2;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
             await using var limited = new MajDHTNode(limitedOptions);
             await Task.WhenAll(publisher.StartAsync(token), limited.StartAsync(token));
             await limited.JoinAsync(publisher.LocalPeer, token);
@@ -103,7 +102,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var options = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var options = Options(DHTTransport.Tcp);
             options.MaxLocalLeaves = 4;
             await using var node = new MajDHTNode(options);
             await node.StartAsync(token);
@@ -126,9 +125,9 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             var fallback = new PullThroughFallback();
-            await using var publisher = new MajDHTNode(SlowOptions(DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var replica = new MajDHTNode(SlowOptions(DHTCapabilities.Download | DHTCapabilities.Provide), contentFallback: fallback);
-            await using var reader = new MajDHTNode(SlowOptions(DHTCapabilities.Download));
+            await using var publisher = new MajDHTNode(SlowOptions());
+            await using var replica = new MajDHTNode(SlowOptions(), contentFallback: fallback);
+            await using var reader = new MajDHTNode(SlowOptions());
             fallback.Node = replica;
             await Task.WhenAll(publisher.StartAsync(token), replica.StartAsync(token), reader.StartAsync(token));
             await replica.JoinAsync(publisher.LocalPeer, token);
@@ -153,9 +152,9 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             var fallback = new PullThroughFallback { Mode = FallbackMode.Decline };
-            await using var publisher = new MajDHTNode(SlowOptions(DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var replica = new MajDHTNode(SlowOptions(DHTCapabilities.Download | DHTCapabilities.Provide), contentFallback: fallback);
-            await using var reader = new MajDHTNode(SlowOptions(DHTCapabilities.Download));
+            await using var publisher = new MajDHTNode(SlowOptions());
+            await using var replica = new MajDHTNode(SlowOptions(), contentFallback: fallback);
+            await using var reader = new MajDHTNode(SlowOptions());
             fallback.Node = replica;
             await Task.WhenAll(publisher.StartAsync(token), replica.StartAsync(token), reader.StartAsync(token));
             await replica.JoinAsync(publisher.LocalPeer, token);
@@ -169,11 +168,10 @@ namespace MajDHTNetwork.Tests
         }
 
         /// <summary>Creates TCP loopback options whose request timeout leaves room for a nested pull-through download.</summary>
-        /// <param name="capabilities">The advertised services.</param>
         /// <returns>Independent node options.</returns>
-        private static DHTNodeOptions SlowOptions(DHTCapabilities capabilities)
+        private static DHTNodeOptions SlowOptions()
         {
-            var options = Options(DHTTransport.Tcp, capabilities);
+            var options = Options(DHTTransport.Tcp);
             options.RequestTimeout = TimeSpan.FromSeconds(5);
             return options;
         }

@@ -13,27 +13,27 @@ using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
-    /// <summary>Exercises malformed framing, capabilities, cancellation, provider failures and shutdown drainage.</summary>
+    /// <summary>Exercises malformed framing, cancellation, provider failures and shutdown drainage.</summary>
     public sealed class LifecycleTests
     {
         /// <summary>Enforces start and publish state while preserving idempotent shutdown when logging fails.</summary>
         /// <returns>Completion after the regression assertions and node cleanup.</returns>
         [Fact]
-        public async Task LifecycleAndCapabilityGatesSurviveLoggerProviderFailures()
+        public async Task LifecycleGatesSurviveLoggerProviderFailures()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             var logs = new List<LogLevel>();
-            var options = Options(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = Options(DHTTransport.Tcp);
             options.Logger = new TestLogger(logs, throwOnWrite: true);
             await using var node = new MajDHTNode(options);
             Assert.ThrowsAny<InvalidOperationException>(() => node.LocalPeer);
             await node.StartAsync(token);
             var contact = node.LocalPeer;
             await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.StartAsync(token));
-            using var source = new MemoryStream(new byte[1]);
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.PublishAsync("disabled", source, cancellationToken: token));
             await node.StopAsync();
+            using var source = new MemoryStream(new byte[1]);
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.PublishAsync("stopped", source, cancellationToken: token));
             await node.StopAsync();
             Assert.ThrowsAny<InvalidOperationException>(() => node.LocalPeer);
             Assert.True(logs.Contains(LogLevel.Information), "Lifecycle logging must survive diagnostic callback exceptions.");
@@ -46,7 +46,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(Options(DHTTransport.Tcp));
             await node.StartAsync(token);
             var contact = node.LocalPeer;
             using (var badClient = new TcpClient())
@@ -56,7 +56,7 @@ namespace MajDHTNetwork.Tests
                 var buffer = new byte[1];
                 Assert.True(await badClient.GetStream().ReadAsync(buffer, token) == 0, "Oversized TCP frame must be rejected without allocation.");
             }
-            await using var observer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var observer = new MajDHTNode(Options(DHTTransport.Tcp));
             await observer.StartAsync(token);
             await observer.JoinAsync(contact, token);
         }
@@ -68,7 +68,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(Options(DHTTransport.Tcp));
             await node.StartAsync(token);
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
@@ -83,30 +83,26 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             using var lifetime = new CancellationTokenSource();
-            await using var externallyCancelled = new MajDHTNode(Options(DHTTransport.Udp, DHTCapabilities.Download));
+            await using var externallyCancelled = new MajDHTNode(Options(DHTTransport.Udp));
             await externallyCancelled.StartAsync(lifetime.Token);
             lifetime.Cancel();
             await externallyCancelled.StopAsync();
         }
 
-        /// <summary>Enforces download capabilities and cancels active remote reads during node shutdown.</summary>
+        /// <summary>Cancels active remote reads during node shutdown.</summary>
         /// <returns>Completion after the regression assertions and node cleanup.</returns>
         [Fact]
         public async Task StopCancelsOutstandingStorageBackedReads()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var observer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var observer = new MajDHTNode(Options(DHTTransport.Tcp));
             await observer.StartAsync(token);
             var store = new BlockingStore();
-            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Provide), contentStore: store);
+            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp), contentStore: store);
             await provider.StartAsync(token);
             using var content = new MemoryStream(new byte[32]);
             var record = await provider.PublishAsync("blocked", content, cancellationToken: token);
-            using var forbiddenDownload = new MemoryStream();
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => provider.DownloadAsync(record, forbiddenDownload, cancellationToken: token));
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => provider.DownloadAsync(record.Key, forbiddenDownload, cancellationToken: token));
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => provider.ReadBlockAsync(record, observer.LocalPeer, 0, cancellationToken: token));
             var read = observer.ReadBlockAsync(record, provider.LocalPeer, 0, cancellationToken: token);
             await store.Entered.Task.WaitAsync(token);
             await observer.StopAsync();

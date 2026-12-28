@@ -36,11 +36,8 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Binds a scripted peer.</summary>
         /// <param name="address">The loopback listener address.</param>
-        /// <param name="capabilities">The advertised capabilities.</param>
-        /// <param name="reachability">The advertised reachability.</param>
         /// <param name="identity">The peer identity, or null for a random identity.</param>
-        internal ScriptedPeer(IPAddress address, DHTCapabilities capabilities, DHTReachability reachability = DHTReachability.Public,
-            DHTIdentity? identity = null)
+        internal ScriptedPeer(IPAddress address, DHTIdentity? identity = null)
         {
             Identity = identity ?? new DHTIdentity();
             var options = new DHTNodeOptions
@@ -52,7 +49,7 @@ namespace MajDHTNetwork.Tests
             _transport = new SocketTransport(options, HandleAsync, NullLogger.Instance);
             _transport.Bind();
             Endpoint = new IPEndPoint(address, _transport.TcpPort);
-            Peer = new DHTPeer(DHTContact.Create(Identity, capabilities, reachability, false, Array.Empty<DHTPeer>(), TimeSpan.FromHours(1)),
+            Peer = new DHTPeer(DHTContact.Create(Identity),
                 new[] { new DHTEndpoint(address, _transport.TcpPort, 0) });
             _transport.Run();
         }
@@ -80,14 +77,14 @@ namespace MajDHTNetwork.Tests
         /// <param name="operation">The operation.</param>
         /// <param name="body">The request body.</param>
         /// <param name="token">The test deadline.</param>
-        /// <param name="identity">An alternative sender identity, signing a fresh contact with this peer's capabilities.</param>
+        /// <param name="identity">An alternative sender identity, signing a fresh contact.</param>
         /// <returns>The response status and result.</returns>
         /// <exception cref="InvalidDataException">The response was not authenticated by the receiver.</exception>
         internal async Task<(byte Status, ReadOnlyMemory<byte> Result)> SendAsync(DHTPeer receiver, Operation operation, ReadOnlyMemory<byte> body,
             CancellationToken token, DHTIdentity? identity = null)
         {
             var sender = identity ?? Identity;
-            var contact = identity == null ? Peer.Contact : DHTContact.Create(identity, Peer.Capabilities);
+            var contact = identity == null ? Peer.Contact : DHTContact.Create(identity);
             var packet = new Packet(contact, Crypto.Random(16), (byte)operation, body);
             var endpoint = new IPEndPoint(receiver.Endpoints[0].Address, receiver.Endpoints[0].TcpPort);
             using var encoded = await _transport.ExchangeAtAsync(DHTTransport.Tcp, endpoint, packet.Seal(sender, receiver), token);

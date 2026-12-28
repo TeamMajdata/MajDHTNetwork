@@ -56,7 +56,7 @@ namespace MajDHTNetwork.Tests
             var peers = new List<DHTPeer>();
             for (var index = 0; index < 3; index++)
             {
-                peers.Add(DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 1000 + index, 0, DHTCapabilities.Download));
+                peers.Add(DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 1000 + index, 0));
             }
             using var full = new Wire();
             PeerList.Write(full, peers);
@@ -98,7 +98,7 @@ namespace MajDHTNetwork.Tests
         {
             var identity = new DHTIdentity();
             var (record, _) = Publish(identity, Crypto.Random(100), 1024);
-            var peer = DHTPeer.Create(identity, IPAddress.Loopback, 2000, 0, DHTCapabilities.Provide);
+            var peer = DHTPeer.Create(identity, IPAddress.Loopback, 2000, 0);
             foreach (var mode in new[] { FindMode.Nodes, FindMode.Record, FindMode.Providers })
             {
                 var target = mode == FindMode.Record ? record.Key.ToString() : NodeHash();
@@ -164,15 +164,15 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<InvalidDataException>(() => BlockMessage.ReadResponse(tamperedReader, record, 2));
         }
 
-        /// <summary>Round-trips the Hello result, Punch tickets and Probe arguments, rejecting wrong lengths.</summary>
+        /// <summary>Round-trips observed endpoints and Punch tickets, rejecting wildcard addresses and wrong lengths.</summary>
         [Fact]
-        public void HelloPunchAndProbeMessagesRoundTrip()
+        public void ObservedEndpointsAndPunchTicketsRoundTrip()
         {
             var observed = new IPEndPoint(IPAddress.Parse("203.0.113.9"), 4242);
-            using var hello = new Wire();
-            HelloMessage.WriteResponse(hello, observed);
-            using var helloReader = new Wire(hello.WrittenMemory);
-            Assert.Equal(observed, HelloMessage.ReadResponse(helloReader));
+            using var endpoint = new Wire();
+            ObservedEndpoint.Write(endpoint, observed);
+            using var endpointReader = new Wire(endpoint.WrittenMemory);
+            Assert.Equal(observed, ObservedEndpoint.Read(endpointReader));
             using var wildcard = new Wire();
             ObservedEndpoint.Write(wildcard, new IPEndPoint(IPAddress.Any, 1));
             using var wildcardReader = new Wire(wildcard.WrittenMemory);
@@ -183,24 +183,14 @@ namespace MajDHTNetwork.Tests
             Assert.True(BytesEqual(PunchMessage.ReadRequest(punch.WrittenMemory), ticket), "A punch ticket is sent raw.");
             Assert.ThrowsAny<InvalidDataException>(() => PunchMessage.ReadRequest(new byte[15]));
             Assert.ThrowsAny<ArgumentException>(() => PunchMessage.WriteRequest(punch, new byte[17]));
-            var nonce = Crypto.Random(ProbeMessage.NonceLength);
-            using var probe = new Wire();
-            ProbeMessage.WriteRequest(probe, nonce, 2);
-            using var probeReader = new Wire(probe.WrittenMemory);
-            var decoded = ProbeMessage.ReadRequest(probeReader);
-            Assert.True(decoded.PortIndex == 2 && BytesEqual(decoded.Nonce, nonce), "A probe must round trip.");
-            using var badIndex = new Wire();
-            ProbeMessage.WriteRequest(badIndex, nonce, TraversalMessage.MaxProbePorts);
-            using var badIndexReader = new Wire(badIndex.WrittenMemory);
-            Assert.ThrowsAny<InvalidDataException>(() => ProbeMessage.ReadRequest(badIndexReader));
         }
 
-        /// <summary>Round-trips every Traversal action and result and enforces the action, port and nonce rules.</summary>
+        /// <summary>Round-trips every Traversal action and result and enforces the action and ticket rules.</summary>
         [Fact]
         public void TraversalMessagesRoundTrip()
         {
             var identity = new DHTIdentity();
-            var peer = DHTPeer.Create(identity, IPAddress.Loopback, 5000, 5000, DHTCapabilities.Provide);
+            var peer = DHTPeer.Create(identity, IPAddress.Loopback, 5000, 5000);
             var observed = new IPEndPoint(IPAddress.Parse("198.51.100.7"), 6000);
             var expiry = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds());
             using var register = new Wire();
@@ -219,52 +209,27 @@ namespace MajDHTNetwork.Tests
             TraversalMessage.ReadAction(badTargetReader);
             Assert.ThrowsAny<InvalidDataException>(() => TraversalMessage.ReadIntroduceRequest(badTargetReader));
             using var unknown = new Wire();
-            unknown.PutByte(4);
+            unknown.PutByte(2);
             using var unknownReader = new Wire(unknown.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => TraversalMessage.ReadAction(unknownReader));
             var ticket = Crypto.Random(TraversalMessage.TicketLength);
             var introduction = new TraversalIntroduction(peer.Contact, observed, ticket, expiry);
             using var poll = new Wire();
-            TraversalMessage.WritePollResponse(poll, observed, introduction);
+            TraversalMessage.WritePollResponse(poll, introduction);
             using var pollReader = new Wire(poll.WrittenMemory);
             var polled = TraversalMessage.ReadPollResponse(pollReader);
-            Assert.True(polled.Observed.Equals(observed) && polled.Introduction.HasValue, "A poll with an introduction must round trip.");
-            Assert.True(polled.Introduction!.Value.Peer.NodeId == peer.NodeId && BytesEqual(polled.Introduction.Value.Ticket, ticket)
-                && polled.Introduction.Value.ExpiresAt == expiry && polled.Introduction.Value.Endpoint.Equals(observed), "The introduction must round trip.");
+            Assert.True(polled.HasValue, "A poll with an introduction must round trip.");
+            var hasSameParty = polled!.Value.Peer.NodeId == peer.NodeId && polled.Value.Endpoint.Equals(observed);
+            var hasSameLease = BytesEqual(polled.Value.Ticket, ticket) && polled.Value.ExpiresAt == expiry;
+            Assert.True(hasSameParty && hasSameLease, "The introduction must round trip.");
             using var idle = new Wire();
-            TraversalMessage.WritePollResponse(idle, observed, null);
+            TraversalMessage.WritePollResponse(idle, null);
             using var idleReader = new Wire(idle.WrittenMemory);
-            Assert.False(TraversalMessage.ReadPollResponse(idleReader).Introduction.HasValue, "An idle poll carries no introduction.");
+            Assert.False(TraversalMessage.ReadPollResponse(idleReader).HasValue, "An idle poll carries no introduction.");
             using var introduced = new Wire();
             TraversalMessage.WriteIntroduction(introduced, introduction);
             using var introducedReader = new Wire(introduced.WrittenMemory);
             Assert.Equal(peer.NodeId, TraversalMessage.ReadIntroduceResponse(introducedReader).Peer.NodeId);
-            using var dialBack = new Wire();
-            TraversalMessage.WriteDialBackRequest(dialBack, new[] { 7000, 7001 });
-            using var dialBackReader = new Wire(dialBack.WrittenMemory);
-            Assert.Equal(TraversalAction.DialBack, TraversalMessage.ReadAction(dialBackReader));
-            Assert.Equal(new[] { 7000, 7001 }, TraversalMessage.ReadDialBackRequest(dialBackReader));
-            Assert.ThrowsAny<ArgumentException>(() => TraversalMessage.WriteDialBackRequest(dialBack, new[] { 1, 2, 3 }));
-            var nonce = Crypto.Random(TraversalMessage.NonceLength);
-            var ports = new List<int> { 6000, 7000 };
-            using var assist = new Wire();
-            TraversalMessage.WriteDialBackAssistRequest(assist, new DialBackDelegation(peer.Contact, DHTTransport.Udp, observed.Address, ports, nonce, expiry));
-            using var assistReader = new Wire(assist.WrittenMemory);
-            Assert.Equal(TraversalAction.DialBackAssist, TraversalMessage.ReadAction(assistReader));
-            var delegation = TraversalMessage.ReadDialBackAssistRequest(assistReader);
-            var hasSameTarget = delegation.Owner.NodeId == peer.NodeId && delegation.Transport == DHTTransport.Udp
-                && delegation.TargetAddress.Equals(observed.Address);
-            var hasSameLease = delegation.ExpiresAt == expiry && BytesEqual(delegation.Nonce, nonce);
-            Assert.True(hasSameTarget && hasSameLease, "A delegation must round trip.");
-            Assert.Equal(ports, new List<int>(delegation.Ports));
-            using var arranged = new Wire();
-            TraversalMessage.WriteDialBackResponse(arranged, new DialBackArrangement(observed, peer.NodeId, nonce, expiry, ports));
-            using var arrangedReader = new Wire(arranged.WrittenMemory);
-            var arrangement = TraversalMessage.ReadDialBackResponse(arrangedReader);
-            Assert.True(arrangement.HelperId == peer.NodeId && arrangement.Observed.Equals(observed) && BytesEqual(arrangement.Nonce, nonce)
-                && arrangement.ExpiresAt == expiry, "An arrangement must round trip.");
-            Assert.Equal(ports, new List<int>(arrangement.Ports));
-            Assert.ThrowsAny<ArgumentException>(() => new DialBackArrangement(observed, peer.NodeId, nonce, expiry, Array.Empty<int>()));
             Assert.ThrowsAny<ArgumentException>(() => new TraversalIntroduction(peer.Contact, observed, new byte[8], expiry));
         }
     }

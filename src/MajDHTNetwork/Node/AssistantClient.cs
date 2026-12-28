@@ -14,7 +14,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The sessions this node keeps with Traversal nodes.</summary>
         private readonly AssistantSessionTable _sessions;
@@ -22,8 +22,12 @@ namespace MajDHTNetwork.Node
         private readonly AssistantRequester _requester;
         /// <summary>The active direct introductions.</summary>
         private readonly PunchSessions _punches;
-        /// <summary>The dial-back checks of this node's public reachability.</summary>
-        private readonly ReachabilityChecker _reachability;
+        /// <summary>The routing table and the verification of inbound senders.</summary>
+        private readonly PeerDirectory _peers;
+        /// <summary>The live sessions that maintenance keeps, so that one Traversal node may leave without isolating this node.</summary>
+        internal const int WantedSessions = 2;
+        /// <summary>The most routed nodes asked in one maintenance pass.</summary>
+        private const int MaxReplacementAttempts = 8;
         /// <summary>The immutable empty-poll arguments reused by every registration refresh.</summary>
         private static readonly byte[] s_traversalRegistration = new byte[] { (byte)TraversalAction.Register };
 
@@ -32,16 +36,16 @@ namespace MajDHTNetwork.Node
         /// <param name="sessions">The sessions this node keeps with Traversal nodes.</param>
         /// <param name="requester">The pinned requests to Traversal nodes.</param>
         /// <param name="punches">The active direct introductions.</param>
-        /// <param name="reachability">The dial-back checks of this node's public reachability.</param>
+        /// <param name="peers">The routing table and the verification of inbound senders.</param>
         internal AssistantClient(PeerLink link, AssistantSessionTable sessions, AssistantRequester requester,
-            PunchSessions punches, ReachabilityChecker reachability)
+            PunchSessions punches, PeerDirectory peers)
         {
             _context = link.Context;
             _contact = link.Contact;
             _sessions = sessions;
             _requester = requester;
             _punches = punches;
-            _reachability = reachability;
+            _peers = peers;
         }
 
         /// <inheritdoc cref="MajDHTNode.RegisterTraversalAsync(DHTPeer, CancellationToken)" />
@@ -66,7 +70,7 @@ namespace MajDHTNetwork.Node
                 }
                 try
                 {
-                    traversal = await RegisterTraversalTransportAsync(traversal, transport, true, cancellation.Token).ConfigureAwait(false);
+                    traversal = await RegisterTraversalTransportAsync(traversal, transport, cancellation.Token).ConfigureAwait(false);
                     registrations++;
                 }
                 catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
@@ -91,12 +95,10 @@ namespace MajDHTNetwork.Node
                 _contact.RefreshLocalContactLocked();
             }
             _context.Log(LogLevel.Information, "Traversal registration established.");
-            _reachability.TriggerReachabilityCheck();
         }
 
         /// <summary>
-        /// Registers with a bootstrap node that coordinates traversal while the Traversal node limit leaves room, logging
-        /// rather than failing on errors.
+        /// Registers with a bootstrap node while the Traversal node limit leaves room, logging rather than failing on errors.
         /// </summary>
         /// <param name="bootstrap">The authenticated bootstrap peer.</param>
         /// <param name="cancellationToken">Cancels registration.</param>
@@ -104,7 +106,7 @@ namespace MajDHTNetwork.Node
         /// <exception cref="OperationCanceledException">Registration was cancelled.</exception>
         internal async Task RegisterBootstrapAssistantAsync(DHTPeer bootstrap, CancellationToken cancellationToken)
         {
-            if ((bootstrap.Capabilities & DHTCapabilities.Traversal) != 0 && _sessions.HasTraversalRoom())
+            if (_sessions.HasTraversalRoom())
             {
                 try
                 {
@@ -118,30 +120,77 @@ namespace MajDHTNetwork.Node
             }
         }
 
+        /// <summary>
+        /// Registers with randomly chosen routed nodes, all of which answered this node directly before, until enough sessions
+        /// are live again.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels the registrations.</param>
+        /// <returns>Completion after the attempts.</returns>
+        /// <exception cref="OperationCanceledException">The operation was cancelled.</exception>
+        internal async Task ReplaceLapsedSessionsAsync(CancellationToken cancellationToken)
+        {
+            int missing;
+            lock (_context.Gate)
+            {
+                missing = _sessions.PrepareReplacementsLocked(WantedSessions);
+            }
+            if (missing == 0)
+            {
+                return;
+            }
+            // A random choice keeps identities minted near this node from capturing its introductions.
+            var candidates = _peers.RoutedPeers(_context.NodeId, 256);
+            Crypto.Shuffle(candidates);
+            var attempts = 0;
+            foreach (var candidate in candidates)
+            {
+                if (missing == 0 || attempts == MaxReplacementAttempts)
+                {
+                    return;
+                }
+                if (candidate.Endpoints.Count == 0 || IsRegisteredWith(candidate.NodeId))
+                {
+                    continue;
+                }
+                attempts++;
+                try
+                {
+                    await RegisterTraversalAsync(candidate, cancellationToken).ConfigureAwait(false);
+                    missing--;
+                }
+                catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _context.Log(LogLevel.Debug, "A routed node did not accept a registration: ", exception);
+                }
+            }
+        }
+
+        /// <summary>Checks whether this node keeps a session with a node, live or not.</summary>
+        /// <param name="nodeId">The node identifier.</param>
+        /// <returns>Whether a session exists.</returns>
+        private bool IsRegisteredWith(string nodeId)
+        {
+            lock (_context.Gate)
+            {
+                return _sessions.FindLocked(nodeId) != null;
+            }
+        }
+
         /// <summary>Registers or refreshes an observed mapping with a Traversal node and starts a queued introduction.</summary>
         /// <param name="traversal">The Traversal node.</param>
         /// <param name="transport">The mapping to register.</param>
-        /// <param name="recordObservation">
-        /// Whether the observed endpoint counts towards the external-address vote. It must not for a Traversal node taken from
-        /// another peer's hints, because that peer would then choose who votes.
-        /// </param>
         /// <param name="cancellationToken">The bounded registration lifetime.</param>
         /// <returns>The Traversal node with its freshly authenticated contact.</returns>
-        internal async Task<DHTPeer> RegisterTraversalTransportAsync(DHTPeer traversal, DHTTransport transport, bool recordObservation,
-            CancellationToken cancellationToken)
+        internal async Task<DHTPeer> RegisterTraversalTransportAsync(DHTPeer traversal, DHTTransport transport, CancellationToken cancellationToken)
         {
             var response = await _requester.RequestAssistantAsync(traversal, transport, s_traversalRegistration, cancellationToken).ConfigureAwait(false);
             using var body = response.Body;
             using var reader = new Wire(body.Bytes);
-            var poll = TraversalMessage.ReadPollResponse(reader);
-            if (recordObservation)
+            var introduction = TraversalMessage.ReadPollResponse(reader);
+            if (introduction.HasValue)
             {
-                _contact.RecordObservation(response.Peer, response.Endpoint.Address, transport, poll.Observed);
-            }
-            PunchInvitation? invitation = poll.Introduction.HasValue ? _punches.ToPunchInvitation(poll.Introduction.Value, transport) : null;
-            if (invitation.HasValue)
-            {
-                _punches.StartPunchSession(invitation.Value, _context.Lifetime);
+                _punches.StartPunchSession(_punches.ToPunchInvitation(introduction.Value, transport), _context.Lifetime);
             }
             return traversal.WithContact(response.Peer);
         }
@@ -151,7 +200,7 @@ namespace MajDHTNetwork.Node
         /// whether the lease is live.
         /// </summary>
         /// <param name="session">The Traversal node and supported transports owned by this loop.</param>
-        /// <returns>Completion after node shutdown.</returns>
+        /// <returns>Completion after node shutdown or once another Traversal node took the place of the session.</returns>
         private async Task PollTraversalNodeAsync(AssistantSession session)
         {
             try
@@ -173,7 +222,7 @@ namespace MajDHTNetwork.Node
                         }
                         try
                         {
-                            var refreshed = await RegisterTraversalTransportAsync(peer, transport, true, _context.Lifetime).ConfigureAwait(false);
+                            var refreshed = await RegisterTraversalTransportAsync(peer, transport, _context.Lifetime).ConfigureAwait(false);
                             lock (_context.Gate)
                             {
                                 if (refreshed.Sequence >= session.Peer.Sequence)
@@ -192,7 +241,11 @@ namespace MajDHTNetwork.Node
                     lock (_context.Gate)
                     {
                         // A lapsed or restored session adds or removes this Traversal node from the local contact's hints.
-                        var live = session.LastSuccess + _context.Options.NatRegistrationLifetime > DateTimeOffset.UtcNow;
+                        if (session.IsRetired)
+                        {
+                            return;
+                        }
+                        var live = session.IsLiveAt(DateTimeOffset.UtcNow, _context.Options.NatRegistrationLifetime);
                         if (live != session.Live)
                         {
                             session.Live = live;

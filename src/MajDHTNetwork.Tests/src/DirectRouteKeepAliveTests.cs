@@ -169,10 +169,9 @@ namespace MajDHTNetwork.Tests
         /// <summary>Creates single-transport options bound to one loopback host with fast NAT timings.</summary>
         /// <param name="address">The loopback address of the node.</param>
         /// <param name="transport">The only transport to bind.</param>
-        /// <param name="capabilities">The advertised services.</param>
         /// <param name="keepAlive">The keepalive interval of punched routes.</param>
         /// <returns>Independent options.</returns>
-        private static DHTNodeOptions Options(string address, DHTTransport transport, DHTCapabilities capabilities, TimeSpan keepAlive)
+        private static DHTNodeOptions Options(string address, DHTTransport transport, TimeSpan keepAlive)
         {
             return new DHTNodeOptions
             {
@@ -180,7 +179,6 @@ namespace MajDHTNetwork.Tests
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = transport,
-                Capabilities = capabilities,
                 RequestTimeout = TimeSpan.FromMilliseconds(700),
                 UdpAttempts = 2,
                 NatTraversalTimeout = TimeSpan.FromSeconds(3),
@@ -238,9 +236,9 @@ namespace MajDHTNetwork.Tests
             /// <returns>The pair with its punched route.</returns>
             internal static async Task<PunchedPair> StartAsync(DHTTransport transport, CancellationToken token)
             {
-                var traversal = new MajDHTNode(Options("127.0.0.1", transport, DHTCapabilities.Traversal, s_keepAlive));
-                var left = new MajDHTNode(Options("127.0.0.1", transport, DHTCapabilities.Download | DHTCapabilities.Provide, s_keepAlive));
-                var right = new MajDHTNode(Options("127.0.0.1", transport, DHTCapabilities.Download | DHTCapabilities.Provide, s_keepAlive));
+                var traversal = new MajDHTNode(Options("127.0.0.1", transport, s_keepAlive));
+                var left = new MajDHTNode(Options("127.0.0.1", transport, s_keepAlive));
+                var right = new MajDHTNode(Options("127.0.0.1", transport, s_keepAlive));
                 await Task.WhenAll(traversal.StartAsync(token), left.StartAsync(token), right.StartAsync(token));
                 var rightBytes = Crypto.Random(3001);
                 using var source = new MemoryStream(rightBytes);
@@ -330,8 +328,8 @@ namespace MajDHTNetwork.Tests
                 {
                     return nats[requester.Address].InternalEndpointFor(endpoint);
                 }
-                var left = new MajDHTNode(Options("127.0.0.41", DHTTransport.Udp, DHTCapabilities.Download | DHTCapabilities.Provide, keepAlive));
-                var right = new MajDHTNode(Options("127.0.0.42", DHTTransport.Udp, DHTCapabilities.Download | DHTCapabilities.Provide, keepAlive));
+                var left = new MajDHTNode(Options("127.0.0.41", DHTTransport.Udp, keepAlive));
+                var right = new MajDHTNode(Options("127.0.0.42", DHTTransport.Udp, keepAlive));
                 await Task.WhenAll(left.StartAsync(token), right.StartAsync(token));
                 var leftBytes = Crypto.Random(3001);
                 var rightBytes = Crypto.Random(2003);

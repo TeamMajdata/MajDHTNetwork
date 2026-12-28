@@ -16,7 +16,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The signed records, provider claims and local content trees.</summary>
         private readonly ContentIndex _index;
@@ -47,7 +47,6 @@ namespace MajDHTNetwork.Node
         /// <inheritdoc cref="MajDHTNode.DownloadAsync(DHTKey, Stream, string, CancellationToken)" />
         internal async Task<DHTRecord> DownloadAsync(DHTKey key, Stream destination, string? expectedFileHash, CancellationToken cancellationToken)
         {
-            _downloads.RequireDownloader();
             var record = await _discovery.ResolveAsync(key, cancellationToken).ConfigureAwait(false);
             if (record == null)
             {
@@ -63,7 +62,6 @@ namespace MajDHTNetwork.Node
         /// <inheritdoc cref="MajDHTNode.DownloadAsync(DHTRecord, Stream, string, CancellationToken)" />
         internal async Task<DHTRecord> DownloadAsync(DHTRecord record, Stream destination, string? expectedFileHash, CancellationToken cancellationToken)
         {
-            _downloads.RequireDownloader();
             if (record == null || destination == null || !destination.CanWrite || record.IsWithdrawn)
             {
                 throw new ArgumentException("A signed content manifest, not a withdrawal, and a writable destination are required.");
@@ -104,10 +102,7 @@ namespace MajDHTNetwork.Node
                 throw new InvalidDataException("Complete file SHA-256 verification failed.");
             }
             _index.RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
-            if ((_context.Options.Capabilities & DHTCapabilities.Provide) != 0)
-            {
-                await _replicator.AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            }
+            await _replicator.AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
             _context.Log(LogLevel.Information, "Content download and full verification completed.");
             return record;
         }

@@ -30,14 +30,14 @@ namespace MajDHTNetwork.Tests
             var store = new MemoryDHTContentStore();
             var content = Crypto.Random((BlockSize * 2) + 17);
             DHTRecord record;
-            await using (var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide), identity, store))
+            await using (var publisher = new MajDHTNode(Options(DHTTransport.Tcp), identity, store))
             {
                 await publisher.StartAsync(token);
                 record = await publisher.PublishAsync("songs/resumed", new MemoryStream(content), cancellationToken: token);
             }
             // The restarted node keeps its identity and block store but no registration, so it re-registers from the persisted leaves.
-            await using var restarted = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide), identity, store);
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var restarted = new MajDHTNode(Options(DHTTransport.Tcp), identity, store);
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(restarted.StartAsync(token), reader.StartAsync(token));
             await reader.JoinAsync(restarted.LocalPeer, token);
             await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, restarted.LocalPeer, 0, cancellationToken: token));
@@ -56,9 +56,9 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             var mirrorStore = new MemoryDHTContentStore();
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide), contentStore: mirrorStore);
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp), contentStore: mirrorStore);
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), mirror.StartAsync(token), reader.StartAsync(token));
             await mirror.JoinAsync(publisher.LocalPeer, token);
             await reader.JoinAsync(publisher.LocalPeer, token);
@@ -79,9 +79,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), mirror.StartAsync(token), reader.StartAsync(token));
             await mirror.JoinAsync(publisher.LocalPeer, token);
             await reader.JoinAsync(publisher.LocalPeer, token);
@@ -100,7 +100,6 @@ namespace MajDHTNetwork.Tests
             var withdrawal = DHTRecord.CreateWithdrawal(new DHTIdentity(), "songs/withdrawn", 2, DateTimeOffset.UtcNow.AddHours(1));
             await Assert.ThrowsAnyAsync<ArgumentException>(() => mirror.ImportContentAsync(withdrawal, leaves, token));
             await Assert.ThrowsAnyAsync<ArgumentNullException>(() => mirror.ImportContentAsync(null!, leaves, token));
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => reader.ImportContentAsync(record, leaves, token));
             // No rejected import registered anything, and the correct leaves still import afterwards.
             await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, mirror.LocalPeer, 0, cancellationToken: token));
             Assert.True(await mirror.ImportContentAsync(record, leaves, token) > 0, "Correct leaves must import after rejected ones.");
@@ -113,9 +112,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var limitedOptions = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var limitedOptions = Options(DHTTransport.Tcp);
             limitedOptions.MaxLocalLeaves = 3;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
             await using var limited = new MajDHTNode(limitedOptions);
             await Task.WhenAll(publisher.StartAsync(token), limited.StartAsync(token));
             await limited.JoinAsync(publisher.LocalPeer, token);
@@ -149,13 +148,13 @@ namespace MajDHTNetwork.Tests
             var store = new MemoryDHTContentStore();
             var content = Crypto.Random((BlockSize * 2) + 17);
             DHTRecord original;
-            await using (var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide), identity, store))
+            await using (var publisher = new MajDHTNode(Options(DHTTransport.Tcp), identity, store))
             {
                 await publisher.StartAsync(token);
                 original = await publisher.PublishAsync("songs/renewed", new MemoryStream(content), cancellationToken: token);
             }
-            await using var restarted = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide), identity, store);
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var restarted = new MajDHTNode(Options(DHTTransport.Tcp), identity, store);
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(restarted.StartAsync(token), reader.StartAsync(token));
             await reader.JoinAsync(restarted.LocalPeer, token);
             var renewed = await restarted.PublishAsync("songs/renewed", LeavesOf(content), original.FileHash, content.Length, 2, token);
@@ -175,12 +174,11 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var limitedOptions = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var limitedOptions = Options(DHTTransport.Tcp);
             limitedOptions.MaxLocalLeaves = 2;
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
             await using var limited = new MajDHTNode(limitedOptions);
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
-            await Task.WhenAll(publisher.StartAsync(token), limited.StartAsync(token), reader.StartAsync(token));
+            await Task.WhenAll(publisher.StartAsync(token), limited.StartAsync(token));
             var content = Crypto.Random((BlockSize * 2) + 17);
             var hash = Crypto.Hex(Crypto.Hash(content));
             var leaves = LeavesOf(content);
@@ -196,7 +194,6 @@ namespace MajDHTNetwork.Tests
             await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/torn", leaves.AsMemory(0, 33), hash, content.Length, 1, token));
             await Assert.ThrowsAnyAsync<ArgumentException>(() => publisher.PublishAsync("songs/empty", Array.Empty<byte>(), hash, content.Length, 1, token));
             await Assert.ThrowsAnyAsync<ArgumentException>(() => limited.PublishAsync("songs/too-many", leaves, hash, content.Length, 1, token));
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => reader.PublishAsync("songs/download-only", leaves, hash, content.Length, 1, token));
         }
 
         /// <summary>Computes the leaves of content at the test block size, as an application persisting them next to its files would.</summary>

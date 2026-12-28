@@ -23,8 +23,8 @@ namespace MajDHTNetwork.Tests
         public async Task FailedRpcAfterSuccessfulPunchTriesTheNextTraversalNode()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await using var first = new MajDHTNode(Options(DHTCapabilities.Traversal));
-            await using var second = new MajDHTNode(Options(DHTCapabilities.Traversal));
+            await using var first = new MajDHTNode(Options());
+            await using var second = new MajDHTNode(Options());
             await Task.WhenAll(first.StartAsync(deadline.Token), second.StartAsync(deadline.Token));
             var identity = new DHTIdentity();
             var clientIdentity = new DHTIdentity();
@@ -32,7 +32,7 @@ namespace MajDHTNetwork.Tests
             var probes = 0;
             var droppedDirectRequests = 0;
             var answeredRequests = 0;
-            await using var provider = new SocketTransport(Options(DHTCapabilities.Provide).Snapshot(),
+            await using var provider = new SocketTransport(Options().Snapshot(),
                 (encoded, protocol, source, token) =>
                 {
                     var request = Packet.Open(identity, encoded);
@@ -54,11 +54,11 @@ namespace MajDHTNetwork.Tests
                     return Task.FromResult(Answer(request, DataResult(request)));
                 });
             provider.Bind();
-            providerContact = DHTContact.Create(identity, DHTCapabilities.Provide);
+            providerContact = DHTContact.Create(identity);
             provider.Run();
             await RegisterAsync(provider, identity, providerContact, first.LocalPeer, deadline.Token);
             await RegisterAsync(provider, identity, providerContact, second.LocalPeer, deadline.Token);
-            var clientOptions = Options(DHTCapabilities.Download);
+            var clientOptions = Options();
             clientOptions.EnableNatTraversal = true;
             await using var client = new MajDHTNode(clientOptions, clientIdentity);
             await client.StartAsync(deadline.Token);
@@ -116,15 +116,13 @@ namespace MajDHTNetwork.Tests
         }
 
         /// <summary>Creates a short-budget UDP-only participant configuration.</summary>
-        /// <param name="capabilities">The advertised services.</param>
         /// <returns>Independent options for this controlled packet-loss scenario.</returns>
-        private static DHTNodeOptions Options(DHTCapabilities capabilities)
+        private static DHTNodeOptions Options()
         {
             return new DHTNodeOptions
             {
                 TcpPort = null,
                 PreferredTransport = DHTTransport.Udp,
-                Capabilities = capabilities,
                 RequestTimeout = TimeSpan.FromMilliseconds(300),
                 UdpAttempts = 1,
                 NatPollInterval = TimeSpan.FromMilliseconds(50),

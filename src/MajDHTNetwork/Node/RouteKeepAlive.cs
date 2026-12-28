@@ -16,7 +16,7 @@ namespace MajDHTNetwork.Node
         private readonly NodeContext _context;
         /// <summary>The owned socket listeners and exchange implementation.</summary>
         private readonly SocketTransport _transport;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;

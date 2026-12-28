@@ -9,8 +9,8 @@ namespace MajDHTNetwork
     /// <summary>An immutable snapshot of the traffic statistics a node collected for one peer during its lifetime.</summary>
     /// <remarks>
     /// A transmission is one send of a request directly to the peer, including every UDP retransmission and every TCP
-    /// attempt; it is lost when no response arrives before the attempt timeout or the connection fails. Hole-punching and
-    /// dial-back probes are not counted.
+    /// attempt; it is lost when no response arrives before the attempt timeout or the connection fails. Hole-punching
+    /// probes are not counted.
     /// </remarks>
     public sealed class DHTPeerStatistics
     {

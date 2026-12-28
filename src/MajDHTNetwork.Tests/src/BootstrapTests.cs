@@ -26,10 +26,10 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var bootstrap = new MajDHTNode(Options(transport, DHTCapabilities.Download));
+            await using var bootstrap = new MajDHTNode(Options(transport));
             await bootstrap.StartAsync(token);
             var port = transport == DHTTransport.Tcp ? bootstrap.LocalPeer.TcpPort() : bootstrap.LocalPeer.UdpPort();
-            var options = Options(transport, DHTCapabilities.Download);
+            var options = Options(transport);
             options.BootstrapEndpoints = new List<IPEndPoint> { new IPEndPoint(IPAddress.Loopback, port) };
             await using var node = new MajDHTNode(options);
             await node.StartAsync(token);
@@ -46,14 +46,14 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var isolated = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var isolated = new MajDHTNode(Options(DHTTransport.Tcp));
             await isolated.StartAsync(token);
             await Assert.ThrowsAnyAsync<InvalidOperationException>(() => isolated.BootstrapAsync(token));
             using var closed = new TcpListener(IPAddress.Loopback, 0);
             closed.Start();
             var closedPort = ((IPEndPoint)closed.LocalEndpoint).Port;
             closed.Stop();
-            var options = Options(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = Options(DHTTransport.Tcp);
             options.BootstrapEndpoints = new List<IPEndPoint> { new IPEndPoint(IPAddress.Loopback, closedPort) };
             await using var unreachable = new MajDHTNode(options);
             await unreachable.StartAsync(token);
@@ -72,14 +72,14 @@ namespace MajDHTNetwork.Tests
             var token = deadline.Token;
             var other = transport == DHTTransport.Tcp ? DHTTransport.Udp : DHTTransport.Tcp;
             // Both nodes listen on both transports at independently assigned ports; the adding node prefers the other transport.
-            var targetOptions = Options(transport, DHTCapabilities.Download);
+            var targetOptions = Options(transport);
             targetOptions.TcpPort = 0;
             targetOptions.UdpPort = 0;
-            var nodeOptions = Options(other, DHTCapabilities.Download);
+            var nodeOptions = Options(other);
             nodeOptions.TcpPort = 0;
             nodeOptions.UdpPort = 0;
             await using var target = new MajDHTNode(targetOptions);
-            await using var tcpOnly = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var tcpOnly = new MajDHTNode(Options(DHTTransport.Tcp));
             await using var node = new MajDHTNode(nodeOptions);
             await Task.WhenAll(target.StartAsync(token), tcpOnly.StartAsync(token), node.StartAsync(token));
             var endpoint = new IPEndPoint(IPAddress.Loopback, transport == DHTTransport.Tcp ? target.LocalPeer.TcpPort() : target.LocalPeer.UdpPort());
@@ -108,7 +108,7 @@ namespace MajDHTNetwork.Tests
             closed.Start();
             var closedPort = ((IPEndPoint)closed.LocalEndpoint).Port;
             closed.Stop();
-            await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(Options(DHTTransport.Tcp));
             await Assert.ThrowsAnyAsync<InvalidOperationException>(() => node.AddPeerAsync(new IPEndPoint(IPAddress.Loopback, closedPort), null, token));
             await node.StartAsync(token);
             await Assert.ThrowsAnyAsync<ArgumentException>(() => node.AddPeerAsync(null!, null, token));
@@ -130,7 +130,7 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
             Assert.SkipUnless(Socket.OSSupportsIPv6, "The host does not support IPv6 sockets.");
-            var serverOptions = Options(transport, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var serverOptions = Options(transport);
             serverOptions.ListenAddresses = new List<IPAddress> { IPAddress.Loopback, IPAddress.IPv6Loopback };
             await using var server = new MajDHTNode(serverOptions);
             await server.StartAsync(token);
@@ -143,7 +143,7 @@ namespace MajDHTNetwork.Tests
             var record = await server.PublishAsync("dual-stack", source, cancellationToken: token);
             foreach (var endpoint in endpoints)
             {
-                var clientOptions = Options(transport, DHTCapabilities.Download);
+                var clientOptions = Options(transport);
                 clientOptions.ListenAddresses = new List<IPAddress> { endpoint.Address };
                 var port = transport == DHTTransport.Tcp ? endpoint.TcpPort : endpoint.UdpPort;
                 clientOptions.BootstrapEndpoints = new List<IPEndPoint> { new IPEndPoint(endpoint.Address, port) };

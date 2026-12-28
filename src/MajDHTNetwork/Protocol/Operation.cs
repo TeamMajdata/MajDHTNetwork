@@ -14,13 +14,11 @@ namespace MajDHTNetwork.Protocol
         /// <summary>Returns an authenticated content block.</summary>
         Block = 4,
         // The value 5 is unassigned; envelopes that carry it are rejected.
-        /// <summary>Registers observed endpoints, coordinates an authenticated introduction or arranges a dial-back.</summary>
+        /// <summary>Registers observed endpoints or coordinates an authenticated introduction.</summary>
         Traversal = 6,
         /// <summary>Confirms an introduced direct path.</summary>
         Punch = 7,
         /// <summary>Learns an unknown endpoint's signed contact; the request is signed but not encrypted.</summary>
-        Hello = 8,
-        /// <summary>Delivers an independent dial-back that proves an observed endpoint is reachable.</summary>
-        Probe = 9
+        Hello = 8
     }
 }

@@ -6,12 +6,12 @@ using System.Threading.Tasks;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Periodically renews the local contact, prunes the index, checks connectivity and starts reannouncements.</summary>
+    /// <summary>Periodically renews the local contact, prunes the index, restores connectivity and starts reannouncements.</summary>
     internal sealed class NodeMaintenance
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The signed records, provider claims and local content trees.</summary>
         private readonly ContentIndex _index;
@@ -19,8 +19,8 @@ namespace MajDHTNetwork.Node
         private readonly PeerDiscovery _discovery;
         /// <summary>The renewal of local announcements.</summary>
         private readonly RecordReannouncer _reannouncer;
-        /// <summary>The dial-back checks of this node's public reachability.</summary>
-        private readonly ReachabilityChecker _reachability;
+        /// <summary>The registrations with Traversal nodes.</summary>
+        private readonly AssistantClient _assistants;
         /// <summary>The maintenance loop task.</summary>
         private Task _maintenance = Task.CompletedTask;
         /// <summary>
@@ -33,20 +33,20 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
-        /// <param name="contact">The signed local contact and the evidence it is built from.</param>
+        /// <param name="contact">The signed local contact.</param>
         /// <param name="index">The signed records, provider claims and local content trees.</param>
         /// <param name="discovery">The bootstrap and iterative lookups.</param>
         /// <param name="reannouncer">The renewal of local announcements.</param>
-        /// <param name="reachability">The dial-back checks of this node's public reachability.</param>
+        /// <param name="assistants">The registrations with Traversal nodes.</param>
         internal NodeMaintenance(NodeContext context, LocalContactState contact, ContentIndex index, PeerDiscovery discovery,
-            RecordReannouncer reannouncer, ReachabilityChecker reachability)
+            RecordReannouncer reannouncer, AssistantClient assistants)
         {
             _context = context;
             _contact = contact;
             _index = index;
             _discovery = discovery;
             _reannouncer = reannouncer;
-            _reachability = reachability;
+            _assistants = assistants;
         }
 
         /// <summary>Starts the maintenance loop.</summary>
@@ -57,7 +57,7 @@ namespace MajDHTNetwork.Node
         }
 
         /// <summary>
-        /// Refreshes contact leases, retries bootstrap while isolated, schedules reachability checks and starts reannouncing
+        /// Refreshes contact leases, retries bootstrap while isolated, replaces lapsed Traversal nodes and starts reannouncing
         /// locally available content on a cancellable interval.
         /// </summary>
         /// <returns>Completion when the node stops and the last reannouncement pass has ended.</returns>
@@ -68,22 +68,17 @@ namespace MajDHTNetwork.Node
                 while (!_context.Lifetime.IsCancellationRequested)
                 {
                     await Task.Delay(_context.Options.MaintenanceInterval, _context.Lifetime).ConfigureAwait(false);
-                    bool checkReachability;
                     lock (_context.Gate)
                     {
                         _contact.RefreshLocalContactLocked();
                         _index.PruneLocked();
-                        checkReachability = _reachability.IsCheckDueLocked();
                     }
                     if (_context.Options.BootstrapEndpoints.Count != 0 && _discovery.IsIsolated())
                     {
                         await _discovery.BootstrapInBackgroundAsync().ConfigureAwait(false);
                     }
-                    if (checkReachability)
-                    {
-                        _reachability.TriggerReachabilityCheck();
-                    }
                     await _discovery.LookupAsync(0, _context.NodeId, _context.Lifetime).ConfigureAwait(false);
+                    await _assistants.ReplaceLapsedSessionsAsync(_context.Lifetime).ConfigureAwait(false);
                     // A pass can yield to publications for a long time, so it runs apart from this loop, which keeps renewing
                     // the contact and pruning on time; the next pass starts at the first interval after it ended.
                     if (_reannouncement.IsCompleted)

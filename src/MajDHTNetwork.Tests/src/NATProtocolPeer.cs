@@ -36,8 +36,7 @@ namespace MajDHTNetwork.Tests
         /// <param name="transport">The only transport to bind.</param>
         /// <param name="identity">An existing identity to reuse at a different observed endpoint, if required.</param>
         /// <param name="content">The original peer's content to retain across endpoint substitution, if required.</param>
-        /// <param name="endpointDependentMapping">Whether the signed contact claims an endpoint-dependent NAT mapping.</param>
-        internal NATProtocolPeer(DHTTransport transport, DHTIdentity? identity = null, byte[]? content = null, bool endpointDependentMapping = false)
+        internal NATProtocolPeer(DHTTransport transport, DHTIdentity? identity = null, byte[]? content = null)
         {
             Identity = identity ?? new DHTIdentity();
             Content = content == null ? new byte[] { 2, 4, 6, 8 } : (byte[])content.Clone();
@@ -55,8 +54,7 @@ namespace MajDHTNetwork.Tests
             };
             _transport = new SocketTransport(options.Snapshot(), HandleAsync, NullLogger.Instance);
             _transport.Bind();
-            var contact = DHTContact.Create(Identity, DHTCapabilities.Provide, DHTReachability.Unknown, endpointDependentMapping,
-                Array.Empty<DHTPeer>(), TimeSpan.FromHours(1));
+            var contact = DHTContact.Create(Identity);
             Peer = new DHTPeer(contact, new[] { new DHTEndpoint(IPAddress.Parse("127.0.0.2"), _transport.TcpPort, _transport.UdpPort) });
             _transport.Run();
         }

@@ -15,13 +15,13 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
         /// <summary>The answers to lookup, store and block requests.</summary>
         private readonly ContentService _content;
-        /// <summary>The Traversal role.</summary>
+        /// <summary>The introductions of registered peers.</summary>
         private readonly TraversalService _traversal;
         /// <summary>The replies retained to answer repeated requests.</summary>
         private readonly ReplayCache _replays;
@@ -30,7 +30,7 @@ namespace MajDHTNetwork.Node
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
         /// <param name="content">The answers to lookup, store and block requests.</param>
-        /// <param name="traversal">The Traversal role.</param>
+        /// <param name="traversal">The introductions of registered peers.</param>
         internal RequestDispatcher(PeerLink link, PeerDirectory peers, ContentService content, TraversalService traversal)
         {
             _context = link.Context;
@@ -111,17 +111,14 @@ namespace MajDHTNetwork.Node
                     await _content.DispatchBlockAsync(request, response, cancellationToken).ConfigureAwait(false);
                     return;
                 case Operation.Traversal:
-                    await _traversal.DispatchTraversalAsync(packet, request, transport, source, response, cancellationToken).ConfigureAwait(false);
+                    _traversal.DispatchTraversal(packet, request, transport, source, response);
                     return;
                 case Operation.Punch:
                     _traversal.DispatchPunch(packet, transport, source);
                     return;
                 case Operation.Hello:
-                    HelloMessage.ReadRequest(request);
-                    HelloMessage.WriteResponse(response, source);
-                    return;
-                case Operation.Probe:
-                    _traversal.DispatchProbe(packet, transport);
+                    // The answer needs no body: its envelope carries this node's signed contact.
+                    request.End();
                     return;
                 default:
                     throw new InvalidDataException("Unsupported operation.");

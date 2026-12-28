@@ -22,8 +22,8 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(provider.StartAsync(token), reader.StartAsync(token));
             await reader.JoinAsync(provider.LocalPeer, token);
             using var gated = new GatedStream(Crypto.Random(20000));
@@ -45,7 +45,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp));
             await provider.StartAsync(token);
             using var firstSource = new GatedStream(Crypto.Random(2000));
             using var secondSource = new GatedStream(Crypto.Random(2000));
@@ -86,13 +86,13 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             var messages = new List<string>();
-            var publisherOptions = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var publisherOptions = Options(DHTTransport.Tcp);
             publisherOptions.Logger = new CapturingLogger(messages);
             await using var publisher = new MajDHTNode(publisherOptions);
             var peers = new List<MajDHTNode>();
             for (var index = 0; index < 5; index++)
             {
-                peers.Add(new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download)));
+                peers.Add(new MajDHTNode(Options(DHTTransport.Tcp)));
             }
             try
             {
@@ -147,10 +147,10 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            var options = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var options = Options(DHTTransport.Tcp);
             options.RepublishInterval = TimeSpan.FromSeconds(1);
             await using var publisher = new MajDHTNode(options);
-            var peer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            var peer = new MajDHTNode(Options(DHTTransport.Tcp));
             DHTRecord record;
             try
             {

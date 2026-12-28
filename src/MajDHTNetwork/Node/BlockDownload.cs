@@ -132,7 +132,7 @@ namespace MajDHTNetwork.Node
                     OwnedMemory bytes;
                     try
                     {
-                        // The manifest, index and capability were validated once by DownloadAsync, whose lifetime this token links.
+                        // The manifest and index were validated once by DownloadAsync, whose lifetime this token links.
                         bytes = await _downloads.ReadBlockCoreAsync(_record, lease.Value.Provider.Peer, lease.Value.Index, token)
                             .ConfigureAwait(false);
                     }

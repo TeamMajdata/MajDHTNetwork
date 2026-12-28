@@ -17,7 +17,7 @@ namespace MajDHTNetwork.Node
         private readonly NodeContext _context;
         /// <summary>The owned socket listeners and exchange implementation.</summary>
         private readonly SocketTransport _transport;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;
@@ -38,7 +38,7 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Validates a Traversal node before this node asks it for assistance.</summary>
         /// <param name="assistant">The assisting peer.</param>
-        /// <exception cref="ArgumentException">The peer is absent, expired, local, lacks the Traversal capability or has no observed endpoint.</exception>
+        /// <exception cref="ArgumentException">The peer is absent, expired, local or has no observed endpoint.</exception>
         internal void ValidateAssistant(DHTPeer assistant)
         {
             if (assistant == null || !IsUsableAssistant(assistant))
@@ -104,11 +104,10 @@ namespace MajDHTNetwork.Node
         /// <param name="body">The operation arguments.</param>
         /// <param name="cancellationToken">The operation lifetime.</param>
         /// <returns>
-        /// The refreshed assistant contact, the decoded response body, which the caller releases by disposing it, and the assistant
-        /// endpoint that was used.
+        /// The refreshed assistant contact and the decoded response body, which the caller releases by disposing it.
         /// </returns>
         /// <exception cref="IOException">No common address family exists or the assistant rejected the request.</exception>
-        internal async Task<(DHTContact Peer, OwnedMemory Body, IPEndPoint Endpoint)> RequestAssistantAsync(DHTPeer assistant,
+        internal async Task<(DHTContact Peer, OwnedMemory Body)> RequestAssistantAsync(DHTPeer assistant,
             DHTTransport transport, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
         {
             if (assistant.IsExpired)
@@ -128,17 +127,16 @@ namespace MajDHTNetwork.Node
                 response.Dispose();
                 throw;
             }
-            return (response.Packet.Sender, PeerExchange.TakeResponseBody(response), endpoint);
+            return (response.Packet.Sender, PeerExchange.TakeResponseBody(response));
         }
 
         /// <summary>Checks whether a peer can assist this node as a Traversal node.</summary>
         /// <param name="assistant">The assisting peer.</param>
-        /// <returns>Whether the peer is unexpired, remote, advertises the Traversal capability and has an observed endpoint.</returns>
+        /// <returns>Whether the peer is unexpired, remote and has an observed endpoint.</returns>
         private bool IsUsableAssistant(DHTPeer assistant)
         {
             var isLiveRemote = !assistant.IsExpired && assistant.NodeId != _context.NodeId;
-            var hasCapability = (assistant.Capabilities & DHTCapabilities.Traversal) != 0;
-            return isLiveRemote && hasCapability && assistant.Endpoints.Count != 0;
+            return isLiveRemote && assistant.Endpoints.Count != 0;
         }
 
         /// <summary>Checks whether this node listens on a transport in any address family.</summary>

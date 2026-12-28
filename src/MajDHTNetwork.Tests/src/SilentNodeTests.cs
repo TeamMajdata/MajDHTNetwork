@@ -35,7 +35,7 @@ namespace MajDHTNetwork.Tests
                 var silent = new List<DHTPeer>();
                 for (var index = 0; index < 5; index++)
                 {
-                    var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, silentPort.Tcp, silentPort.Udp, DHTCapabilities.Download);
+                    var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, silentPort.Tcp, silentPort.Udp);
                     silent.Add(peer);
                     routing.Observe(peer.Contact, peer.Endpoints[0]);
                 }

@@ -85,8 +85,8 @@ namespace MajDHTNetwork.Tests
             var block = Crypto.Random(32768);
             var sender = new DHTIdentity();
             var recipient = new DHTIdentity();
-            var source = DHTPeer.Create(sender, IPAddress.Loopback, 20000, 0, DHTCapabilities.Download);
-            var target = DHTPeer.Create(recipient, IPAddress.Loopback, 20001, 0, DHTCapabilities.Download);
+            var source = DHTPeer.Create(sender, IPAddress.Loopback, 20000, 0);
+            var target = DHTPeer.Create(recipient, IPAddress.Loopback, 20001, 0);
             var packet = new Packet(source, Crypto.Random(16), (byte)Operation.Ping, block);
             Measure("Encrypted 32 KiB packet round trip", () => Packet.Open(recipient, packet.Seal(sender, target)), 100, 60000, 700807);
         }
@@ -102,8 +102,8 @@ namespace MajDHTNetwork.Tests
             var body = Crypto.Random(64);
             var sender = new DHTIdentity();
             var recipient = new DHTIdentity();
-            var source = DHTPeer.Create(sender, IPAddress.Loopback, 20002, 0, DHTCapabilities.Download);
-            var target = DHTPeer.Create(recipient, IPAddress.Loopback, 20003, 0, DHTCapabilities.Download);
+            var source = DHTPeer.Create(sender, IPAddress.Loopback, 20002, 0);
+            var target = DHTPeer.Create(recipient, IPAddress.Loopback, 20003, 0);
             var packet = new Packet(source, Crypto.Random(16), (byte)Operation.Find, body);
             Measure("Encrypted 64-byte packet round trip", () => Packet.Open(recipient, packet.Seal(sender, target)), 1000, 16000);
         }
@@ -144,9 +144,9 @@ namespace MajDHTNetwork.Tests
             const int BlockCount = 64;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            var providerOptions = TestSupport.Options(transport, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var providerOptions = TestSupport.Options(transport);
             providerOptions.BlockSize = 32768;
-            var downloaderOptions = TestSupport.Options(transport, DHTCapabilities.Download);
+            var downloaderOptions = TestSupport.Options(transport);
             downloaderOptions.BlockSize = 32768;
             await using var provider = new MajDHTNode(providerOptions);
             await using var downloader = new MajDHTNode(downloaderOptions);

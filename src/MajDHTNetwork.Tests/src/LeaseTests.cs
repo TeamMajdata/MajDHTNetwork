@@ -24,15 +24,15 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             var identity = new DHTIdentity();
-            var publisher = DHTPeer.Create(identity, IPAddress.Loopback, 1, 0, DHTCapabilities.Provide);
-            await using var replica = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            var publisher = DHTPeer.Create(identity, IPAddress.Loopback, 1, 0);
+            await using var replica = new MajDHTNode(Options(DHTTransport.Tcp));
             await replica.StartAsync(token);
             var content = new byte[] { 1 };
             var hash = Crypto.Hex(Crypto.Hash(content));
             var root = Crypto.Hex(MerkleTree.Leaf(content));
             var old = DHTRecord.Create(identity, "rollback-lease", hash, root, 1, 1024, 1, DateTimeOffset.UtcNow.AddHours(1));
             var current = DHTRecord.Create(identity, "rollback-lease", hash, root, 1, 1024, 2, DateTimeOffset.UtcNow.AddSeconds(2));
-            await using var raw = new SocketTransport(Options(DHTTransport.Tcp, DHTCapabilities.Download).Snapshot(), (bytes, ct) => Task.FromResult(bytes), NullLogger.Instance);
+            await using var raw = new SocketTransport(Options(DHTTransport.Tcp).Snapshot(), (bytes, ct) => Task.FromResult(bytes), NullLogger.Instance);
             foreach (var record in new[] { old, current })
             {
                 using var body = new Wire();

@@ -14,12 +14,10 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;
-        /// <summary>The registrations other nodes hold with this node.</summary>
-        private readonly HostedRegistry _hosted;
         /// <summary>The sliding-window quotas of work done on behalf of peers.</summary>
         private readonly ProbeQuota _quota;
         /// <summary>The caller-supplied or default routing table.</summary>
@@ -35,15 +33,13 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Creates a directory over a routing table that is already bound to the node.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
-        /// <param name="hosted">The registrations other nodes hold with this node.</param>
         /// <param name="quota">The sliding-window quotas of work done on behalf of peers.</param>
         /// <param name="routing">The caller-supplied or default routing table.</param>
-        internal PeerDirectory(PeerLink link, HostedRegistry hosted, ProbeQuota quota, IDHTRoutingTable routing)
+        internal PeerDirectory(PeerLink link, ProbeQuota quota, IDHTRoutingTable routing)
         {
             _context = link.Context;
             _contact = link.Contact;
             _exchange = link.Exchange;
-            _hosted = hosted;
             _quota = quota;
             _routing = routing;
         }
@@ -51,7 +47,7 @@ namespace MajDHTNetwork.Node
         /// <summary>Queries the routing table and discards entries that must never be used as lookup hops.</summary>
         /// <param name="routingId">The lowercase SHA-256 target identifier.</param>
         /// <param name="count">The maximum number of peers.</param>
-        /// <returns>Distinct live non-private remote peers in the table's order, each at the endpoints observed for it.</returns>
+        /// <returns>Distinct live remote peers in the table's order, each at the endpoints observed for it.</returns>
         internal List<DHTPeer> RoutedPeers(string routingId, int count)
         {
             var result = new List<DHTPeer>();
@@ -66,7 +62,7 @@ namespace MajDHTNetwork.Node
                 {
                     continue;
                 }
-                var isUnusable = peer.IsExpired || peer.NodeId == _context.NodeId || peer.Reachability == DHTReachability.Private;
+                var isUnusable = peer.IsExpired || peer.NodeId == _context.NodeId;
                 if (isUnusable || !seen.Add(peer.NodeId))
                 {
                     continue;
@@ -76,26 +72,30 @@ namespace MajDHTNetwork.Node
             return result;
         }
 
-        /// <summary>Offers an authenticated contact to the routing table unless it can only be reached by hole punching.</summary>
+        /// <summary>Finds a node in the routing table.</summary>
+        /// <param name="nodeId">The node identifier.</param>
+        /// <returns>The live node at the endpoints observed for it, or null.</returns>
+        internal DHTPeer? FindRouted(string nodeId)
+        {
+            foreach (var routed in RoutedPeers(nodeId, 1))
+            {
+                if (routed.NodeId == nodeId)
+                {
+                    return routed;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Offers an authenticated contact to the routing table.</summary>
         /// <param name="contact">The authenticated contact.</param>
         /// <param name="observed">
         /// The endpoint this node exchanged an authenticated packet with, or null to refresh a known contact only, such as after a
         /// response over a punched route or a hosted registration.
         /// </param>
-        /// <remarks>
-        /// Private nodes participate as clients: they are never returned as lookup hops, and a node that becomes private
-        /// is removed together with its earlier contact.
-        /// </remarks>
         internal void ObservePeer(DHTContact contact, DHTEndpoint? observed)
         {
-            if (contact.Reachability == DHTReachability.Private)
-            {
-                _routing.Remove(contact.NodeId);
-            }
-            else
-            {
-                _routing.Observe(contact, observed);
-            }
+            _routing.Observe(contact, observed);
         }
 
         /// <summary>
@@ -107,24 +107,14 @@ namespace MajDHTNetwork.Node
         /// <param name="transport">The receiving transport.</param>
         /// <param name="source">The observed source endpoint.</param>
         /// <remarks>
-        /// Nodes send from their listening ports, so an honest directly reachable node answers a Ping at the endpoint its
-        /// request came from, and a known node that restarted on another port or behind a new NAT mapping is learned at its
-        /// new source as soon as it sends a request. A sender with unknown reachability that holds a traversal registration
-        /// with this node asked for NAT assistance, so its source stays unverified until a dial-back makes its contact public.
+        /// Nodes send from their listening ports, so an honest node answers a Ping at the endpoint its request came from, and a
+        /// known node that restarted on another port or behind a new NAT mapping is learned at its new source as soon as it
+        /// sends a request. Whether other nodes reach it there as well only shows when they try.
         /// </remarks>
         internal void AdmitInbound(DHTContact sender, DHTTransport transport, IPEndPoint source)
         {
-            if (sender.Reachability == DHTReachability.Private)
-            {
-                _routing.Remove(sender.NodeId);
-                return;
-            }
             _routing.Observe(sender, null);
-            if (sender.Reachability == DHTReachability.Unknown && _hosted.HoldsRegistration(sender.NodeId))
-            {
-                return;
-            }
-            if (IsRoutedAt(sender.NodeId, transport, source))
+            if (FindRouted(sender.NodeId)?.WasObservedAt(transport, source) == true)
             {
                 return;
             }
@@ -144,23 +134,6 @@ namespace MajDHTNetwork.Node
         internal List<Task> VerificationWorkLocked()
         {
             return new List<Task>(_verificationWork);
-        }
-
-        /// <summary>Checks whether the routing table already holds a node at a socket endpoint it observed itself.</summary>
-        /// <param name="nodeId">The node identifier.</param>
-        /// <param name="transport">The transport of the endpoint.</param>
-        /// <param name="endpoint">The socket endpoint.</param>
-        /// <returns>Whether the node is routed and was observed at that endpoint over that transport.</returns>
-        private bool IsRoutedAt(string nodeId, DHTTransport transport, IPEndPoint endpoint)
-        {
-            foreach (var routed in _routing.Closest(nodeId, 1) ?? Array.Empty<DHTPeer>())
-            {
-                if (routed?.NodeId == nodeId)
-                {
-                    return routed.WasObservedAt(transport, endpoint);
-                }
-            }
-            return false;
         }
 
         /// <summary>

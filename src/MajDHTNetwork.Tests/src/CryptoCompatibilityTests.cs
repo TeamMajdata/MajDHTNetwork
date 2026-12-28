@@ -16,7 +16,7 @@ namespace MajDHTNetwork.Tests
 {
     /// <summary>
     /// Proves that the allocation-free cryptographic paths produce exactly the bytes of the provider-object paths they replaced,
-    /// so nodes running the previous implementation interoperate with this one.
+    /// so nodes running the reference implementation interoperate with this one.
     /// </summary>
     public sealed class CryptoCompatibilityTests
     {
@@ -78,12 +78,12 @@ namespace MajDHTNetwork.Tests
         }
 
         /// <summary>
-        /// Opens envelopes sealed by the previous implementation and lets it open envelopes sealed now, for every payload
+        /// Opens envelopes sealed by the reference implementation and lets it open envelopes sealed now, for every payload
         /// residue of the cipher's 64-byte block and for a full block, so in-place decryption and the single-buffer signing
         /// layout are verified against an independent out-of-place reference.
         /// </summary>
         [Fact]
-        public void EnvelopesInteroperateWithThePreviousImplementationAcrossPayloadSizes()
+        public void EnvelopesInteroperateWithTheReferenceImplementationAcrossPayloadSizes()
         {
             var senderIdentity = new DHTIdentity();
             var recipientIdentity = new DHTIdentity();
@@ -103,7 +103,7 @@ namespace MajDHTNetwork.Tests
                 var legacy = LegacyOpen(recipientIdentity, modern);
                 Assert.True(legacy.Body.AsSpan().SequenceEqual(body) && legacy.RequestId.AsSpan().SequenceEqual(requestId)
                     && legacy.Kind == (byte)Operation.Block && legacy.Sender.NodeId == sender.NodeId,
-                    "The previous implementation must open a modern envelope of " + size + " bytes.");
+                    "The reference implementation must open a modern envelope of " + size + " bytes.");
                 var sealedByLegacy = LegacySeal(sender, requestId, (byte)Operation.Block, body, senderIdentity, recipient);
                 var opened = Packet.Open(recipientIdentity, sealedByLegacy);
                 Assert.True(opened.Body.Span.SequenceEqual(body) && opened.RequestId.Span.SequenceEqual(requestId)
@@ -131,7 +131,7 @@ namespace MajDHTNetwork.Tests
         public async Task ContactCacheReusesVerifiedContactsUntilTheyExpire()
         {
             var identity = new DHTIdentity();
-            var shortLived = DHTContact.Create(identity, DHTCapabilities.Download, DHTReachability.Public, false, Array.Empty<DHTPeer>(),
+            var shortLived = DHTContact.Create(identity, Array.Empty<DHTTraversalNode>(),
                 TimeSpan.FromSeconds(1));
             var encoded = shortLived.Encoded.ToArray();
             var first = DHTContact.Parse(encoded);
@@ -194,10 +194,10 @@ namespace MajDHTNetwork.Tests
         /// <returns>The verified contact.</returns>
         private static DHTPeer Peer(DHTIdentity identity, int port)
         {
-            return DHTPeer.Create(identity, IPAddress.Loopback, port, port, DHTCapabilities.Download | DHTCapabilities.Provide);
+            return DHTPeer.Create(identity, IPAddress.Loopback, port, port);
         }
 
-        /// <summary>Seals a packet exactly as the previous implementation did, with provider key objects and separate buffers.</summary>
+        /// <summary>Seals a packet exactly as the reference implementation did, with provider key objects and separate buffers.</summary>
         /// <param name="sender">The sender contact.</param>
         /// <param name="requestId">The correlation identifier.</param>
         /// <param name="kind">The operation.</param>
@@ -210,7 +210,7 @@ namespace MajDHTNetwork.Tests
             var ephemeral = new X25519PrivateKeyParameters(Crypto.Random(32), 0);
             var nonce = Crypto.Random(12);
             using var header = new Wire();
-            header.PutText("MajDHT/1/envelope");
+            header.PutText("MajDHT/2/envelope");
             header.PutByte(kind);
             header.PutText(recipient.NodeId);
             header.Put(ephemeral.GeneratePublicKey().GetEncoded());
@@ -233,7 +233,7 @@ namespace MajDHTNetwork.Tests
             return outer.ToArray();
         }
 
-        /// <summary>Opens an envelope exactly as the previous implementation did, decrypting into a separate buffer.</summary>
+        /// <summary>Opens an envelope exactly as the reference implementation did, decrypting into a separate buffer.</summary>
         /// <param name="identity">The receiving identity.</param>
         /// <param name="encoded">The envelope, which is not modified.</param>
         /// <returns>The authenticated fields.</returns>
@@ -244,7 +244,7 @@ namespace MajDHTNetwork.Tests
             var cipherText = outer.Bytes(Wire.MaxPacket);
             outer.End();
             using var reader = new Wire(header);
-            Assert.Equal("MajDHT/1/envelope", reader.Text(32));
+            Assert.Equal("MajDHT/2/envelope", reader.Text(32));
             var kind = reader.Byte();
             Assert.Equal(identity.NodeId, reader.Text(64));
             var publicKey = reader.Bytes(32).ToArray();
@@ -268,7 +268,7 @@ namespace MajDHTNetwork.Tests
             return (sender, requestId, kind, body);
         }
 
-        /// <summary>Derives the envelope key with the provider's agreement and HKDF objects, as the previous implementation did.</summary>
+        /// <summary>Derives the envelope key with the provider's agreement and HKDF objects, as the reference implementation did.</summary>
         /// <param name="secret">The local private key object.</param>
         /// <param name="remote">The remote public key.</param>
         /// <param name="header">The authenticated header.</param>
@@ -278,13 +278,13 @@ namespace MajDHTNetwork.Tests
             var shared = new byte[32];
             secret.GenerateSecret(new X25519PublicKeyParameters(remote, 0), shared, 0);
             var generator = new HkdfBytesGenerator(new Sha256Digest());
-            generator.Init(new HkdfParameters(shared, Crypto.Hash(header), Encoding.ASCII.GetBytes("MajDHT/1/envelope")));
+            generator.Init(new HkdfParameters(shared, Crypto.Hash(header), Encoding.ASCII.GetBytes("MajDHT/2/envelope")));
             var key = new byte[32];
             generator.GenerateBytes(key, 0, key.Length);
             return key;
         }
 
-        /// <summary>Transforms a message out of place with a fresh provider cipher, as the previous implementation did.</summary>
+        /// <summary>Transforms a message out of place with a fresh provider cipher, as the reference implementation did.</summary>
         /// <param name="encrypt">Whether to encrypt.</param>
         /// <param name="key">The symmetric key.</param>
         /// <param name="nonce">The nonce.</param>

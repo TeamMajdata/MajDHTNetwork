@@ -16,7 +16,7 @@ namespace MajDHTNetwork.Tests
 {
     /// <summary>
     /// Regressions for the Sybil mitigations: identity proof of work, verified routing admission, per-network routing and
-    /// provider limits, randomized helper selection and disjoint-path lookups.
+    /// provider limits and disjoint-path lookups.
     /// </summary>
     [Trait("Category", "Security")]
     public sealed class SybilResistanceTests
@@ -29,20 +29,20 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             const int bits = 4;
-            var options = Options(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = Options(DHTTransport.Tcp);
             options.IdentityWorkBits = bits;
             await using var node = new MajDHTNode(options);
             await node.StartAsync(token);
             Assert.True(node.LocalPeer.IdentityWork >= bits, "A node must create an identity reaching its configured work.");
             Assert.ThrowsAny<ArgumentException>(() => new MajDHTNode(options, CheapIdentity(bits)));
-            await using var cheap = new ScriptedPeer(IPAddress.Parse("127.0.0.6"), DHTCapabilities.Download, DHTReachability.Unknown,
+            await using var cheap = new ScriptedPeer(IPAddress.Parse("127.0.0.6"),
                 CheapIdentity(bits));
             await Assert.ThrowsAnyAsync<IOException>(() => cheap.SendAsync(node.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token));
-            await using var worthy = new ScriptedPeer(IPAddress.Parse("127.0.0.7"), DHTCapabilities.Download, DHTReachability.Unknown,
+            await using var worthy = new ScriptedPeer(IPAddress.Parse("127.0.0.7"),
                 DHTIdentity.Create(bits, token));
-            await using var referred = new ScriptedPeer(IPAddress.Parse("127.0.0.8"), DHTCapabilities.Download, DHTReachability.Unknown,
+            await using var referred = new ScriptedPeer(IPAddress.Parse("127.0.0.8"),
                 DHTIdentity.Create(bits, token));
-            await using var unproven = new ScriptedPeer(IPAddress.Parse("127.0.0.9"), DHTCapabilities.Download, DHTReachability.Unknown,
+            await using var unproven = new ScriptedPeer(IPAddress.Parse("127.0.0.9"),
                 CheapIdentity(bits));
             worthy.Script((packet, source) =>
                 packet.Kind == (byte)Operation.Find ? ((byte)0, FindReply(new[] { referred.Peer, unproven.Peer })) : ((byte)0, Array.Empty<byte>()));
@@ -65,7 +65,7 @@ namespace MajDHTNetwork.Tests
             var restored = new DHTIdentity(identity.ExportSeed());
             Assert.Equal(identity.NodeId, restored.NodeId);
             Assert.Equal(identity.IdentityWork, restored.IdentityWork);
-            var contact = DHTPeer.Create(restored, IPAddress.Loopback, 1000, 0, DHTCapabilities.Download);
+            var contact = DHTPeer.Create(restored, IPAddress.Loopback, 1000, 0);
             Assert.Equal(identity.IdentityWork, new DHTContact(contact.Contact.Encoded.ToArray()).IdentityWork);
             Assert.ThrowsAny<ArgumentOutOfRangeException>(() => DHTIdentity.Create(21, TestContext.Current.CancellationToken));
             Assert.ThrowsAny<ArgumentException>(() => new DHTNodeOptions { IdentityWorkBits = 21 }.Snapshot());
@@ -82,7 +82,7 @@ namespace MajDHTNetwork.Tests
             var lan = Observe(table, 5, index => "192.168.1." + (index + 1));
             // Distinct /48 networks inside one IPv6 /32 allocation still count as one operator network.
             var allocation = Observe(table, 6, index => "2001:db8:" + (index + 1).ToString("x") + "::1");
-            var unverified = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("198.18.0.1"), 1000, 0, DHTCapabilities.Download);
+            var unverified = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("198.18.0.1"), 1000, 0);
             table.Observe(unverified.Contact, null);
             var routed = table.Closest(NodeHash(), 1000);
             Assert.InRange(CountIn(routed, sybils), 1, 3);
@@ -103,7 +103,7 @@ namespace MajDHTNetwork.Tests
             var claims = new Dictionary<string, ProviderClaim>();
             for (var index = 0; index < ContentIndex.MaxProvidersPerNetwork; index++)
             {
-                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("203.0.113." + (index + 1)), 1000, 0, DHTCapabilities.Provide);
+                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse("203.0.113." + (index + 1)), 1000, 0);
                 claims[peer.NodeId] = new ProviderClaim(peer, IPAddress.Parse("203.0.113." + (index + 1)));
             }
             Assert.False(ContentIndex.HasProviderRoom(claims, IPAddress.Parse("203.0.113.200")));
@@ -122,9 +122,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(Options(DHTTransport.Tcp));
             await node.StartAsync(token);
-            await using var honest = new ScriptedPeer(IPAddress.Parse("127.0.0.6"), DHTCapabilities.Download, DHTReachability.Unknown);
+            await using var honest = new ScriptedPeer(IPAddress.Parse("127.0.0.6"));
             Assert.Equal(0, (await honest.SendAsync(node.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token)).Status);
             await WaitUntilAsync(() => Contains(node.KnownPeers, honest.Peer.NodeId), token);
             var admitted = node.KnownPeers[0];
@@ -138,7 +138,7 @@ namespace MajDHTNetwork.Tests
                 var forged = new HashSet<string>();
                 for (var index = 0; index < 20; index++)
                 {
-                    var forger = new ScriptedPeer(IPAddress.Parse("127.0.0.7"), DHTCapabilities.Download, DHTReachability.Unknown);
+                    var forger = new ScriptedPeer(IPAddress.Parse("127.0.0.7"));
                     forgers.Add(forger);
                     var identity = new DHTIdentity();
                     forged.Add(identity.NodeId);
@@ -172,12 +172,12 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(Options(DHTTransport.Tcp));
             await node.StartAsync(token);
             var address = IPAddress.Parse("127.0.0.6");
             IPEndPoint original;
             DHTIdentity identity;
-            await using (var honest = new ScriptedPeer(address, DHTCapabilities.Download, DHTReachability.Unknown))
+            await using (var honest = new ScriptedPeer(address))
             {
                 original = honest.Endpoint;
                 identity = honest.Identity;
@@ -185,13 +185,13 @@ namespace MajDHTNetwork.Tests
                 await WaitUntilAsync(() => Contains(node.KnownPeers, identity.NodeId), token);
             }
             // The same node restarts on another port of the same address and answers the verification Ping there.
-            await using var moved = new ScriptedPeer(address, DHTCapabilities.Download, DHTReachability.Unknown, identity);
+            await using var moved = new ScriptedPeer(address, identity);
             Assert.Equal(0, (await moved.SendAsync(node.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token)).Status);
             await WaitUntilAsync(() => RoutedAt(node, identity.NodeId, moved.Endpoint), token);
             Assert.True(moved.Received(Operation.Ping) > 0, "The moved sender must be verified at its new source.");
             Assert.False(RoutedAt(node, identity.NodeId, original), "A port replaced at the same address must not linger.");
             // A source that does not answer the verification Ping under the routed identity never replaces the admitted one.
-            await using var silent = new ScriptedPeer(address, DHTCapabilities.Download, DHTReachability.Unknown, identity);
+            await using var silent = new ScriptedPeer(address, identity);
             silent.Script((packet, source) => ((byte)1, Array.Empty<byte>()));
             Assert.Equal(0, (await silent.SendAsync(node.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token)).Status);
             await WaitUntilAsync(() => silent.Received(Operation.Ping) > 0, token);
@@ -217,37 +217,6 @@ namespace MajDHTNetwork.Tests
             return false;
         }
 
-        /// <summary>Draws at most one dial-back helper per network, so one network cannot supply every helper.</summary>
-        /// <returns>Completion after three dial-back requests.</returns>
-        [Fact]
-        public async Task DialBackHelpersAreDrawnOncePerNetwork()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var token = deadline.Token;
-            var relayOptions = Options(DHTTransport.Tcp, DHTCapabilities.Traversal);
-            relayOptions.ListenAddresses = new List<IPAddress> { IPAddress.Loopback };
-            relayOptions.PubliclyReachable = true;
-            await using var relay = new MajDHTNode(relayOptions);
-            await relay.StartAsync(token);
-            await using var first = new ScriptedPeer(IPAddress.Parse("127.0.0.3"), DHTCapabilities.Traversal);
-            await using var second = new ScriptedPeer(IPAddress.Parse("127.0.0.3"), DHTCapabilities.Traversal);
-            await using var third = new ScriptedPeer(IPAddress.Parse("127.0.0.4"), DHTCapabilities.Traversal);
-            foreach (var helper in new[] { first, second, third })
-            {
-                helper.Script((packet, source) => packet.Kind == (byte)Operation.Traversal ? ((byte)1, Array.Empty<byte>()) : ((byte)0, Array.Empty<byte>()));
-                Assert.Equal(0, (await helper.SendAsync(relay.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token)).Status);
-            }
-            await WaitUntilAsync(() => relay.KnownPeers.Count >= 3, token);
-            await using var requester = new ScriptedPeer(IPAddress.Parse("127.0.0.2"), DHTCapabilities.Download, DHTReachability.Unknown);
-            var request = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0 };
-            for (var attempt = 0; attempt < 3; attempt++)
-            {
-                Assert.Equal(1, (await requester.SendAsync(relay.LocalPeer, Operation.Traversal, request, token)).Status);
-            }
-            Assert.Equal(3, first.Received(Operation.Traversal) + second.Received(Operation.Traversal));
-            Assert.Equal(3, third.Received(Operation.Traversal));
-        }
-
         /// <summary>
         /// A Sybil node answers lookups with many unreachable referrals closer to the target than the honest holder; a single
         /// path spends its budget on them, while a disjoint honest path still reaches the record.
@@ -262,16 +231,16 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var gateway = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
-            await using var holder = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var gateway = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var holder = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(gateway.StartAsync(token), holder.StartAsync(token));
             using var source = new MemoryStream(Crypto.Random(512));
             var record = await holder.PublishAsync("sybil/target", source, cancellationToken: token);
             await holder.JoinAsync(gateway.LocalPeer, token);
             var fakes = CloserContacts(record.Key.RoutingId, holder.NodeId, 16, ClosedPort());
-            await using var sybil = new ScriptedPeer(IPAddress.Parse("127.0.0.5"), DHTCapabilities.Download, DHTReachability.Unknown);
+            await using var sybil = new ScriptedPeer(IPAddress.Parse("127.0.0.5"));
             sybil.Script((packet, origin) => packet.Kind == (byte)Operation.Find ? ((byte)0, FindReply(fakes)) : ((byte)0, Array.Empty<byte>()));
-            var clientOptions = Options(DHTTransport.Tcp, DHTCapabilities.Download);
+            var clientOptions = Options(DHTTransport.Tcp);
             clientOptions.MaxLookupQueries = 16;
             clientOptions.DisjointLookupPaths = paths;
             var table = new AllowListRoutingTable(sybil.Peer.NodeId, gateway.NodeId);
@@ -330,7 +299,7 @@ namespace MajDHTNetwork.Tests
                 var identity = new DHTIdentity();
                 if (Closer(Crypto.ParseHash(identity.NodeId), referenceBytes, targetBytes))
                 {
-                    result.Add(DHTPeer.Create(identity, IPAddress.Parse("127.0.0.9"), port, 0, DHTCapabilities.Download));
+                    result.Add(DHTPeer.Create(identity, IPAddress.Parse("127.0.0.9"), port, 0));
                 }
             }
             return result;
@@ -376,7 +345,7 @@ namespace MajDHTNetwork.Tests
             var result = new HashSet<string>();
             for (var index = 0; index < count; index++)
             {
-                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse(address(index)), 1000, 0, DHTCapabilities.Download);
+                var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Parse(address(index)), 1000, 0);
                 table.Observe(peer.Contact, peer.Endpoints[0]);
                 result.Add(peer.NodeId);
             }
@@ -453,11 +422,6 @@ namespace MajDHTNetwork.Tests
 
             /// <inheritdoc />
             public void ReportFailure(string nodeId)
-            {
-            }
-
-            /// <inheritdoc />
-            public void Remove(string nodeId)
             {
             }
 

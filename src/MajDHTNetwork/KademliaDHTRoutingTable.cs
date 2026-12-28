@@ -249,36 +249,6 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Removes a peer using stack-based identifier parsing.</summary>
-        /// <param name="nodeId">The canonical peer ID.</param>
-        /// <exception cref="InvalidOperationException">The table has not been initialized.</exception>
-        public void Remove(string nodeId)
-        {
-            Span<byte> id = stackalloc byte[32];
-            Crypto.ParseHash(nodeId, id);
-            var index = Bucket(id);
-            if (index < 0)
-            {
-                return;
-            }
-            lock (_gate)
-            {
-                var bucket = _buckets[index];
-                if (bucket == null)
-                {
-                    return;
-                }
-                for (var i = bucket.Count - 1; i >= 0; i--)
-                {
-                    if (bucket[i].Contact.NodeId == nodeId)
-                    {
-                        bucket.RemoveAt(i);
-                        _count--;
-                    }
-                }
-            }
-        }
-
         /// <summary>Returns the nearest live peers using pooled sorting storage.</summary>
         /// <param name="routingId">The canonical target ID.</param>
         /// <param name="count">The maximum results.</param>

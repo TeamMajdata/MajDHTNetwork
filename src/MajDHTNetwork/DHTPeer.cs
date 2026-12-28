@@ -27,14 +27,8 @@ namespace MajDHTNetwork
         public string NodeId => Contact.NodeId;
         /// <summary>Gets the cached node digest without allocation.</summary>
         public ReadOnlySpan<byte> NodeHash => Contact.NodeHash;
-        /// <summary>Gets the advertised and signed node capabilities.</summary>
-        public DHTCapabilities Capabilities => Contact.Capabilities;
-        /// <summary>Gets how other nodes can reach this node.</summary>
-        public DHTReachability Reachability => Contact.Reachability;
-        /// <summary>Gets whether the owner observed an endpoint-dependent NAT mapping.</summary>
-        public bool HasEndpointDependentMapping => Contact.HasEndpointDependentMapping;
         /// <summary>Gets the Traversal nodes hinted by the contact.</summary>
-        public IReadOnlyList<DHTPeer> Hints => Contact.Hints;
+        public IReadOnlyList<DHTTraversalNode> Hints => Contact.Hints;
         /// <summary>Gets the owner's strictly increasing issue sequence.</summary>
         public long Sequence => Contact.Sequence;
         /// <summary>Gets the expiry of the contact.</summary>
@@ -88,19 +82,18 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Signs a contact with unknown reachability and pairs it with the endpoint the caller knows the node listens at, for a
+        /// Signs a contact without hints and pairs it with the endpoint the caller knows the node listens at, for a
         /// contact handed to another node out of band, such as a test fixture or an application's own channel.
         /// </summary>
         /// <param name="identity">The contact owner.</param>
         /// <param name="address">The listening address.</param>
         /// <param name="tcpPort">The TCP port or zero.</param>
         /// <param name="udpPort">The UDP port or zero.</param>
-        /// <param name="capabilities">The permitted node services.</param>
         /// <returns>The peer with that one endpoint.</returns>
         /// <exception cref="ArgumentException">The address or ports are invalid.</exception>
-        public static DHTPeer Create(DHTIdentity identity, IPAddress address, int tcpPort, int udpPort, DHTCapabilities capabilities)
+        public static DHTPeer Create(DHTIdentity identity, IPAddress address, int tcpPort, int udpPort)
         {
-            return new DHTPeer(DHTContact.Create(identity, capabilities), new[] { new DHTEndpoint(address, tcpPort, udpPort) });
+            return new DHTPeer(DHTContact.Create(identity), new[] { new DHTEndpoint(address, tcpPort, udpPort) });
         }
 
         /// <summary>Gets a copy of this peer with another contact of the same node, keeping the observed endpoints.</summary>

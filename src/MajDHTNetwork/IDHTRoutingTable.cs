@@ -11,9 +11,8 @@ namespace MajDHTNetwork
     /// request handlers and background work.
     /// </summary>
     /// <remarks>
-    /// The node only passes contacts whose signature it verified and never passes private contacts. It still validates every
-    /// returned peer, discarding expired, private, duplicate and local entries, so an implementation cannot make the node
-    /// advertise unusable referrals. Members should return quickly and must not perform network I/O.
+    /// The node only passes contacts whose signature it verified. It still validates every returned peer, discarding expired,
+    /// duplicate and local entries. Members should return quickly and must not perform network I/O.
     /// </remarks>
     public interface IDHTRoutingTable
     {
@@ -27,7 +26,7 @@ namespace MajDHTNetwork
         /// Records an authenticated contact; a higher sequence supersedes a known contact. A new contact may only be admitted
         /// when <paramref name="observed"/> is supplied; otherwise the call only refreshes a contact already present.
         /// </summary>
-        /// <param name="contact">The authenticated, non-private contact.</param>
+        /// <param name="contact">The authenticated contact.</param>
         /// <param name="observed">
         /// The endpoint at which the node itself exchanged an authenticated packet with the contact: the source of an inbound
         /// request answered by a direct Ping, or the destination that answered a request. It is merged into the contact's known
@@ -43,10 +42,6 @@ namespace MajDHTNetwork
         /// </summary>
         /// <param name="nodeId">The node identifier.</param>
         void ReportFailure(string nodeId);
-
-        /// <summary>Removes a node that became private.</summary>
-        /// <param name="nodeId">The node identifier.</param>
-        void Remove(string nodeId);
 
         /// <summary>Returns live peers nearest a routing identifier, nearest first, each at the endpoints observed for it.</summary>
         /// <param name="routingId">The lowercase SHA-256 target identifier.</param>

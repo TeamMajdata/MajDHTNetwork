@@ -39,7 +39,7 @@ namespace MajDHTNetwork.Tests
             var token = deadline.Token;
             var maximumDeferral = (long)(TimeSpan.FromMinutes(45).TotalSeconds * Stopwatch.Frequency);
             await using var publisher = new MajDHTNode(ReannouncingOptions());
-            await using var peer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var peer = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), peer.StartAsync(token));
             // Published before joining, so no replica accepts it.
             using var lonelySource = new MemoryStream(Crypto.Random(100));
@@ -77,7 +77,7 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
             await using var publisher = new MajDHTNode(ReannouncingOptions());
-            await using var peer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var peer = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), peer.StartAsync(token));
             await publisher.JoinAsync(peer.LocalPeer, token);
             using var oldSource = new MemoryStream(Crypto.Random(100));
@@ -119,7 +119,7 @@ namespace MajDHTNetwork.Tests
             var options = ReannouncingOptions();
             options.MaintenanceInterval = TimeSpan.FromSeconds(1);
             await using var publisher = new MajDHTNode(options);
-            await using var peer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var peer = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(publisher.StartAsync(token), peer.StartAsync(token));
             await publisher.JoinAsync(peer.LocalPeer, token);
             using var source = new MemoryStream(Crypto.Random(100));
@@ -150,7 +150,7 @@ namespace MajDHTNetwork.Tests
         /// <returns>The publisher options.</returns>
         private static DHTNodeOptions ReannouncingOptions()
         {
-            var options = Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var options = Options(DHTTransport.Tcp);
             options.MaxConcurrentRequests = 64;
             options.MaintenanceInterval = TimeSpan.FromHours(1);
             options.RepublishInterval = TimeSpan.FromSeconds(1);

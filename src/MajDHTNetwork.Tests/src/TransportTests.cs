@@ -17,7 +17,7 @@ namespace MajDHTNetwork.Tests
     /// <summary>Exercises real transport fallback, option snapshots, IPv6 and UDP replay-cache retransmission.</summary>
     public sealed class TransportTests
     {
-        /// <summary>Keeps both listeners available and prevents download-only maintenance from advertising cached files.</summary>
+        /// <summary>Keeps both listeners available, falls back from TCP to UDP and provides downloaded content as well.</summary>
         /// <returns>Completion after the regression assertions and node cleanup.</returns>
         [Fact]
         public async Task DualListenersSnapshotOptionsAndFallBackFromTcpToUdp()
@@ -29,17 +29,15 @@ namespace MajDHTNetwork.Tests
             await using var server = new MajDHTNode(options, identity);
             options.TcpPort = null;
             options.UdpPort = null;
-            options.Capabilities = DHTCapabilities.Download;
             await server.StartAsync(token);
             Assert.True(server.LocalPeer.TcpPort() != 0 && server.LocalPeer.UdpPort() != 0, "The node must snapshot options and bind both listeners.");
             await using var client = new MajDHTNode(new DHTNodeOptions
             {
                 RequestTimeout = TimeSpan.FromMilliseconds(350),
-                Capabilities = DHTCapabilities.Download,
                 MaintenanceInterval = TimeSpan.FromSeconds(1)
             });
             await client.StartAsync(token);
-            var fallback = DHTPeer.Create(identity, IPAddress.Loopback, 1, server.LocalPeer.UdpPort(), DHTCapabilities.Provide);
+            var fallback = DHTPeer.Create(identity, IPAddress.Loopback, 1, server.LocalPeer.UdpPort());
             await client.JoinAsync(fallback, token);
             Assert.True(client.KnownPeers.Count == 1, "UDP must recover a failed TCP connection.");
             using var source = new MemoryStream(Encoding.UTF8.GetBytes("dual transport"));
@@ -49,8 +47,9 @@ namespace MajDHTNetwork.Tests
             Assert.True(destination.Length == record.Length, "Direct TCP must remain available after UDP fallback.");
             await Task.Delay(TimeSpan.FromSeconds(1.1), token);
             var providers = await client.FindProvidersAsync(record.FileHash, token);
-            Assert.True(providers.Count == 1 && providers[0].NodeId == server.NodeId,
-                "A download-only node must not advertise cached content during maintenance.");
+            Assert.Equal(2, providers.Count);
+            Assert.Contains(providers, provider => provider.NodeId == server.NodeId);
+            Assert.True(new List<DHTPeer>(providers).Exists(provider => provider.NodeId == client.NodeId), "A node that downloaded content must provide it as well.");
         }
 
         /// <summary>Transfers a published file over IPv6 loopback when the host supports IPv6 sockets.</summary>
@@ -81,13 +80,13 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             var identity = new DHTIdentity();
-            await using var server = new MajDHTNode(Options(DHTTransport.Udp, DHTCapabilities.Download), identity);
+            await using var server = new MajDHTNode(Options(DHTTransport.Udp), identity);
             await server.StartAsync(token);
             await using var proxy = new LossyUdpProxy(new IPEndPoint(server.LocalPeer.Address(), server.LocalPeer.UdpPort()));
-            var options = Options(DHTTransport.Udp, DHTCapabilities.Download);
+            var options = Options(DHTTransport.Udp);
             await using var client = new MajDHTNode(options);
             await client.StartAsync(token);
-            var invitation = DHTPeer.Create(identity, IPAddress.Loopback, 0, proxy.Port, DHTCapabilities.Download);
+            var invitation = DHTPeer.Create(identity, IPAddress.Loopback, 0, proxy.Port);
             await client.JoinAsync(invitation, token);
             Assert.True(proxy.Responses >= 2 && proxy.DuplicateReplyMatched, "UDP retry must receive the same cached ciphertext after response loss.");
         }

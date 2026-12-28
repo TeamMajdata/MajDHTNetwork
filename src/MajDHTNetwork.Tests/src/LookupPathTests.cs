@@ -128,7 +128,7 @@ namespace MajDHTNetwork.Tests
             var result = new List<DHTPeer>();
             for (var index = 0; index < count; index++)
             {
-                result.Add(DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 1000 + index, 0, DHTCapabilities.Download));
+                result.Add(DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 1000 + index, 0));
             }
             return result;
         }

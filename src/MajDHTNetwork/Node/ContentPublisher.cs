@@ -49,7 +49,6 @@ namespace MajDHTNetwork.Node
             {
                 throw new ArgumentException("A readable source stream is required.", nameof(source));
             }
-            _replicator.RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
             // A stale revision fails before the stream is read; the check is repeated when the signed record is registered.
             _index.ValidateRevision(name, revision);
@@ -85,7 +84,6 @@ namespace MajDHTNetwork.Node
             {
                 throw new ArgumentException("The leaves do not describe content of this length within the configured limits.", nameof(leaves));
             }
-            _replicator.RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
             _index.ValidateRevision(name, revision);
             var tree = new MerkleTree(leaves.Span);
@@ -104,7 +102,6 @@ namespace MajDHTNetwork.Node
             {
                 throw new ArgumentNullException(nameof(content));
             }
-            _replicator.RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
             _index.ValidateRevision(name, revision);
             var tree = _index.FindLocalTree(content);
@@ -132,7 +129,6 @@ namespace MajDHTNetwork.Node
                 _index.CacheRecord(record, null);
                 return await _replicator.AnnounceWithdrawalAsync(record, null, publication: true, withdrawal.Token).ConfigureAwait(false);
             }
-            _replicator.RequireProvider();
             using var cancellation = _context.OperationCancellation(cancellationToken);
             var tree = _index.FindLocalTree(record);
             if (tree == null)
@@ -154,7 +150,6 @@ namespace MajDHTNetwork.Node
             {
                 throw new ArgumentException("A signed content manifest, not a withdrawal, and a readable source are required.");
             }
-            _replicator.RequireProvider();
             if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
             {
                 throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");
@@ -184,7 +179,6 @@ namespace MajDHTNetwork.Node
                 throw new ArgumentException("A signed content manifest, not a withdrawal, is required.", nameof(record));
             }
             var blockCount = CountLeaves(leaves);
-            _replicator.RequireProvider();
             if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
             {
                 throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");

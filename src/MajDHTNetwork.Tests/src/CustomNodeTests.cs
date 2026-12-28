@@ -26,7 +26,6 @@ namespace MajDHTNetwork.Tests
             await using var downloader = new MajDHTNode(new DHTNodeOptions
             {
                 UdpPort = null,
-                Capabilities = DHTCapabilities.Download,
                 RequestTimeout = TimeSpan.FromSeconds(2),
                 BootstrapEndpoints = { custom.Endpoint }
             });
@@ -74,7 +73,6 @@ namespace MajDHTNetwork.Tests
             await using var downloader = new MajDHTNode(new DHTNodeOptions
             {
                 UdpPort = null,
-                Capabilities = DHTCapabilities.Download,
                 RequestTimeout = TimeSpan.FromSeconds(2),
                 BootstrapEndpoints = { new IPEndPoint(IPAddress.Loopback, provider.LocalPeer.Endpoints[0].TcpPort) }
             });

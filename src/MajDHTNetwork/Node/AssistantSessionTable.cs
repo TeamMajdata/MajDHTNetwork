@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 
 #nullable enable
 
@@ -12,6 +14,8 @@ namespace MajDHTNetwork.Node
         private readonly NodeContext _context;
         /// <summary>The Traversal nodes this node stays registered with, keyed by their identifier.</summary>
         private readonly Dictionary<string, AssistantSession> _traversalNodes = new Dictionary<string, AssistantSession>();
+        /// <summary>The replaced sessions whose polling is still ending.</summary>
+        private readonly List<AssistantSession> _retired = new List<AssistantSession>();
 
         /// <summary>Creates a table without sessions.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
@@ -89,25 +93,85 @@ namespace MajDHTNetwork.Node
             return new List<AssistantSession>(_traversalNodes.Values);
         }
 
-        /// <summary>Lists the Traversal nodes this node is registered with.</summary>
-        /// <returns>A snapshot of the Traversal nodes with their latest contacts.</returns>
+        /// <summary>Finds the session with a Traversal node.</summary>
+        /// <param name="nodeId">The node identifier.</param>
+        /// <returns>The session, or null when this node keeps none with that node.</returns>
         /// <remarks>The caller must hold the state lock.</remarks>
-        internal List<DHTPeer> TraversalNodesLocked()
+        internal AssistantSession? FindLocked(string nodeId)
         {
-            var traversalNodes = new List<DHTPeer>();
+            return _traversalNodes.TryGetValue(nodeId, out var session) ? session : null;
+        }
+
+        /// <summary>Lists the Traversal nodes that hold a live registration of this node.</summary>
+        /// <returns>A snapshot of the Traversal nodes at the endpoints this node reached them at.</returns>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        internal List<DHTTraversalNode> TraversalNodesLocked()
+        {
+            var traversalNodes = new List<DHTTraversalNode>();
             foreach (var session in _traversalNodes.Values)
             {
-                traversalNodes.Add(session.Peer);
+                var isLive = session.IsLiveAt(DateTimeOffset.UtcNow, _context.Options.NatRegistrationLifetime);
+                var named = isLive ? DHTTraversalNode.FromPeer(session.Peer) : null;
+                if (named != null)
+                {
+                    traversalNodes.Add(named);
+                }
             }
             return traversalNodes;
         }
 
-        /// <summary>Gets the identifiers of the Traversal nodes this node is registered with.</summary>
-        /// <returns>A live view that must be consumed before the lock is released.</returns>
+        /// <summary>
+        /// Counts the live sessions this node lacks and frees the places of lapsed ones for replacements, so that Traversal
+        /// nodes which left the network do not occupy the table for good.
+        /// </summary>
+        /// <param name="wanted">The number of live sessions to keep; the Traversal node limit still applies.</param>
+        /// <returns>The number of sessions to open, or zero when enough are live or NAT traversal is disabled.</returns>
         /// <remarks>The caller must hold the state lock.</remarks>
-        internal IEnumerable<string> TraversalNodeIdsLocked()
+        internal int PrepareReplacementsLocked(int wanted)
         {
-            return _traversalNodes.Keys;
+            _retired.RemoveAll(session => session.Work.IsCompleted);
+            if (!_context.Options.EnableNatTraversal)
+            {
+                return 0;
+            }
+            var lapsed = new List<string>();
+            foreach (var entry in _traversalNodes)
+            {
+                if (!entry.Value.IsLiveAt(DateTimeOffset.UtcNow, _context.Options.NatRegistrationLifetime))
+                {
+                    lapsed.Add(entry.Key);
+                }
+            }
+            var missing = Math.Min(wanted, _context.Options.MaxTraversalNodes) - (_traversalNodes.Count - lapsed.Count);
+            foreach (var id in lapsed)
+            {
+                if (_traversalNodes.Count + missing <= _context.Options.MaxTraversalNodes)
+                {
+                    break;
+                }
+                var session = _traversalNodes[id];
+                session.IsRetired = true;
+                _retired.Add(session);
+                _traversalNodes.Remove(id);
+            }
+            return Math.Max(0, missing);
+        }
+
+        /// <summary>Lists the polling tasks of all sessions, including replaced ones, for shutdown draining.</summary>
+        /// <returns>A snapshot of the retained tasks.</returns>
+        /// <remarks>The caller must hold the state lock.</remarks>
+        internal List<Task> WorkLocked()
+        {
+            var work = new List<Task>();
+            foreach (var session in _traversalNodes.Values)
+            {
+                work.Add(session.Work);
+            }
+            foreach (var session in _retired)
+            {
+                work.Add(session.Work);
+            }
+            return work;
         }
     }
 }

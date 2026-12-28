@@ -16,7 +16,7 @@ using Xunit;
 namespace MajDHTNetwork.Tests
 {
     /// <summary>
-    /// Exercises reverse connections, by which a provider behind an endpoint-dependent mapping dials a public downloader, and
+    /// Exercises reverse connections, by which a provider behind an endpoint-dependent mapping dials a reachable downloader, and
     /// the ticket, identity, address and confirmation checks that protect them.
     /// </summary>
     [Trait("Category", "NAT")]
@@ -24,29 +24,27 @@ namespace MajDHTNetwork.Tests
     {
         /// <summary>
         /// Downloads from a provider whose NAT mapping differs per destination: the Traversal node observes a port where nothing
-        /// answers, so only the provider's own connection to the public downloader can carry the blocks.
+        /// answers, so only the provider's own connection to the downloader can carry the blocks.
         /// </summary>
         /// <param name="transport">The only transport enabled on every node.</param>
-        /// <returns>Completion after every block arrived, also after the Traversal nodes stopped.</returns>
+        /// <returns>Completion after every block arrived, also after the Traversal node stopped.</returns>
         [Theory]
         [InlineData(DHTTransport.Tcp)]
         [InlineData(DHTTransport.Udp)]
-        public async Task PublicDownloadersReadFromProvidersBehindEndpointDependentMappings(DHTTransport transport)
+        public async Task ReachableDownloadersReadFromProvidersBehindEndpointDependentMappings(DHTTransport transport)
         {
-            Assert.SkipUnless(Socket.OSSupportsIPv6, "The host does not support IPv6 sockets.");
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var provider = new MajDHTNode(ProviderOptions(transport));
-            await using var client = new MajDHTNode(Options(transport, DHTCapabilities.Download, true));
+            await using var provider = new MajDHTNode(Options(transport));
+            await using var client = new MajDHTNode(Options(transport));
             await Task.WhenAll(provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(40001);
             using var source = new MemoryStream(content);
             var record = await provider.PublishAsync("reverse/provider", source, cancellationToken: token);
             DHTPeer hidden;
             using var file = new MemoryStream();
-            await using (await SymmetricNatObservers.StartAsync(provider, transport, token))
+            await using (await SymmetricNatObserver.StartAsync(provider, transport, token))
             {
-                Assert.True(provider.LocalContact.HasEndpointDependentMapping);
                 hidden = new DHTPeer(provider.LocalContact, Array.Empty<DHTEndpoint>());
                 file.Write((await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token)).Span);
             }
@@ -57,57 +55,32 @@ namespace MajDHTNetwork.Tests
             Assert.True(TestSupport.BytesEqual(content, file.ToArray()), "The reverse connection must deliver the verified file.");
         }
 
-        /// <summary>Opens no path when the downloader is not public, even if the provider's probe happens to arrive.</summary>
-        /// <param name="transport">The only transport enabled on every node.</param>
-        /// <returns>Completion after the explicit punch and the block read failed.</returns>
-        [Theory]
-        [InlineData(DHTTransport.Tcp)]
-        [InlineData(DHTTransport.Udp)]
-        public async Task DownloadersThatAreNotPublicRejectReverseConnections(DHTTransport transport)
-        {
-            Assert.SkipUnless(Socket.OSSupportsIPv6, "The host does not support IPv6 sockets.");
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var token = deadline.Token;
-            await using var provider = new MajDHTNode(ProviderOptions(transport));
-            await using var client = new MajDHTNode(Options(transport, DHTCapabilities.Download, false));
-            await Task.WhenAll(provider.StartAsync(token), client.StartAsync(token));
-            using var source = new MemoryStream(Crypto.Random(2000));
-            var record = await provider.PublishAsync("reverse/unknown", source, cancellationToken: token);
-            await using var observers = await SymmetricNatObservers.StartAsync(provider, transport, token);
-            var hidden = new DHTPeer(provider.LocalContact, Array.Empty<DHTEndpoint>());
-            Assert.False(await client.TryPunchAsync(hidden, observers.Introducer, transport, token));
-            await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(record, hidden, 0, cancellationToken: token));
-        }
-
         /// <summary>
-        /// Rejects probes from another port that carry a forged ticket, come from another identity or lack the signed claim of an
-        /// endpoint-dependent mapping, and accepts the introduced identity with the valid ticket.
+        /// Rejects probes from another port that carry a forged ticket or come from another identity, and accepts the introduced
+        /// identity with the valid ticket.
         /// </summary>
         /// <param name="transport">The only enabled transport.</param>
         /// <returns>Completion after the rejections and the block read over the confirmed reverse connection.</returns>
         [Theory]
         [InlineData(DHTTransport.Tcp)]
         [InlineData(DHTTransport.Udp)]
-        public async Task ReverseProbesStayBoundToTicketIdentityAndSignedMapping(DHTTransport transport)
+        public async Task ReverseProbesStayBoundToTicketAndIdentity(DHTTransport transport)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var traversal = new MajDHTNode(Options(transport, DHTCapabilities.Traversal, false));
-            await using var target = new MajDHTNode(Options(transport, DHTCapabilities.Download, true));
-            await using var introduced = new NATProtocolPeer(transport, endpointDependentMapping: true);
-            await using var unclaimed = new NATProtocolPeer(transport, introduced.Identity, introduced.Content);
-            await using var stranger = new NATProtocolPeer(transport, endpointDependentMapping: true);
-            await using var reversed = new NATProtocolPeer(transport, introduced.Identity, introduced.Content, true) { AcceptsPunches = true };
+            await using var traversal = new MajDHTNode(Options(transport));
+            await using var target = new MajDHTNode(Options(transport));
+            await using var introduced = new NATProtocolPeer(transport);
+            await using var stranger = new NATProtocolPeer(transport);
+            await using var reversed = new NATProtocolPeer(transport, introduced.Identity, introduced.Content) { AcceptsPunches = true };
             await Task.WhenAll(traversal.StartAsync(token), target.StartAsync(token));
             var ticket = await IntroduceAsync(introduced, traversal, target, token);
             var forged = (byte[])ticket.Clone();
             forged[0] ^= 1;
             Assert.Equal(1, await PunchAsync(reversed, target, forged, token));
             Assert.Equal(1, await PunchAsync(stranger, target, ticket, token));
-            Assert.Equal(1, await PunchAsync(unclaimed, target, ticket, token));
             Assert.False(reversed.PunchObserved.Task.IsCompleted, "A rejected probe must not attract traffic.");
             Assert.False(stranger.PunchObserved.Task.IsCompleted, "A rejected probe must not attract traffic.");
-            Assert.False(unclaimed.PunchObserved.Task.IsCompleted, "A rejected probe must not attract traffic.");
 
             Assert.Equal(0, await PunchAsync(reversed, target, ticket, token));
             await reversed.PunchObserved.Task.WaitAsync(token);
@@ -127,10 +100,10 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var traversal = new MajDHTNode(Options(transport, DHTCapabilities.Traversal, false));
-            await using var target = new MajDHTNode(Options(transport, DHTCapabilities.Download, true));
-            await using var introduced = new NATProtocolPeer(transport, endpointDependentMapping: true);
-            await using var declining = new NATProtocolPeer(transport, introduced.Identity, introduced.Content, true);
+            await using var traversal = new MajDHTNode(Options(transport));
+            await using var target = new MajDHTNode(Options(transport));
+            await using var introduced = new NATProtocolPeer(transport);
+            await using var declining = new NATProtocolPeer(transport, introduced.Identity, introduced.Content);
             await Task.WhenAll(traversal.StartAsync(token), target.StartAsync(token));
             var ticket = await IntroduceAsync(introduced, traversal, target, token);
             Assert.Equal(0, await PunchAsync(declining, target, ticket, token));
@@ -146,11 +119,11 @@ namespace MajDHTNetwork.Tests
         public async Task ReverseProbesMustComeFromTheIntroducedAddressAndTransport()
         {
             var token = TestContext.Current.CancellationToken;
-            var options = Options(DHTTransport.Udp, DHTCapabilities.Download, true).Snapshot();
+            var options = Options(DHTTransport.Udp).Snapshot();
             var context = new NodeContext(options, new DHTIdentity());
             await using var transport = new SocketTransport(options,
                 (packet, cancellationToken) => Task.FromResult(ReadOnlyMemory<byte>.Empty), NullLogger.Instance);
-            var contact = new LocalContactState(context, new AssistantSessionTable(context), () => { }, () => { });
+            var contact = new LocalContactState(context, new AssistantSessionTable(context), () => { });
             lock (context.Gate)
             {
                 contact.RefreshLocalContactLocked();
@@ -160,8 +133,7 @@ namespace MajDHTNetwork.Tests
             var link = new PeerLink(context, transport, contact, new PeerExchange(context, transport, statistics), statistics);
             var routes = new DirectRouteTable(context);
             var punches = new PunchSessions(link, new HostedRegistry(context), routes);
-            var peer = DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Unknown, true, Array.Empty<DHTPeer>(),
-                TimeSpan.FromHours(1));
+            var peer = DHTContact.Create(new DHTIdentity());
             var introduced = new IPEndPoint(IPAddress.Parse("192.0.2.1"), 4000);
             var ticket = Crypto.Random(TraversalMessage.TicketLength);
             var session = punches.StartPunchSession(
@@ -237,19 +209,15 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Creates fast loopback options.</summary>
         /// <param name="transport">The only transport to bind.</param>
-        /// <param name="capabilities">The advertised services.</param>
-        /// <param name="publiclyReachable">Whether the node advertises public reachability.</param>
         /// <returns>Independent node options.</returns>
-        private static DHTNodeOptions Options(DHTTransport transport, DHTCapabilities capabilities, bool publiclyReachable)
+        private static DHTNodeOptions Options(DHTTransport transport)
         {
             return new DHTNodeOptions
             {
                 ListenAddresses = new List<IPAddress> { IPAddress.Loopback },
-                PubliclyReachable = publiclyReachable,
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = transport,
-                Capabilities = capabilities,
                 // As with the default options, one unanswered probe could use up the whole traversal budget.
                 RequestTimeout = TimeSpan.FromSeconds(3),
                 UdpAttempts = 2,
@@ -257,16 +225,6 @@ namespace MajDHTNetwork.Tests
                 NatPollInterval = TimeSpan.FromMilliseconds(75),
                 NatRegistrationLifetime = TimeSpan.FromSeconds(3)
             };
-        }
-
-        /// <summary>Creates the options of a provider that also listens on IPv6, over which its second observer is reached.</summary>
-        /// <param name="transport">The only transport to bind.</param>
-        /// <returns>Independent node options.</returns>
-        private static DHTNodeOptions ProviderOptions(DHTTransport transport)
-        {
-            var options = Options(transport, DHTCapabilities.Download | DHTCapabilities.Provide, false);
-            options.ListenAddresses = new List<IPAddress> { IPAddress.Loopback, IPAddress.IPv6Loopback };
-            return options;
         }
     }
 }

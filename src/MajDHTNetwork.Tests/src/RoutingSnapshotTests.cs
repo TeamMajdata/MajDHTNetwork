@@ -25,16 +25,16 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var first = new MajDHTNode(Options(transport, DHTCapabilities.Download));
-            await using var second = new MajDHTNode(Options(transport, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var exporter = new MajDHTNode(Options(transport, DHTCapabilities.Download));
+            await using var first = new MajDHTNode(Options(transport));
+            await using var second = new MajDHTNode(Options(transport));
+            await using var exporter = new MajDHTNode(Options(transport));
             await Task.WhenAll(first.StartAsync(token), second.StartAsync(token), exporter.StartAsync(token));
             await exporter.JoinAsync(first.LocalPeer, token);
             await exporter.JoinAsync(second.LocalPeer, token);
             Assert.Contains(exporter.KnownPeers, peer => peer.NodeId == first.NodeId);
             Assert.Contains(exporter.KnownPeers, peer => peer.NodeId == second.NodeId);
             var snapshot = exporter.ExportRoutingTable();
-            await using var restored = new MajDHTNode(Options(transport, DHTCapabilities.Download));
+            await using var restored = new MajDHTNode(Options(transport));
             await Assert.ThrowsAnyAsync<InvalidOperationException>(() => restored.RestoreRoutingTableAsync(snapshot, token));
             await restored.StartAsync(token);
             Assert.Equal(2, await restored.RestoreRoutingTableAsync(snapshot, token));
@@ -46,7 +46,7 @@ namespace MajDHTNetwork.Tests
             var record = await second.PublishAsync("snapshot/content", source, cancellationToken: token);
             Assert.NotNull(await restored.ResolveAsync(record.Key, token));
             // An unstarted node exports an empty table, which restores nothing and changes nothing.
-            await using var unstarted = new MajDHTNode(Options(transport, DHTCapabilities.Download));
+            await using var unstarted = new MajDHTNode(Options(transport));
             Assert.Equal(0, await restored.RestoreRoutingTableAsync(unstarted.ExportRoutingTable(), token));
             Assert.Contains(restored.KnownPeers, peer => peer.NodeId == first.NodeId);
             Assert.Contains(restored.KnownPeers, peer => peer.NodeId == second.NodeId);
@@ -59,9 +59,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var reachable = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
-            await using var reidentified = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
-            await using var restorer = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var reachable = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var reidentified = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var restorer = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(reachable.StartAsync(token), reidentified.StartAsync(token), restorer.StartAsync(token));
             using var closed = new TcpListener(IPAddress.Loopback, 0);
             closed.Start();
@@ -86,7 +86,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var node = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(Options(DHTTransport.Tcp));
             await node.StartAsync(token);
             var endpoint = new DHTEndpoint(IPAddress.Loopback, 1, 0);
             var nodeId = NodeHash();

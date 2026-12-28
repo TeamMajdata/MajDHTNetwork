@@ -58,8 +58,8 @@ namespace MajDHTNetwork.Tests
         internal static async Task<ThreeNodeNetwork> CreateAsync(DHTTransport transport, CancellationToken token)
         {
             var identity = new DHTIdentity();
-            var bootstrap = new MajDHTNode(Options(transport, DHTCapabilities.Download));
-            var provider = new MajDHTNode(Options(transport, DHTCapabilities.Download | DHTCapabilities.Provide), identity);
+            var bootstrap = new MajDHTNode(Options(transport));
+            var provider = new MajDHTNode(Options(transport), identity);
             MajDHTNode? downloader = null;
             try
             {
@@ -70,7 +70,7 @@ namespace MajDHTNetwork.Tests
                 var record = await provider.PublishAsync("songs/test", source, cancellationToken: token);
                 var alias = await provider.PublishAliasAsync("songs/alternate", record, cancellationToken: token);
                 // The downloader joins through a configured endpoint rather than a pre-shared contact.
-                var downloaderOptions = Options(transport, DHTCapabilities.Download);
+                var downloaderOptions = Options(transport);
                 var port = transport == DHTTransport.Tcp ? bootstrap.LocalPeer.TcpPort() : bootstrap.LocalPeer.UdpPort();
                 downloaderOptions.BootstrapEndpoints = new List<IPEndPoint> { new IPEndPoint(IPAddress.Loopback, port) };
                 downloader = new MajDHTNode(downloaderOptions);

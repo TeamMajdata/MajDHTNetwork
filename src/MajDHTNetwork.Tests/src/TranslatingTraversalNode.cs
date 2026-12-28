@@ -59,7 +59,6 @@ namespace MajDHTNetwork.Tests
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = transport,
-                Capabilities = DHTCapabilities.Traversal,
                 RequestTimeout = TimeSpan.FromMilliseconds(700),
                 UdpAttempts = 2,
                 EnableNatTraversal = false
@@ -67,7 +66,7 @@ namespace MajDHTNetwork.Tests
             _transport = new SocketTransport(options, HandleAsync, NullLogger.Instance);
             _transport.Bind();
             Endpoint = new IPEndPoint(address, _transport.PortFor(transport, address.AddressFamily));
-            Contact = DHTContact.Create(_identity, DHTCapabilities.Traversal, DHTReachability.Public, false, Array.Empty<DHTPeer>(), TimeSpan.FromHours(1));
+            Contact = DHTContact.Create(_identity, Array.Empty<DHTTraversalNode>(), TimeSpan.FromHours(1));
             _transport.Run();
         }
 
@@ -88,7 +87,7 @@ namespace MajDHTNetwork.Tests
             return _transport.DisposeAsync();
         }
 
-        /// <summary>Serves one authenticated Traversal request.</summary>
+        /// <summary>Serves one authenticated Hello or Traversal request.</summary>
         /// <param name="encoded">The sealed request.</param>
         /// <param name="transport">The receiving transport.</param>
         /// <param name="source">The observed source endpoint.</param>
@@ -100,11 +99,13 @@ namespace MajDHTNetwork.Tests
             using var body = new Wire();
             try
             {
-                if (packet.Kind != (byte)Operation.Traversal)
+                var isTraversal = packet.Kind == (byte)Operation.Traversal;
+                if (!isTraversal && packet.Kind != (byte)Operation.Hello)
                 {
-                    throw new IOException("Only Traversal requests are served.");
+                    throw new IOException("Only Hello and Traversal requests are served.");
                 }
-                ResponseStatus.WriteSuccess(body, Serve(packet, _observe(new IPEndPoint(source.Address, source.Port))));
+                var result = isTraversal ? Serve(packet, _observe(new IPEndPoint(source.Address, source.Port))) : Array.Empty<byte>();
+                ResponseStatus.WriteSuccess(body, result);
             }
             catch (Exception exception) when (exception is IOException || exception is InvalidDataException)
             {
@@ -118,7 +119,7 @@ namespace MajDHTNetwork.Tests
         /// <param name="packet">The authenticated request.</param>
         /// <param name="source">The observed source endpoint, owned by this node.</param>
         /// <returns>The encoded result.</returns>
-        /// <exception cref="IOException">The action is unsupported or a party is not registered.</exception>
+        /// <exception cref="IOException">A party is not registered.</exception>
         /// <exception cref="InvalidDataException">The request is malformed.</exception>
         private byte[] Serve(Packet packet, IPEndPoint source)
         {
@@ -132,13 +133,9 @@ namespace MajDHTNetwork.Tests
                     TraversalMessage.ReadRegisterRequest(request);
                     Register(packet.Sender, source, result);
                 }
-                else if (action == TraversalAction.Introduce)
-                {
-                    Introduce(packet.Sender, TraversalMessage.ReadIntroduceRequest(request), source, result);
-                }
                 else
                 {
-                    throw new IOException("The translating Traversal node serves no dial-backs.");
+                    Introduce(packet.Sender, TraversalMessage.ReadIntroduceRequest(request), source, result);
                 }
             }
             return result.ToArray();
@@ -164,7 +161,7 @@ namespace MajDHTNetwork.Tests
                 var queued = registration.Inbox.Dequeue();
                 pending = new TraversalIntroduction(queued.Contact, _translate(source, queued.Observed), queued.Ticket, queued.ExpiresAt);
             }
-            TraversalMessage.WritePollResponse(result, source, pending);
+            TraversalMessage.WritePollResponse(result, pending);
         }
 
         /// <summary>Queues the requester's introduction for the target and returns the target's introduction with a shared ticket.</summary>

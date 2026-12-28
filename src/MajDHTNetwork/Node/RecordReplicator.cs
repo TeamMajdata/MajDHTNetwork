@@ -14,7 +14,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The signed records, provider claims and local content trees.</summary>
         private readonly ContentIndex _index;
@@ -70,16 +70,6 @@ namespace MajDHTNetwork.Node
             _replications = new ReplicationGate(MaxConcurrentReplications, PublicationQuietPeriod);
         }
 
-        /// <summary>Enforces the local content-provider capability.</summary>
-        /// <exception cref="InvalidOperationException">Content providing is disabled.</exception>
-        internal void RequireProvider()
-        {
-            if ((_context.Options.Capabilities & DHTCapabilities.Provide) == 0)
-            {
-                throw new InvalidOperationException("Content-providing capability is required for publication.");
-            }
-        }
-
         /// <summary>Replicates a signed publication near both its key and complete-file hash.</summary>
         /// <param name="record">The unexpired publication.</param>
         /// <param name="publication">
@@ -89,7 +79,6 @@ namespace MajDHTNetwork.Node
         /// <returns>The number of remote replicas accepting the record.</returns>
         internal async Task<int> AnnounceRecordAsync(DHTRecord record, bool publication, CancellationToken cancellationToken)
         {
-            RequireProvider();
             _index.CacheRecord(record, new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()));
             var accepted = await ReplicateAsync(record, record.Key.RoutingId, record.FileHash, publication, cancellationToken).ConfigureAwait(false);
             if (accepted == 0)

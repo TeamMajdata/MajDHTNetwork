@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
-using MajDHTNetwork.Protocol;
 
 #nullable enable
 
@@ -9,15 +8,14 @@ namespace MajDHTNetwork
 {
     /// <summary>
     /// The default route selection: the destination's observed endpoints, most recently observed first, then the destination's
-    /// hinted Traversal nodes before other routed ones. Within each tier, routes and Traversal nodes with a lower measured
+    /// hinted Traversal nodes before those this node is registered with. Within each tier, routes and Traversal nodes with a lower measured
     /// packet loss rate come first, and equal rates keep their natural order.
     /// </summary>
     public sealed class DefaultDHTRouteSelector : IDHTRouteSelector
     {
         /// <summary>
         /// Lists the destination's observed endpoints, most recently observed first, each with the preferred and then the
-        /// alternate transport; routes with the lowest measured loss come first and untried routes count as lossless. A private
-        /// destination has no direct routes: its observed endpoints are NAT mappings that failed an independent dial-back.
+        /// alternate transport; routes with the lowest measured loss come first and untried routes count as lossless.
         /// </summary>
         /// <param name="destination">The destination at its observed endpoints.</param>
         /// <param name="context">The local node's routing state and loss statistics.</param>
@@ -25,10 +23,6 @@ namespace MajDHTNetwork
         public IReadOnlyList<DHTDirectRoute> SelectDirectRoutes(DHTPeer destination, DHTRouteContext context)
         {
             var routes = new List<DHTDirectRoute>();
-            if (destination.Reachability == DHTReachability.Private)
-            {
-                return routes;
-            }
             for (var index = destination.Endpoints.Count - 1; index >= 0; index--)
             {
                 AddDirectRoute(routes, destination.Endpoints[index], context.PreferredTransport);
@@ -38,53 +32,31 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Lists the destination's hints, then at most <see cref="DHTRouteContext.MaxPunchAttempts"/> Traversal nodes drawn from
-        /// the nearest twice that many routed ones in random order, each group ordered by measured packet loss. Nothing is
-        /// listed when NAT traversal is disabled, or when the destination reported an endpoint-dependent mapping and the local
-        /// node is not public: such a mapping cannot be punched, so the destination has to connect to the local node in reverse.
+        /// Lists the destination's hints and then the other Traversal nodes this node is registered with, each group ordered by
+        /// measured packet loss. Nothing is listed when NAT traversal is disabled.
         /// </summary>
         /// <param name="destination">The destination, whose contact carries its hints.</param>
-        /// <param name="knownTraversalNodes">Routed Traversal nodes, nearest to the destination first.</param>
+        /// <param name="registeredTraversalNodes">The Traversal nodes that hold a live registration of the local node.</param>
         /// <param name="context">The local node's routing state and loss statistics.</param>
         /// <returns>The Traversal nodes in order.</returns>
-        public IReadOnlyList<DHTPeer> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext context)
+        public IReadOnlyList<DHTTraversalNode> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTTraversalNode> registeredTraversalNodes,
+            DHTRouteContext context)
         {
-            var canOpenPath = !destination.HasEndpointDependentMapping || context.IsPubliclyReachable;
-            if (!context.NatTraversalEnabled || !canOpenPath)
+            if (!context.NatTraversalEnabled)
             {
-                return Array.Empty<DHTPeer>();
+                return Array.Empty<DHTTraversalNode>();
             }
-            var selected = new HashSet<string>(StringComparer.Ordinal);
-            var hints = new List<DHTPeer>();
-            foreach (var hint in destination.Hints)
+            var result = OrderByLoss(new List<DHTTraversalNode>(destination.Hints), traversal => context.PacketLossRate(traversal.NodeId));
+            var others = new List<DHTTraversalNode>();
+            foreach (var traversal in registeredTraversalNodes)
             {
-                if (selected.Add(hint.NodeId))
+                var isHinted = result.Exists(hint => hint.NodeId == traversal.NodeId);
+                if (!isHinted && traversal.NodeId != destination.NodeId)
                 {
-                    hints.Add(hint);
+                    others.Add(traversal);
                 }
             }
-            var result = OrderByLoss(hints, traversal => context.PacketLossRate(traversal.NodeId));
-            var routed = new List<DHTPeer>();
-            foreach (var traversal in knownTraversalNodes)
-            {
-                if (routed.Count >= context.MaxPunchAttempts * 2)
-                {
-                    break;
-                }
-                var canIntroduce = traversal.NodeId != destination.NodeId && (traversal.Capabilities & DHTCapabilities.Traversal) != 0;
-                if (canIntroduce && selected.Add(traversal.NodeId))
-                {
-                    routed.Add(traversal);
-                }
-            }
-            // Shuffling the nearest candidates before the stable loss ordering randomizes ties, so identities minted near a
-            // destination cannot predictably capture its introductions.
-            Crypto.Shuffle(routed);
-            var ordered = OrderByLoss(routed, traversal => context.PacketLossRate(traversal.NodeId));
-            for (var index = 0; index < ordered.Count && index < context.MaxPunchAttempts; index++)
-            {
-                result.Add(ordered[index]);
-            }
+            result.AddRange(OrderByLoss(others, traversal => context.PacketLossRate(traversal.NodeId)));
             return result;
         }
 

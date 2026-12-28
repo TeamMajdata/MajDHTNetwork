@@ -45,10 +45,10 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var token = deadline.Token;
-            await using var bootstrap = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
-            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var bootstrap = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var publisher = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var mirror = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var reader = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(bootstrap.StartAsync(token), publisher.StartAsync(token), mirror.StartAsync(token), reader.StartAsync(token));
             foreach (var node in new[] { publisher, mirror, reader })
             {
@@ -74,7 +74,7 @@ namespace MajDHTNetwork.Tests
             Assert.Empty(await reader.FindProvidersAsync(record.FileHash, token));
             await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, publisher.LocalPeer, 0, cancellationToken: token));
             await Assert.ThrowsAnyAsync<IOException>(() => reader.ReadBlockAsync(record, mirror.LocalPeer, 0, cancellationToken: token));
-            await using var replayer = new ScriptedPeer(IPAddress.Parse("127.0.0.6"), DHTCapabilities.Provide, DHTReachability.Unknown);
+            await using var replayer = new ScriptedPeer(IPAddress.Parse("127.0.0.6"));
             using var replay = new Wire();
             replay.Put(record.Encoded);
             Assert.Equal(1, (await replayer.SendAsync(bootstrap.LocalPeer, Operation.Store, replay.ToArray(), token)).Status);
@@ -95,8 +95,8 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var token = deadline.Token;
-            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var client = new MajDHTNode(Options(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var provider = new MajDHTNode(Options(DHTTransport.Tcp));
+            await using var client = new MajDHTNode(Options(DHTTransport.Tcp));
             await Task.WhenAll(provider.StartAsync(token), client.StartAsync(token));
             await client.JoinAsync(provider.LocalPeer, token);
             var content = Crypto.Random(3000);
@@ -107,7 +107,7 @@ namespace MajDHTNetwork.Tests
             Assert.False(provider.StopProviding(record.FileHash));
             await Assert.ThrowsAnyAsync<IOException>(() => client.ReadBlockAsync(record, provider.LocalPeer, 0, cancellationToken: token));
             // Remote indexes keep the earlier claim until it expires; the provider itself must stop advertising the file.
-            await using var asker = new ScriptedPeer(IPAddress.Parse("127.0.0.6"), DHTCapabilities.Download, DHTReachability.Unknown);
+            await using var asker = new ScriptedPeer(IPAddress.Parse("127.0.0.6"));
             using var find = new Wire();
             find.PutByte(2);
             find.PutText(record.FileHash);

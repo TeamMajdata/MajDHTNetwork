@@ -29,7 +29,6 @@ namespace MajDHTNetwork.Tests.PackageConsumer
             await using var consumer = new MajDHTNode(new DHTNodeOptions
             {
                 UdpPort = null,
-                Capabilities = DHTCapabilities.Download,
                 BootstrapEndpoints = { new IPEndPoint(IPAddress.Loopback, provider.LocalPeer.Endpoints[0].TcpPort) }
             });
             await consumer.StartAsync().ConfigureAwait(false);
@@ -53,7 +52,7 @@ namespace MajDHTNetwork.Tests.PackageConsumer
         /// <param name="record">The verified publication.</param>
         private static void VerifyProtocolApi(DHTIdentity identity, DHTRecord record)
         {
-            var self = DHTPeer.Create(identity, IPAddress.Loopback, 1, 0, DHTCapabilities.Download);
+            var self = DHTPeer.Create(identity, IPAddress.Loopback, 1, 0);
             using var body = new Wire();
             FindMessage.WriteRequest(body, FindMode.Record, record.Key.ToString());
             var request = new Packet(self, Crypto.Random(Packet.RequestIdLength), (byte)Operation.Find, body.WrittenMemory);

@@ -13,7 +13,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The bounded registrations hosted by this Traversal node, keyed by registrant identifier.</summary>
+        /// <summary>The bounded registrations hosted by this node, keyed by registrant identifier.</summary>
         private readonly Dictionary<string, HostedRegistration> _traversalRegistrations = new Dictionary<string, HostedRegistration>();
 
         /// <summary>Creates an empty registry.</summary>
@@ -79,17 +79,6 @@ namespace MajDHTNetwork.Node
             }
             route = default;
             return false;
-        }
-
-        /// <summary>Checks whether a node holds a live traversal registration with this node.</summary>
-        /// <param name="nodeId">The node identifier.</param>
-        /// <returns>Whether a live binding exists on any transport.</returns>
-        internal bool HoldsRegistration(string nodeId)
-        {
-            lock (_context.Gate)
-            {
-                return TryGetHostedBindingLocked(nodeId, DHTTransport.Tcp, out _) || TryGetHostedBindingLocked(nodeId, DHTTransport.Udp, out _);
-            }
         }
 
         /// <summary>Reclaims expired bindings and registrants.</summary>

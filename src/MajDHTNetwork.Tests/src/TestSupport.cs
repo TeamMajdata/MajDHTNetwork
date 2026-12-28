@@ -21,16 +21,14 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Creates short-timeout loopback options using exactly one transport.</summary>
         /// <param name="transport">The enabled transport.</param>
-        /// <param name="capabilities">The advertised services.</param>
         /// <returns>Independent node options.</returns>
-        internal static DHTNodeOptions Options(DHTTransport transport, DHTCapabilities capabilities)
+        internal static DHTNodeOptions Options(DHTTransport transport)
         {
             return new DHTNodeOptions
             {
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = transport,
-                Capabilities = capabilities,
                 RequestTimeout = TimeSpan.FromMilliseconds(350),
                 UdpAttempts = 2,
                 EnableNatTraversal = false

@@ -68,15 +68,11 @@ namespace MajDHTNetwork.Node
         /// <param name="transport">The receiving transport.</param>
         /// <param name="source">The socket source endpoint, at which the provider was observed.</param>
         /// <exception cref="IOException">The record quota is full.</exception>
-        /// <exception cref="InvalidDataException">The record is malformed, expired, superseded or announced without the Provide capability.</exception>
+        /// <exception cref="InvalidDataException">The record is malformed, expired or superseded.</exception>
         internal void DispatchStore(Packet packet, Wire request, DHTTransport transport, IPEndPoint source)
         {
             var record = StoreMessage.ReadRequest(request);
-            // A withdrawal is signed by its publisher and claims no content, so any node may replicate it.
-            if (!record.IsWithdrawn && (packet.Sender.Capabilities & DHTCapabilities.Provide) == 0)
-            {
-                throw new InvalidDataException("A provider capability is required to announce content.");
-            }
+            // A withdrawal is signed by its publisher and claims no content.
             var provider = record.IsWithdrawn ? null : DHTPeer.Observed(packet.Sender, transport, source);
             _index.CacheRecord(record, provider, source.Address);
         }
@@ -86,14 +82,10 @@ namespace MajDHTNetwork.Node
         /// <param name="response">The encoder receiving the block and its authentication path.</param>
         /// <param name="cancellationToken">The handler lifetime.</param>
         /// <returns>Completion after the block was written.</returns>
-        /// <exception cref="IOException">Serving is disabled or the content is not available.</exception>
+        /// <exception cref="IOException">The content is not available.</exception>
         /// <exception cref="InvalidDataException">The request is malformed or exceeds the file limit.</exception>
         internal async Task DispatchBlockAsync(Wire request, Wire response, CancellationToken cancellationToken)
         {
-            if ((_context.Options.Capabilities & DHTCapabilities.Provide) == 0)
-            {
-                throw new IOException("Content serving is disabled.");
-            }
             var block = BlockMessage.ReadRequest(request);
             if (block.Record.Length > _context.Options.MaxFileSize)
             {

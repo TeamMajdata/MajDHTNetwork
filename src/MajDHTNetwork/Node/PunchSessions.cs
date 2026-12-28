@@ -19,7 +19,7 @@ namespace MajDHTNetwork.Node
         private readonly NodeContext _context;
         /// <summary>The owned socket listeners and exchange implementation.</summary>
         private readonly SocketTransport _transport;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;
@@ -98,12 +98,13 @@ namespace MajDHTNetwork.Node
 
         /// <summary>
         /// Validates an introduced peer's probe; the response body stays empty. A probe from the introduced endpoint records the
-        /// direct route at once, while a reverse connection from another port only becomes the endpoint this node confirms next.
+        /// direct route at once. A probe from another port of the same address comes from a peer whose NAT mapping depends on the
+        /// destination; it is a reverse connection that only becomes the endpoint this node confirms next.
         /// </summary>
         /// <param name="packet">The authenticated direct probe.</param>
         /// <param name="transport">The receiving transport.</param>
         /// <param name="source">The socket's observed remote endpoint.</param>
-        /// <exception cref="InvalidDataException">The ticket, identity, transport or source endpoint does not match.</exception>
+        /// <exception cref="InvalidDataException">The ticket, identity, transport or source address does not match.</exception>
         internal void DispatchPunch(Packet packet, DHTTransport transport, IPEndPoint source)
         {
             var ticket = PunchMessage.ReadRequest(packet.Body);
@@ -119,28 +120,13 @@ namespace MajDHTNetwork.Node
                     session.Success.TrySetResult(true);
                     return;
                 }
-                if (!isIntroducedPath || !IsReverseConnectionLocked(packet.Sender, session.Invitation.Endpoint, source))
+                if (!isIntroducedPath || !session.Invitation.Endpoint.Address.Equals(source.Address))
                 {
                     throw new InvalidDataException("The direct probe does not match an active introduction.");
                 }
                 session.OfferReverseEndpointLocked(NetworkScope.CopyEndpoint(source));
             }
             _context.Log(LogLevel.Debug, "A reverse connection awaits confirmation.");
-        }
-
-        /// <summary>Checks whether an introduced peer may probe from a port other than the introduced one.</summary>
-        /// <param name="sender">The authenticated sender of the probe.</param>
-        /// <param name="introduced">The endpoint the Traversal node observed for the sender.</param>
-        /// <param name="source">The socket's observed remote endpoint.</param>
-        /// <returns>
-        /// Whether this node is public, the sender signed that its mapping depends on the destination endpoint, and only the
-        /// port differs. A node that is not public could not have received an honest probe of this kind.
-        /// </returns>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private bool IsReverseConnectionLocked(DHTContact sender, IPEndPoint introduced, IPEndPoint source)
-        {
-            return _contact.CurrentLocked.Reachability == DHTReachability.Public && sender.HasEndpointDependentMapping
-                && introduced.Address.Equals(source.Address);
         }
 
         /// <summary>Reclaims expired hosted bindings, introduction tickets and direct routes.</summary>

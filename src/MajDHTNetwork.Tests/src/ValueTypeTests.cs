@@ -277,7 +277,7 @@ namespace MajDHTNetwork.Tests
         public async Task ResolveRejectsDefaultKeysAtTheArgumentBoundary()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await using var node = new MajDHTNode(TestSupport.Options(DHTTransport.Udp, DHTCapabilities.Download));
+            await using var node = new MajDHTNode(TestSupport.Options(DHTTransport.Udp));
             await node.StartAsync(deadline.Token);
 
             var exception = await Assert.ThrowsAsync<ArgumentException>(() => node.ResolveAsync(default, deadline.Token));
@@ -493,7 +493,7 @@ namespace MajDHTNetwork.Tests
         /// <returns>A live loopback contact usable in packet tests.</returns>
         private static DHTPeer CreatePeer(DHTIdentity identity)
         {
-            return DHTPeer.Create(identity, IPAddress.Loopback, 22000, 22001, DHTCapabilities.Download);
+            return DHTPeer.Create(identity, IPAddress.Loopback, 22000, 22001);
         }
 
         /// <summary>Exercises typed, operator and generic equality together with valid and default key hashes.</summary>

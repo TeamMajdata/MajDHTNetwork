@@ -12,21 +12,20 @@ using Xunit;
 namespace MajDHTNetwork.Tests
 {
     /// <summary>
-    /// Exercises the hosted registry quotas, observed socket endpoints and server-side capability enforcement of traversal
-    /// registrations.
+    /// Exercises the hosted registry quotas and the transports of traversal registrations.
     /// </summary>
     public sealed class NatQuotaTests
     {
-        /// <summary>Rejects a second identity while full and reclaims an expired registration, binding the observed source port.</summary>
-        /// <param name="protocol">The transport whose actual source port must be registered.</param>
+        /// <summary>Rejects a second identity while full and reclaims an expired registration.</summary>
+        /// <param name="protocol">The transport to register.</param>
         /// <returns>Completion after both registrations and expiry reclamation.</returns>
         [Theory]
         [InlineData(DHTTransport.Tcp)]
         [InlineData(DHTTransport.Udp)]
-        public async Task RegistryUsesObservedPortsAndReclaimsExpiredQuota(DHTTransport protocol)
+        public async Task RegistryEnforcesAndReclaimsItsQuota(DHTTransport protocol)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var options = HostOptions(protocol, DHTCapabilities.Traversal);
+            var options = HostOptions(protocol);
             options.MaxNatRegistrations = 1;
             options.NatRegistrationLifetime = TimeSpan.FromSeconds(1);
             await using var host = new MajDHTNode(options);
@@ -40,8 +39,6 @@ namespace MajDHTNetwork.Tests
             {
                 Assert.Equal(0, response.Byte());
                 using var payload = new Wire(response.Bytes(Wire.MaxPacket));
-                Assert.Equal(IPAddress.Loopback.ToString(), payload.Text(96));
-                Assert.Equal(protocol == DHTTransport.Tcp ? first.TcpPort : first.UdpPort, payload.Long());
                 Assert.Equal(0, payload.Byte());
                 payload.End();
                 response.End();
@@ -51,22 +48,6 @@ namespace MajDHTNetwork.Tests
             await Task.Delay(TimeSpan.FromMilliseconds(1200), deadline.Token);
             using var reclaimed = await RegisterAsync(second, secondIdentity, host.LocalPeer, protocol, deadline.Token);
             Assert.Equal(0, Status(reclaimed.Packet));
-        }
-
-        /// <summary>Rejects an authenticated registration at a node that lacks the Traversal capability.</summary>
-        /// <param name="protocol">The receiving transport.</param>
-        /// <returns>Completion after the authenticated rejection.</returns>
-        [Theory]
-        [InlineData(DHTTransport.Tcp)]
-        [InlineData(DHTTransport.Udp)]
-        public async Task HostsRequireTheTraversalCapability(DHTTransport protocol)
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await using var server = new MajDHTNode(HostOptions(protocol, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await server.StartAsync(deadline.Token);
-            await using var client = CreateClient(protocol);
-            using var result = await RegisterAsync(client, new DHTIdentity(), server.LocalPeer, protocol, deadline.Token);
-            Assert.Equal(1, Status(result.Packet));
         }
 
         /// <summary>Introduces two registrants over the one transport both registered, while the other transport cannot be punched.</summary>
@@ -81,16 +62,14 @@ namespace MajDHTNetwork.Tests
                 RequestTimeout = TimeSpan.FromMilliseconds(600),
                 NatPollInterval = TimeSpan.FromMilliseconds(50),
                 NatTraversalTimeout = TimeSpan.FromSeconds(2),
-                Capabilities = DHTCapabilities.Traversal
             };
             await using var traversal = new MajDHTNode(options, traversalIdentity);
             await traversal.StartAsync(deadline.Token);
-            options.Capabilities = DHTCapabilities.Download;
             await using var target = new MajDHTNode(options);
             await using var requester = new MajDHTNode(options);
             await Task.WhenAll(target.StartAsync(deadline.Token), requester.StartAsync(deadline.Token));
             // The target observed the Traversal node over TCP only, so it registers TCP only; UDP cannot be introduced to it.
-            var tcpOnly = DHTPeer.Create(traversalIdentity, IPAddress.Loopback, traversal.LocalPeer.TcpPort(), 0, DHTCapabilities.Traversal);
+            var tcpOnly = DHTPeer.Create(traversalIdentity, IPAddress.Loopback, traversal.LocalPeer.TcpPort(), 0);
             await target.RegisterTraversalAsync(tcpOnly, deadline.Token);
             await requester.RegisterTraversalAsync(traversal.LocalPeer, deadline.Token);
             Assert.True(await requester.TryPunchAsync(target.LocalPeer, traversal.LocalPeer, DHTTransport.Tcp, deadline.Token),
@@ -101,16 +80,14 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Creates isolated options without automatic client registration.</summary>
         /// <param name="protocol">The enabled transport.</param>
-        /// <param name="capabilities">The advertised services.</param>
         /// <returns>Short-timeout node options.</returns>
-        private static DHTNodeOptions HostOptions(DHTTransport protocol, DHTCapabilities capabilities)
+        private static DHTNodeOptions HostOptions(DHTTransport protocol)
         {
             return new DHTNodeOptions
             {
                 TcpPort = protocol == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = protocol == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = protocol,
-                Capabilities = capabilities,
                 RequestTimeout = TimeSpan.FromMilliseconds(600),
                 NatPollInterval = TimeSpan.FromMilliseconds(50),
                 EnableNatTraversal = false
@@ -122,7 +99,7 @@ namespace MajDHTNetwork.Tests
         /// <returns>The caller-owned running transport.</returns>
         private static SocketTransport CreateClient(DHTTransport protocol)
         {
-            var client = new SocketTransport(HostOptions(protocol, DHTCapabilities.Download).Snapshot(),
+            var client = new SocketTransport(HostOptions(protocol).Snapshot(),
                 (packet, token) => Task.FromException<ReadOnlyMemory<byte>>(new IOException("Unexpected incoming test request.")));
             client.Bind();
             client.Run();
@@ -139,7 +116,7 @@ namespace MajDHTNetwork.Tests
         private static async Task<OwnedPacket> RegisterAsync(SocketTransport client, DHTIdentity identity, DHTPeer host, DHTTransport protocol,
             CancellationToken cancellationToken)
         {
-            var sender = DHTContact.Create(identity, DHTCapabilities.Download);
+            var sender = DHTContact.Create(identity);
             var request = new Packet(sender, Crypto.Random(16), (byte)Operation.Traversal, new byte[] { (byte)TraversalAction.Register });
             var endpoint = new IPEndPoint(host.Address(), protocol == DHTTransport.Tcp ? host.TcpPort() : host.UdpPort());
             var result = await client.ExchangeAtAsync(protocol, endpoint, request.Seal(identity, host), cancellationToken);

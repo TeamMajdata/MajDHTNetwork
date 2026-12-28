@@ -28,9 +28,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var traversal = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
-            await using var left = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var right = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download | DHTCapabilities.Provide));
+            await using var traversal = new MajDHTNode(NatOptions(transport));
+            await using var left = new MajDHTNode(NatOptions(transport));
+            await using var right = new MajDHTNode(NatOptions(transport));
             await Task.WhenAll(traversal.StartAsync(token), left.StartAsync(token), right.StartAsync(token));
             var leftBytes = Crypto.Random(40001);
             var rightBytes = Crypto.Random(35003);
@@ -65,7 +65,7 @@ namespace MajDHTNetwork.Tests
         }
 
         /// <summary>
-        /// Reaches a private provider through a Traversal node known only from the provider's hints while every session slot of
+        /// Reaches a hidden provider through a Traversal node known only from the provider's hints while every session slot of
         /// the client is taken, because no node relays traffic between them.
         /// </summary>
         /// <param name="transport">The only transport enabled on every node.</param>
@@ -73,18 +73,17 @@ namespace MajDHTNetwork.Tests
         [Theory]
         [InlineData(DHTTransport.Tcp)]
         [InlineData(DHTTransport.Udp)]
-        public async Task PrivateProvidersAreReachedThroughUnregisteredHintsWithoutASessionSlot(DHTTransport transport)
+        public async Task HiddenProvidersAreReachedThroughUnregisteredHintsWithoutASessionSlot(DHTTransport transport)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            var hintedOptions = NatOptions(transport, DHTCapabilities.Traversal);
-            hintedOptions.PubliclyReachable = true;
-            var clientOptions = NatOptions(transport, DHTCapabilities.Download);
+            var hintedOptions = NatOptions(transport);
+            var clientOptions = NatOptions(transport);
             clientOptions.MaxTraversalNodes = 1;
             var identity = new DHTIdentity();
             await using var hinted = new MajDHTNode(hintedOptions);
-            await using var occupying = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
-            await using var provider = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download | DHTCapabilities.Provide), identity);
+            await using var occupying = new MajDHTNode(NatOptions(transport));
+            await using var provider = new MajDHTNode(NatOptions(transport), identity);
             await using var client = new MajDHTNode(clientOptions);
             await Task.WhenAll(hinted.StartAsync(token), occupying.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(4000);
@@ -92,25 +91,25 @@ namespace MajDHTNetwork.Tests
             var record = await provider.PublishAsync("nat/private", source, cancellationToken: token);
             await provider.RegisterTraversalAsync(hinted.LocalPeer, token);
             await client.RegisterTraversalAsync(occupying.LocalPeer, token);
-            var hidden = new DHTPeer(DHTContact.Create(identity, DHTCapabilities.Provide, DHTReachability.Private, false, new[] { hinted.LocalPeer },
-                TimeSpan.FromMinutes(30)), Array.Empty<DHTEndpoint>());
+            var hidden = new DHTPeer(DHTContact.Create(identity, new[] { DHTTraversalNode.FromPeer(hinted.LocalPeer)! }),
+                Array.Empty<DHTEndpoint>());
             var block = await client.ReadBlockAsync(record, hidden, 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
         }
 
-        /// <summary>Recovers a provider without hints, known at a stale endpoint, by punching through a routed Traversal node.</summary>
+        /// <summary>Recovers a provider without hints, known at a stale endpoint, by punching through a Traversal node both are registered with.</summary>
         /// <param name="transport">The only transport enabled on every node.</param>
         /// <returns>Completion after the verified block arrived over the punched path.</returns>
         [Theory]
         [InlineData(DHTTransport.Tcp)]
         [InlineData(DHTTransport.Udp)]
-        public async Task StaleEndpointsAreRecoveredThroughRoutedTraversalNodes(DHTTransport transport)
+        public async Task StaleEndpointsAreRecoveredThroughSharedTraversalNodes(DHTTransport transport)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var traversal = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
-            await using var provider = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download | DHTCapabilities.Provide));
-            await using var client = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await using var traversal = new MajDHTNode(NatOptions(transport));
+            await using var provider = new MajDHTNode(NatOptions(transport));
+            await using var client = new MajDHTNode(NatOptions(transport));
             await Task.WhenAll(traversal.StartAsync(token), provider.StartAsync(token), client.StartAsync(token));
             var content = Crypto.Random(4000);
             using var source = new MemoryStream(content);
@@ -157,19 +156,19 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             var traversalIdentity = new DHTIdentity();
-            var traversalOptions = NatOptions(DHTTransport.Tcp, DHTCapabilities.Traversal);
+            var traversalOptions = NatOptions(DHTTransport.Tcp);
             traversalOptions.UdpPort = 0;
-            var dualOptions = NatOptions(DHTTransport.Tcp, DHTCapabilities.Download | DHTCapabilities.Provide);
+            var dualOptions = NatOptions(DHTTransport.Tcp);
             dualOptions.UdpPort = 0;
             await using var traversal = new MajDHTNode(traversalOptions, traversalIdentity);
             await using var dual = new MajDHTNode(dualOptions);
-            await using var tcpOnly = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var tcpOnly = new MajDHTNode(NatOptions(DHTTransport.Tcp));
             await Task.WhenAll(traversal.StartAsync(token), dual.StartAsync(token), tcpOnly.StartAsync(token));
             var content = Crypto.Random(2049);
             using var source = new MemoryStream(content);
             var record = await dual.PublishAsync("nat/stale-udp", source, cancellationToken: token);
             // The Traversal node was observed at a UDP port where nothing listens; the TCP registration must still carry the session.
-            var stale = DHTPeer.Create(traversalIdentity, IPAddress.Loopback, traversal.LocalPeer.TcpPort(), 1, DHTCapabilities.Traversal);
+            var stale = DHTPeer.Create(traversalIdentity, IPAddress.Loopback, traversal.LocalPeer.TcpPort(), 1);
             await dual.RegisterTraversalAsync(stale, token);
             await tcpOnly.RegisterTraversalAsync(traversal.LocalPeer, token);
             await Task.Delay(TimeSpan.FromMilliseconds(300), token);
@@ -178,21 +177,6 @@ namespace MajDHTNetwork.Tests
             await traversal.StopAsync();
             var block = await tcpOnly.ReadBlockAsync(record, Hidden(dual), 0, cancellationToken: token);
             Assert.Equal(content, block.ToArray());
-        }
-
-        /// <summary>Rejects assistance from a peer that does not advertise the Traversal capability.</summary>
-        /// <returns>Completion after both public APIs reject the incapable peer.</returns>
-        [Fact]
-        public async Task NonTraversalPeersCannotRegisterOrIntroducePeers()
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-            var token = deadline.Token;
-            await using var client = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Download));
-            await using var ordinary = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Download));
-            await Task.WhenAll(client.StartAsync(token), ordinary.StartAsync(token));
-            var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 22000, 0, DHTCapabilities.Download);
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => client.RegisterTraversalAsync(ordinary.LocalPeer, token));
-            await Assert.ThrowsAnyAsync<ArgumentException>(() => client.TryPunchAsync(target, ordinary.LocalPeer, DHTTransport.Tcp, token));
         }
 
         /// <summary>Returns false when the requested peer has no live registration at the Traversal node.</summary>
@@ -205,9 +189,9 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var relay = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
-            await using var client = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
-            await using var target = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await using var relay = new MajDHTNode(NatOptions(transport));
+            await using var client = new MajDHTNode(NatOptions(transport));
+            await using var target = new MajDHTNode(NatOptions(transport));
             await Task.WhenAll(relay.StartAsync(token), client.StartAsync(token), target.StartAsync(token));
             await client.RegisterTraversalAsync(relay.LocalPeer, token);
             Assert.False(await client.TryPunchAsync(target.LocalPeer, relay.LocalPeer, transport, token));
@@ -220,10 +204,10 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var relay = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Traversal));
-            await using var client = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Download));
+            await using var relay = new MajDHTNode(NatOptions(DHTTransport.Tcp));
+            await using var client = new MajDHTNode(NatOptions(DHTTransport.Tcp));
             await Task.WhenAll(relay.StartAsync(token), client.StartAsync(token));
-            var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 22000, 0, DHTCapabilities.Download);
+            var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 22000, 0);
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.RegisterTraversalAsync(relay.LocalPeer, cancelled.Token));
@@ -241,12 +225,12 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             await using var relay = new StallingRelay(transport);
-            await using var client = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await using var client = new MajDHTNode(NatOptions(transport));
             await client.StartAsync(token);
             await client.RegisterTraversalAsync(relay.Peer, token);
             relay.Stall();
             var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback,
-                transport == DHTTransport.Tcp ? 22000 : 0, transport == DHTTransport.Udp ? 22000 : 0, DHTCapabilities.Download);
+                transport == DHTTransport.Tcp ? 22000 : 0, transport == DHTTransport.Udp ? 22000 : 0);
             using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
             var punch = client.TryPunchAsync(target, relay.Peer, transport, caller.Token);
             await relay.Entered.Task.WaitAsync(token);
@@ -265,13 +249,13 @@ namespace MajDHTNetwork.Tests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
             await using var relay = new StallingRelay(transport);
-            await using var client = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await using var client = new MajDHTNode(NatOptions(transport));
             await client.StartAsync(token);
             await client.RegisterTraversalAsync(relay.Peer, token);
             relay.Stall();
             await relay.Entered.Task.WaitAsync(token);
             var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback,
-                transport == DHTTransport.Tcp ? 22000 : 0, transport == DHTTransport.Udp ? 22000 : 0, DHTCapabilities.Download);
+                transport == DHTTransport.Tcp ? 22000 : 0, transport == DHTTransport.Udp ? 22000 : 0);
             var punch = client.TryPunchAsync(target, relay.Peer, transport, token);
             await client.StopAsync().WaitAsync(token);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => punch);
@@ -296,7 +280,7 @@ namespace MajDHTNetwork.Tests
         [InlineData(nameof(DHTNodeOptions.NatKeepAliveInterval), 25001)]
         public void InvalidNatLimitsAreRejected(string option, int value)
         {
-            var options = NatOptions(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = NatOptions(DHTTransport.Tcp);
             switch (option)
             {
                 case nameof(DHTNodeOptions.NatKeepAliveInterval):
@@ -327,7 +311,7 @@ namespace MajDHTNetwork.Tests
         [Fact]
         public void RegistrationLifetimeMustCoverThreePollIntervals()
         {
-            var options = NatOptions(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = NatOptions(DHTTransport.Tcp);
             options.NatPollInterval = TimeSpan.FromMilliseconds(400);
             options.NatRegistrationLifetime = TimeSpan.FromSeconds(1);
             Assert.ThrowsAny<ArgumentException>(() => options.Snapshot());
@@ -340,12 +324,12 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            var options = NatOptions(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = NatOptions(DHTTransport.Tcp);
             options.EnableNatTraversal = false;
             await using var client = new MajDHTNode(options);
-            await using var relay = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Traversal));
+            await using var relay = new MajDHTNode(NatOptions(DHTTransport.Tcp));
             await Task.WhenAll(client.StartAsync(token), relay.StartAsync(token));
-            var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 22000, 0, DHTCapabilities.Download);
+            var target = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 22000, 0);
             await Assert.ThrowsAnyAsync<InvalidOperationException>(() => client.RegisterTraversalAsync(relay.LocalPeer, token));
             Assert.False(await client.TryPunchAsync(target, relay.LocalPeer, DHTTransport.Tcp, token));
             await Assert.ThrowsAnyAsync<ArgumentNullException>(() => client.TryPunchAsync(null!, relay.LocalPeer, DHTTransport.Tcp, token));
@@ -353,7 +337,7 @@ namespace MajDHTNetwork.Tests
             await Assert.ThrowsAnyAsync<ArgumentException>(() => client.TryPunchAsync(target, relay.LocalPeer, (DHTTransport)255, token));
         }
 
-        /// <summary>Rejects modified tickets and the correct ticket sent from an unintroduced third-party endpoint.</summary>
+        /// <summary>Rejects modified tickets and keeps no route to an unintroduced endpoint that presents the correct ticket.</summary>
         /// <param name="transport">The only enabled transport.</param>
         /// <returns>Completion after negative replies and an ordinary transfer prove no route was retained.</returns>
         [Theory]
@@ -363,8 +347,8 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var relay = new MajDHTNode(NatOptions(transport, DHTCapabilities.Traversal));
-            await using var target = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await using var relay = new MajDHTNode(NatOptions(transport));
+            await using var target = new MajDHTNode(NatOptions(transport));
             await using var introduced = new NATProtocolPeer(transport);
             await using var substituted = new NATProtocolPeer(transport, introduced.Identity, introduced.Content);
             await Task.WhenAll(relay.StartAsync(token), target.StartAsync(token));
@@ -391,13 +375,15 @@ namespace MajDHTNetwork.Tests
             var forged = (byte[])ticket.Clone();
             forged[0] ^= 1;
             AssertStatus(await introduced.ExchangeAsync(target.LocalPeer, Operation.Punch, forged, token), 1);
-            AssertStatus(await substituted.ExchangeAsync(target.LocalPeer, Operation.Punch, ticket, token), 1);
+            // The same identity may probe from another port, which gives a route only once it accepts a probe there; it declines.
+            AssertStatus(await substituted.ExchangeAsync(target.LocalPeer, Operation.Punch, ticket, token), 0);
+            await substituted.PunchObserved.Task.WaitAsync(token);
             await relay.StopAsync();
             var failure = await Xunit.Record.ExceptionAsync(() => target.ReadBlockAsync(introduced.Record, introduced.Peer, 0, cancellationToken: token));
             Assert.NotNull(failure);
             Assert.True(failure is IOException || failure is SocketException || failure is TimeoutException,
                 "An invalid ticket or endpoint must not install a route to the otherwise valid content provider.");
-            var reachable = DHTPeer.Create(introduced.Identity, IPAddress.Loopback, introduced.Peer.TcpPort(), introduced.Peer.UdpPort(), DHTCapabilities.Provide);
+            var reachable = DHTPeer.Create(introduced.Identity, IPAddress.Loopback, introduced.Peer.TcpPort(), introduced.Peer.UdpPort());
             var direct = await target.ReadBlockAsync(introduced.Record, reachable, 0, cancellationToken: token);
             Assert.Equal(introduced.Content, direct.ToArray());
         }
@@ -417,7 +403,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var target = new MajDHTNode(NatOptions(transport, DHTCapabilities.Download));
+            await using var target = new MajDHTNode(NatOptions(transport));
             await using var sender = new NATProtocolPeer(transport);
             await target.StartAsync(token);
             AssertStatus(await sender.ExchangeAsync(target.LocalPeer, Operation.Punch, new byte[length], token), 1);
@@ -430,11 +416,11 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            var options = NatOptions(DHTTransport.Tcp, DHTCapabilities.Download);
+            var options = NatOptions(DHTTransport.Tcp);
             options.MaxTraversalNodes = 1;
             await using var client = new MajDHTNode(options);
-            await using var first = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Traversal));
-            await using var second = new MajDHTNode(NatOptions(DHTTransport.Tcp, DHTCapabilities.Traversal));
+            await using var first = new MajDHTNode(NatOptions(DHTTransport.Tcp));
+            await using var second = new MajDHTNode(NatOptions(DHTTransport.Tcp));
             await Task.WhenAll(client.StartAsync(token), first.StartAsync(token), second.StartAsync(token));
             await client.RegisterTraversalAsync(first.LocalPeer, token);
             await client.RegisterTraversalAsync(first.LocalPeer, token);
@@ -452,9 +438,8 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Creates fast real-loopback NAT options.</summary>
         /// <param name="transport">The only transport to bind.</param>
-        /// <param name="capabilities">The services advertised by the test node.</param>
         /// <returns>Independent options whose observed socket address is 127.0.0.1.</returns>
-        private static DHTNodeOptions NatOptions(DHTTransport transport, DHTCapabilities capabilities)
+        private static DHTNodeOptions NatOptions(DHTTransport transport)
         {
             return new DHTNodeOptions
             {
@@ -462,7 +447,6 @@ namespace MajDHTNetwork.Tests
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = transport,
-                Capabilities = capabilities,
                 RequestTimeout = TimeSpan.FromMilliseconds(700),
                 UdpAttempts = 2,
                 NatTraversalTimeout = TimeSpan.FromSeconds(3),
@@ -501,9 +485,9 @@ namespace MajDHTNetwork.Tests
             /// <param name="transport">The only transport to enable.</param>
             internal StallingRelay(DHTTransport transport)
             {
-                _transport = new SocketTransport(NatOptions(transport, DHTCapabilities.Traversal).Snapshot(), HandleAsync, NullLogger.Instance);
+                _transport = new SocketTransport(NatOptions(transport).Snapshot(), HandleAsync, NullLogger.Instance);
                 _transport.Bind();
-                Peer = DHTPeer.Create(_identity, IPAddress.Loopback, _transport.TcpPort, _transport.UdpPort, DHTCapabilities.Traversal);
+                Peer = DHTPeer.Create(_identity, IPAddress.Loopback, _transport.TcpPort, _transport.UdpPort);
                 _transport.Run();
             }
 
@@ -513,7 +497,7 @@ namespace MajDHTNetwork.Tests
                 Volatile.Write(ref _stall, true);
             }
 
-            /// <summary>Returns an authenticated observed endpoint or holds the response until cancelled.</summary>
+            /// <summary>Returns an authenticated empty poll or holds the response until cancelled.</summary>
             /// <param name="encoded">The encrypted traversal request.</param>
             /// <param name="transport">The transport carrying the authenticated request.</param>
             /// <param name="source">The real remote socket endpoint.</param>
@@ -529,8 +513,6 @@ namespace MajDHTNetwork.Tests
                     await Task.Delay(Timeout.Infinite, token);
                 }
                 using var body = new Wire();
-                body.PutText(source.Address.ToString());
-                body.PutLong(source.Port);
                 body.PutByte(0);
                 using var response = new Wire();
                 response.PutByte(0);

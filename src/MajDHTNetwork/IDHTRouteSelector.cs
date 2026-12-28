@@ -12,7 +12,8 @@ namespace MajDHTNetwork
     /// Routes are only attempted, never trusted: every response is still authenticated against the destination's identity.
     /// Authenticated routes that the node already learned through hole punching or traversal registrations are tried before the
     /// selected direct routes. The node attempts at most sixteen direct routes and thirty-two Traversal nodes, and skips
-    /// Traversal nodes that are local, the destination itself, expired, repeated or lack the Traversal capability.
+    /// Traversal nodes that are local, the destination itself or repeated. A Traversal node the node does not know yet must
+    /// first answer under its named identity.
     /// </remarks>
     public interface IDHTRouteSelector
     {
@@ -24,9 +25,10 @@ namespace MajDHTNetwork
 
         /// <summary>Orders the Traversal nodes to punch through after every direct attempt failed.</summary>
         /// <param name="destination">The destination, whose contact carries its hints.</param>
-        /// <param name="knownTraversalNodes">Routed Traversal nodes, nearest to the destination first.</param>
+        /// <param name="registeredTraversalNodes">The Traversal nodes that hold a live registration of the local node.</param>
         /// <param name="context">The local node's routing state.</param>
         /// <returns>The Traversal nodes in order; empty to fail without punching.</returns>
-        IReadOnlyList<DHTPeer> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTPeer> knownTraversalNodes, DHTRouteContext context);
+        IReadOnlyList<DHTTraversalNode> SelectTraversalNodes(DHTPeer destination, IReadOnlyList<DHTTraversalNode> registeredTraversalNodes,
+            DHTRouteContext context);
     }
 }

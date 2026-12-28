@@ -14,7 +14,7 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
         private readonly NodeContext _context;
-        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
         /// <summary>The authenticated exchange with one peer endpoint.</summary>
         private readonly PeerExchange _exchange;
@@ -26,6 +26,8 @@ namespace MajDHTNetwork.Node
         private readonly DirectExchanger _direct;
         /// <summary>The negotiation of direct paths through a Traversal node.</summary>
         private readonly PunchCoordinator _punching;
+        /// <summary>The contacts of named Traversal nodes.</summary>
+        private readonly TraversalResolver _resolver;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
@@ -33,7 +35,9 @@ namespace MajDHTNetwork.Node
         /// <param name="planner">The bounded route selection.</param>
         /// <param name="direct">The exchange over punched, hosted and observed direct routes.</param>
         /// <param name="punching">The negotiation of direct paths through a Traversal node.</param>
-        internal RequestClient(PeerLink link, PeerDirectory peers, RoutePlanner planner, DirectExchanger direct, PunchCoordinator punching)
+        /// <param name="resolver">The contacts of named Traversal nodes.</param>
+        internal RequestClient(PeerLink link, PeerDirectory peers, RoutePlanner planner, DirectExchanger direct, PunchCoordinator punching,
+            TraversalResolver resolver)
         {
             _context = link.Context;
             _contact = link.Contact;
@@ -42,6 +46,7 @@ namespace MajDHTNetwork.Node
             _planner = planner;
             _direct = direct;
             _punching = punching;
+            _resolver = resolver;
         }
 
         /// <summary>Performs an authenticated RPC, directly or over a punched path.</summary>
@@ -118,8 +123,18 @@ namespace MajDHTNetwork.Node
         private async Task<OwnedPacket> ExchangePunchedAsync(DHTPeer destination, ReadOnlyMemory<byte> envelope, Packet request, CancellationToken cancellationToken)
         {
             var preferred = _context.Options.PreferredTransport;
-            foreach (var traversal in _planner.SelectTraversalNodes(destination))
+            foreach (var named in _planner.SelectTraversalNodes(destination))
             {
+                DHTPeer traversal;
+                try
+                {
+                    traversal = await _resolver.ResolveAsync(named, cancellationToken).ConfigureAwait(false);
+                }
+                catch (IOException exception)
+                {
+                    _context.Log(LogLevel.Debug, "A selected Traversal node is unusable: ", exception);
+                    continue;
+                }
                 // A path can accept the small probes and still drop the request, so each transport is tried on its own.
                 foreach (var transport in new[] { preferred, NodeContext.OtherTransport(preferred) })
                 {

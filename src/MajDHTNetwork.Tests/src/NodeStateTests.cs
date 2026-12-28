@@ -184,7 +184,7 @@ namespace MajDHTNetwork.Tests
         /// <returns>The contact.</returns>
         private static DHTContact CreateContact(TimeSpan? lifetime = null)
         {
-            return DHTContact.Create(new DHTIdentity(), DHTCapabilities.Provide, DHTReachability.Public, false, Array.Empty<DHTPeer>(),
+            return DHTContact.Create(new DHTIdentity(), Array.Empty<DHTTraversalNode>(),
                 lifetime ?? TimeSpan.FromHours(1));
         }
 
