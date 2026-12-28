@@ -30,7 +30,7 @@ namespace MajDHTNetwork
                 throw new ArgumentException("A readable source stream is required.", nameof(source));
             }
             RequireProvider();
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             // A stale revision fails before the stream is read; the check is repeated when the signed record is registered.
             ValidateRevision(name, revision);
             // Reading, hashing and storing run outside the publication gate, so several publications proceed at once.
@@ -38,7 +38,7 @@ namespace MajDHTNetwork
             (string FileHash, long Length)? content;
             using (var leaves = new Wire())
             {
-                content = await StoreContentAsync(source, _options.BlockSize, _options.MaxFileSize, leaves, cancellation.Token)
+                content = await StoreContentAsync(source, _context.Options.BlockSize, _context.Options.MaxFileSize, leaves, cancellation.Token)
                     .ConfigureAwait(false);
                 if (content == null)
                 {
@@ -46,11 +46,11 @@ namespace MajDHTNetwork
                 }
                 tree = new MerkleTree(leaves.WrittenSpan);
             }
-            var record = DHTRecord.Create(_identity, name, content.Value.FileHash, tree.Root,
-                content.Value.Length, _options.BlockSize, revision, DateTimeOffset.UtcNow.Add(_options.RecordLifetime));
+            var record = DHTRecord.Create(_context.Identity, name, content.Value.FileHash, tree.Root,
+                content.Value.Length, _context.Options.BlockSize, revision, DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
             await RegisterPublicationAsync(record, tree, cancellation.Token).ConfigureAwait(false);
             await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Content publication completed.");
+            _context.Log(LogLevel.Information, "Content publication completed.");
             return record;
         }
 
@@ -84,20 +84,20 @@ namespace MajDHTNetwork
         {
             Crypto.ParseHash(fileHash);
             var blockCount = CountLeaves(leaves);
-            if (length < 0 || length > _options.MaxFileSize || blockCount > _options.MaxLocalLeaves
-                || blockCount != Math.Max(1L, (length + _options.BlockSize - 1) / _options.BlockSize))
+            if (length < 0 || length > _context.Options.MaxFileSize || blockCount > _context.Options.MaxLocalLeaves
+                || blockCount != Math.Max(1L, (length + _context.Options.BlockSize - 1) / _context.Options.BlockSize))
             {
                 throw new ArgumentException("The leaves do not describe content of this length within the configured limits.", nameof(leaves));
             }
             RequireProvider();
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             ValidateRevision(name, revision);
             var tree = new MerkleTree(leaves.Span);
-            var record = DHTRecord.Create(_identity, name, fileHash, tree.Root, length, _options.BlockSize, revision,
-                DateTimeOffset.UtcNow.Add(_options.RecordLifetime));
+            var record = DHTRecord.Create(_context.Identity, name, fileHash, tree.Root, length, _context.Options.BlockSize, revision,
+                DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
             await RegisterPublicationAsync(record, tree, cancellation.Token).ConfigureAwait(false);
             await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Content publication from precomputed leaves completed.");
+            _context.Log(LogLevel.Information, "Content publication from precomputed leaves completed.");
             return record;
         }
 
@@ -117,19 +117,19 @@ namespace MajDHTNetwork
                 throw new ArgumentNullException(nameof(content));
             }
             RequireProvider();
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             ValidateRevision(name, revision);
             MerkleTree tree;
-            lock (_gate)
+            lock (_context.Gate)
             {
-                if (!_contents.TryGetValue(ContentId(content), out var local) || !local.Record.SameContent(content))
+                if (!_contents.TryGetValue(content.ContentId, out var local) || !local.Record.SameContent(content))
                 {
                     throw new ArgumentException("The specified content geometry is not registered locally.", nameof(content));
                 }
                 tree = local.Tree;
             }
-            var record = DHTRecord.Create(_identity, name, content.FileHash, content.MerkleRoot, content.Length,
-                content.BlockSize, revision, DateTimeOffset.UtcNow.Add(_options.RecordLifetime));
+            var record = DHTRecord.Create(_context.Identity, name, content.FileHash, content.MerkleRoot, content.Length,
+                content.BlockSize, revision, DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
             await RegisterPublicationAsync(record, tree, cancellation.Token).ConfigureAwait(false);
             await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
             return record;
@@ -177,16 +177,16 @@ namespace MajDHTNetwork
             }
             if (record.IsWithdrawn)
             {
-                using var withdrawal = OperationCancellation(cancellationToken);
+                using var withdrawal = _context.OperationCancellation(cancellationToken);
                 CacheRecord(record, null);
                 return await AnnounceWithdrawalAsync(record, null, publication: true, withdrawal.Token).ConfigureAwait(false);
             }
             RequireProvider();
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             MerkleTree tree;
-            lock (_gate)
+            lock (_context.Gate)
             {
-                if (!_contents.TryGetValue(ContentId(record), out var content) || !content.Record.SameContent(record))
+                if (!_contents.TryGetValue(record.ContentId, out var content) || !content.Record.SameContent(record))
                 {
                     throw new ArgumentException("Content is not registered locally.", nameof(record));
                 }
@@ -226,11 +226,11 @@ namespace MajDHTNetwork
                 throw new ArgumentException("A signed content manifest, not a withdrawal, and a readable source are required.");
             }
             RequireProvider();
-            if (record.IsExpired || record.Length > _options.MaxFileSize || record.BlockCount > _options.MaxLocalLeaves)
+            if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
             {
                 throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             using var leaves = new Wire();
             var content = await StoreContentAsync(source, record.BlockSize, record.Length, leaves, cancellation.Token).ConfigureAwait(false);
             if (content == null || content.Value.Length != record.Length || content.Value.FileHash != record.FileHash)
@@ -239,7 +239,7 @@ namespace MajDHTNetwork
             }
             RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
             var replicas = await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Local content import completed.");
+            _context.Log(LogLevel.Information, "Local content import completed.");
             return replicas;
         }
 
@@ -279,7 +279,7 @@ namespace MajDHTNetwork
             }
             var blockCount = CountLeaves(leaves);
             RequireProvider();
-            if (record.IsExpired || record.Length > _options.MaxFileSize || record.BlockCount > _options.MaxLocalLeaves)
+            if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
             {
                 throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");
             }
@@ -287,10 +287,10 @@ namespace MajDHTNetwork
             {
                 throw new InvalidDataException("The leaf count differs from the signed block count.");
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             RegisterContent(record, new MerkleTree(leaves.Span));
             var replicas = await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Local content import from precomputed leaves completed.");
+            _context.Log(LogLevel.Information, "Local content import from precomputed leaves completed.");
             return replicas;
         }
 
@@ -340,7 +340,7 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentException("A signed content manifest, not a withdrawal, and a writable destination are required.");
             }
-            if (record.IsExpired || record.Length > _options.MaxFileSize || record.BlockCount > _options.MaxLocalLeaves)
+            if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
             {
                 throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");
             }
@@ -352,11 +352,11 @@ namespace MajDHTNetwork
                     throw new InvalidDataException("The signed manifest differs from the independently trusted file hash.");
                 }
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             var providers = new List<DHTPeer>(await FindProvidersAsync(record.FileHash, cancellation.Token).ConfigureAwait(false));
-            lock (_gate)
+            lock (_context.Gate)
             {
-                if (_contents.ContainsKey(ContentId(record)) && !providers.Exists(peer => peer.NodeId == NodeId))
+                if (_contents.ContainsKey(record.ContentId) && !providers.Exists(peer => peer.NodeId == NodeId))
                 {
                     providers.Insert(0, new DHTPeer(_self!, Array.Empty<DHTEndpoint>()));
                 }
@@ -376,11 +376,11 @@ namespace MajDHTNetwork
                 throw new InvalidDataException("Complete file SHA-256 verification failed.");
             }
             RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
-            if ((_options.Capabilities & DHTCapabilities.Provide) != 0)
+            if ((_context.Options.Capabilities & DHTCapabilities.Provide) != 0)
             {
                 await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
             }
-            Log(LogLevel.Information, "Content download and full verification completed.");
+            _context.Log(LogLevel.Information, "Content download and full verification completed.");
             return record;
         }
 
@@ -412,7 +412,7 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentOutOfRangeException(nameof(index));
             }
-            if (record.IsExpired || record.Length > _options.MaxFileSize)
+            if (record.IsExpired || record.Length > _context.Options.MaxFileSize)
             {
                 throw new InvalidDataException("Invalid or oversized manifest.");
             }
@@ -420,7 +420,7 @@ namespace MajDHTNetwork
             {
                 RequireDownloader();
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             using var block = await ReadBlockCoreAsync(record, provider, index, forwarder, cancellation.Token).ConfigureAwait(false);
             // A pooled frame never escapes as a public result: a remote block is copied before its frame is released.
             return block.Preserve();
@@ -477,11 +477,11 @@ namespace MajDHTNetwork
                 try
                 {
                     var acquired = await _contentFallback.TryAcquireAsync(record, cancellationToken).ConfigureAwait(false);
-                    Log(LogLevel.Debug, acquired ? "Content fallback made requested content available." : "Content fallback declined a request.");
+                    _context.Log(LogLevel.Debug, acquired ? "Content fallback made requested content available." : "Content fallback declined a request.");
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
-                    Log(LogLevel.Warning, "Content fallback failed: ", exception);
+                    _context.Log(LogLevel.Warning, "Content fallback failed: ", exception);
                 }
             }
             return await ReadLocalBlockAsync(record, index, cancellationToken).ConfigureAwait(false);
@@ -492,9 +492,9 @@ namespace MajDHTNetwork
         /// <returns>Whether blocks of this geometry can be served from the local store.</returns>
         private bool IsContentRegistered(DHTRecord record)
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
-                return _contents.TryGetValue(ContentId(record), out var found) && found.Record.SameContent(record);
+                return _contents.TryGetValue(record.ContentId, out var found) && found.Record.SameContent(record);
             }
         }
 
@@ -506,9 +506,9 @@ namespace MajDHTNetwork
         private async Task<(ReadOnlyMemory<byte> Bytes, MerkleTree Tree)> ReadLocalBlockAsync(DHTRecord record, int index, CancellationToken cancellationToken)
         {
             LocalContent content;
-            lock (_gate)
+            lock (_context.Gate)
             {
-                if (!_contents.TryGetValue(ContentId(record), out var found) || !found.Record.SameContent(record))
+                if (!_contents.TryGetValue(record.ContentId, out var found) || !found.Record.SameContent(record))
                 {
                     throw new IOException("The requested content geometry is not available locally.");
                 }
@@ -539,20 +539,20 @@ namespace MajDHTNetwork
             {
                 throw new InvalidDataException("The complete Merkle tree differs from the signed manifest.");
             }
-            lock (_gate)
+            lock (_context.Gate)
             {
                 PruneIfDueLocked();
-                var id = ContentId(record);
-                if (CountOtherLeavesLocked(id) + tree.Count > _options.MaxLocalLeaves)
+                var id = record.ContentId;
+                if (CountOtherLeavesLocked(id) + tree.Count > _context.Options.MaxLocalLeaves)
                 {
                     // Trees of expired records count until they are pruned; refuse only when live trees fill the quota.
                     PruneLocked();
-                    if (CountOtherLeavesLocked(id) + tree.Count > _options.MaxLocalLeaves)
+                    if (CountOtherLeavesLocked(id) + tree.Count > _context.Options.MaxLocalLeaves)
                     {
                         throw new IOException("The local Merkle metadata quota is full.");
                     }
                 }
-                CacheRecord(record, (_options.Capabilities & DHTCapabilities.Provide) == 0 ? null : new DHTPeer(_self!, Array.Empty<DHTEndpoint>()));
+                CacheRecord(record, (_context.Options.Capabilities & DHTCapabilities.Provide) == 0 ? null : new DHTPeer(_self!, Array.Empty<DHTEndpoint>()));
                 SetLocalContentLocked(id, new LocalContent(record, tree));
             }
         }
@@ -609,19 +609,19 @@ namespace MajDHTNetwork
             var accepted = await ReplicateAsync(record, record.Key.RoutingId, record.FileHash, publication, cancellationToken).ConfigureAwait(false);
             if (accepted == 0)
             {
-                Log(LogLevel.Warning, "Publication is available locally; no remote replica accepted the announcement.");
+                _context.Log(LogLevel.Warning, "Publication is available locally; no remote replica accepted the announcement.");
             }
             return accepted;
         }
 
         /// <summary>Gets the outgoing requests one lookup issues at once: every path at full parallelism.</summary>
-        private int LookupFootprint => _options.DisjointLookupPaths * _options.LookupParallelism;
+        private int LookupFootprint => _context.Options.DisjointLookupPaths * _context.Options.LookupParallelism;
 
         /// <summary>
         /// Gets whether the two lookups of a replication run at once, which they only do when both fit into the outgoing
         /// exchange budget together, so a replication never bursts beyond what one lookup already needs.
         /// </summary>
-        private bool ConcurrentReplicationLookups => 2 * LookupFootprint <= _options.MaxConcurrentRequests;
+        private bool ConcurrentReplicationLookups => 2 * LookupFootprint <= _context.Options.MaxConcurrentRequests;
 
         /// <summary>
         /// Gets the outgoing requests one replication issues at once, which is also the parallelism of its store requests: both
@@ -633,7 +633,7 @@ namespace MajDHTNetwork
         /// Gets how many replications fit into the outgoing exchange budget at once, at least one; it also bounds the records
         /// that maintenance reannounces at once.
         /// </summary>
-        private int MaxConcurrentReplications => Math.Max(1, _options.MaxConcurrentRequests / ReplicationFootprint);
+        private int MaxConcurrentReplications => Math.Max(1, _context.Options.MaxConcurrentRequests / ReplicationFootprint);
 
         /// <summary>
         /// Gets how long no publication may have waited for or held a replication slot before a maintenance reannouncement
@@ -687,7 +687,7 @@ namespace MajDHTNetwork
                 StoreMessage.WriteRequest(body, record);
                 var request = body.WrittenMemory;
                 var accepted = 0;
-                await ForEachAsync(new List<DHTPeer>(peers.Values), Math.Min(ReplicationFootprint, _options.MaxConcurrentRequests), async peer =>
+                await ForEachAsync(new List<DHTPeer>(peers.Values), Math.Min(ReplicationFootprint, _context.Options.MaxConcurrentRequests), async peer =>
                 {
                     if (await StoreAsync(peer, record, request, cancellationToken).ConfigureAwait(false))
                     {
@@ -696,7 +696,7 @@ namespace MajDHTNetwork
                 }).ConfigureAwait(false);
                 if (accepted > 0)
                 {
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
                         _announced[record.Key.ToString()] = (record.Revision, Stopwatch.GetTimestamp());
                     }
@@ -726,7 +726,7 @@ namespace MajDHTNetwork
             catch (Exception exception) when (IsPeerFailure(exception))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Log(LogLevel.Debug, record.IsWithdrawn ? "Withdrawal replication failed: " : "Replica announcement failed: ", exception);
+                _context.Log(LogLevel.Debug, record.IsWithdrawn ? "Withdrawal replication failed: " : "Replica announcement failed: ", exception);
                 return false;
             }
         }
@@ -763,7 +763,7 @@ namespace MajDHTNetwork
                 {
                     break;
                 }
-                if (length + count > maxLength || (leaves.Length / 32) >= _options.MaxLocalLeaves)
+                if (length + count > maxLength || (leaves.Length / 32) >= _context.Options.MaxLocalLeaves)
                 {
                     return null;
                 }
@@ -799,7 +799,7 @@ namespace MajDHTNetwork
         private void ValidateRevision(string name, long revision)
         {
             var key = new DHTKey(NodeId, name);
-            lock (_gate)
+            lock (_context.Gate)
             {
                 if (revision <= 0 || (_revisions.TryGetValue(key.ToString(), out var observed) && observed.Record.Revision >= revision))
                 {
@@ -812,7 +812,7 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidOperationException">Downloading is disabled.</exception>
         private void RequireDownloader()
         {
-            if ((_options.Capabilities & DHTCapabilities.Download) == 0)
+            if ((_context.Options.Capabilities & DHTCapabilities.Download) == 0)
             {
                 throw new InvalidOperationException("Download capability is required for content transfers.");
             }
@@ -822,7 +822,7 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidOperationException">Content providing is disabled.</exception>
         private void RequireProvider()
         {
-            if ((_options.Capabilities & DHTCapabilities.Provide) == 0)
+            if ((_context.Options.Capabilities & DHTCapabilities.Provide) == 0)
             {
                 throw new InvalidOperationException("Content-providing capability is required for publication.");
             }

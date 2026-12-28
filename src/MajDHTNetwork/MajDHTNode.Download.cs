@@ -79,8 +79,8 @@ namespace MajDHTNetwork
                 _digest = digest;
                 _leaves = leaves;
                 _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                _window = node._options.MaxConcurrentBlockRequests * 2;
-                _perPeerLimit = node._options.MaxBlockRequestsPerPeer;
+                _window = node._context.Options.MaxConcurrentBlockRequests * 2;
+                _perPeerLimit = node._context.Options.MaxBlockRequestsPerPeer;
                 // A random rotation order keeps equally ranked providers, such as many unmeasured Sybil providers, from being
                 // chosen in a predictable discovery order.
                 var shuffled = new List<DHTPeer>(providers);
@@ -99,7 +99,7 @@ namespace MajDHTNetwork
             /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
             internal async Task RunAsync()
             {
-                var workers = new Task[Math.Min(_node._options.MaxConcurrentBlockRequests, _record.BlockCount)];
+                var workers = new Task[Math.Min(_node._context.Options.MaxConcurrentBlockRequests, _record.BlockCount)];
                 for (var index = 0; index < workers.Length; index++)
                 {
                     workers[index] = WorkAsync();
@@ -141,7 +141,7 @@ namespace MajDHTNetwork
                         catch (Exception exception) when (IsPeerFailure(exception))
                         {
                             token.ThrowIfCancellationRequested();
-                            _node.Log(LogLevel.Warning, "Provider block rejected: ", exception);
+                            _node._context.Log(LogLevel.Warning, "Provider block rejected: ", exception);
                             Reject(lease.Value, exception);
                             continue;
                         }
@@ -237,7 +237,7 @@ namespace MajDHTNetwork
                     {
                         continue;
                     }
-                    var loss = provider.IsLocal ? 0 : _node.PacketLossRate(provider.Peer.NodeId);
+                    var loss = provider.IsLocal ? 0 : _node._statistics.PacketLossRate(provider.Peer.NodeId);
                     if (best == null || Better(provider, loss, best, bestLoss, index))
                     {
                         best = provider;

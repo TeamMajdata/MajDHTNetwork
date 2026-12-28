@@ -7,6 +7,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using MajDHTNetwork.Transport;
 
@@ -31,18 +32,18 @@ namespace MajDHTNetwork
         /// <exception cref="OperationCanceledException">Joining was cancelled.</exception>
         public async Task<int> BootstrapAsync(CancellationToken cancellationToken = default)
         {
-            using var cancellation = OperationCancellation(cancellationToken);
-            if (_options.BootstrapEndpoints.Count == 0)
+            using var cancellation = _context.OperationCancellation(cancellationToken);
+            if (_context.Options.BootstrapEndpoints.Count == 0)
             {
                 throw new InvalidOperationException("No bootstrap endpoints are configured.");
             }
             var joined = 0;
             Exception? last = null;
-            foreach (var endpoint in _options.BootstrapEndpoints)
+            foreach (var endpoint in _context.Options.BootstrapEndpoints)
             {
                 try
                 {
-                    var peer = await HelloAsync(endpoint, _options.PreferredTransport, cancellation.Token).ConfigureAwait(false);
+                    var peer = await HelloAsync(endpoint, _context.Options.PreferredTransport, cancellation.Token).ConfigureAwait(false);
                     await RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
                     joined++;
                 }
@@ -50,7 +51,7 @@ namespace MajDHTNetwork
                 {
                     cancellation.Token.ThrowIfCancellationRequested();
                     last = exception;
-                    Log(LogLevel.Warning, "Bootstrap endpoint did not answer: ", exception);
+                    _context.Log(LogLevel.Warning, "Bootstrap endpoint did not answer: ", exception);
                 }
             }
             if (joined == 0)
@@ -58,7 +59,7 @@ namespace MajDHTNetwork
                 throw new IOException("No bootstrap endpoint answered.", last);
             }
             await LookupAsync(0, NodeId, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Bootstrap and neighbor discovery completed.");
+            _context.Log(LogLevel.Information, "Bootstrap and neighbor discovery completed.");
             return joined;
         }
 
@@ -90,16 +91,16 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentException("A unicast address and a non-zero port are required.", nameof(endpoint));
             }
-            var first = preferredTransport ?? _options.PreferredTransport;
+            var first = preferredTransport ?? _context.Options.PreferredTransport;
             if (first != DHTTransport.Tcp && first != DHTTransport.Udp)
             {
                 throw new ArgumentException("A TCP or UDP transport is required.", nameof(preferredTransport));
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             var peer = await HelloAsync(NetworkScope.CopyEndpoint(endpoint), first, cancellation.Token).ConfigureAwait(false);
             await RegisterBootstrapAssistantsAsync(peer, cancellation.Token).ConfigureAwait(false);
             await LookupAsync(0, NodeId, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Peer added and neighbor discovery completed.");
+            _context.Log(LogLevel.Information, "Peer added and neighbor discovery completed.");
             return peer;
         }
 
@@ -116,11 +117,11 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentException("A remote bootstrap contact is required.", nameof(bootstrap));
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             using var pong = await RequestAsync(bootstrap, Operation.Ping, Array.Empty<byte>(), cancellation.Token).ConfigureAwait(false);
             await RegisterBootstrapAssistantsAsync(bootstrap, cancellation.Token).ConfigureAwait(false);
             await LookupAsync(0, NodeId, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Bootstrap authentication and neighbor discovery completed.");
+            _context.Log(LogLevel.Information, "Bootstrap authentication and neighbor discovery completed.");
         }
 
         /// <summary>
@@ -133,7 +134,7 @@ namespace MajDHTNetwork
         /// <exception cref="OperationCanceledException">Registration was cancelled.</exception>
         private async Task RegisterBootstrapAssistantsAsync(DHTPeer bootstrap, CancellationToken cancellationToken)
         {
-            if ((bootstrap.Capabilities & DHTCapabilities.Traversal) != 0 && HasTraversalRoom())
+            if ((bootstrap.Capabilities & DHTCapabilities.Traversal) != 0 && _sessions.HasTraversalRoom())
             {
                 try
                 {
@@ -142,10 +143,10 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Log(LogLevel.Warning, "Bootstrap traversal registration failed: ", exception);
+                    _context.Log(LogLevel.Warning, "Bootstrap traversal registration failed: ", exception);
                 }
             }
-            if ((bootstrap.Capabilities & DHTCapabilities.Forwarder) != 0 && HasForwarderRoom())
+            if ((bootstrap.Capabilities & DHTCapabilities.Forwarder) != 0 && _sessions.HasForwarderRoom())
             {
                 try
                 {
@@ -154,7 +155,7 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Log(LogLevel.Warning, "Bootstrap forwarding session failed: ", exception);
+                    _context.Log(LogLevel.Warning, "Bootstrap forwarding session failed: ", exception);
                 }
             }
         }
@@ -171,7 +172,7 @@ namespace MajDHTNetwork
             Exception? last = null;
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var transport = attempt == 0 ? first : OtherTransport(first);
+                var transport = attempt == 0 ? first : NodeContext.OtherTransport(first);
                 try
                 {
                     return await HelloAtAsync(transport, endpoint, null, cancellationToken).ConfigureAwait(false);
@@ -202,11 +203,11 @@ namespace MajDHTNetwork
         {
             var request = new Packet(LocalContact, Crypto.Random(16), (byte)Operation.Hello, ReadOnlyMemory<byte>.Empty);
             var counter = new TransmissionCounter();
-            using var encoded = await _transport.ExchangeAtAsync(transport, endpoint, request.SealHello(_identity), cancellationToken, counter)
+            using var encoded = await _transport.ExchangeAtAsync(transport, endpoint, request.SealHello(_context.Identity), cancellationToken, counter)
                 .ConfigureAwait(false);
             // The contact and endpoint read below are copies, so the frame is released when this method ends.
-            var response = Packet.Open(_identity, encoded.Bytes);
-            var isAcceptedSender = response.Sender.NodeId != NodeId && HasRequiredWork(response.Sender);
+            var response = Packet.Open(_context.Identity, encoded.Bytes);
+            var isAcceptedSender = response.Sender.NodeId != NodeId && _context.HasRequiredWork(response.Sender);
             var isCorrelated = isAcceptedSender && response.Kind == (request.Kind | 128)
                 && CryptographicOperations.FixedTimeEquals(response.RequestId.Span, request.RequestId.Span);
             var isExpectedNode = expectedNodeId == null || response.Sender.NodeId == expectedNodeId;
@@ -221,7 +222,7 @@ namespace MajDHTNetwork
             ObservePeer(response.Sender, peer.Endpoints[0]);
             RecordObservation(response.Sender, endpoint.Address, transport, observed);
             // The responder is unknown until it answers, so only answered Hello exchanges enter its statistics.
-            RecordTransmissions(response.Sender.NodeId, transport, endpoint, counter);
+            _statistics.RecordTransmissions(response.Sender.NodeId, transport, endpoint, counter);
             return peer;
         }
 
@@ -232,14 +233,14 @@ namespace MajDHTNetwork
             await Task.Yield();
             try
             {
-                await BootstrapAsync(_lifetime.Token).ConfigureAwait(false);
+                await BootstrapAsync(_context.Lifetime).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
             catch (Exception exception) when (IsPeerFailure(exception) || exception is InvalidOperationException)
             {
-                Log(LogLevel.Warning, "Background bootstrap failed: ", exception);
+                _context.Log(LogLevel.Warning, "Background bootstrap failed: ", exception);
             }
         }
 
@@ -252,7 +253,7 @@ namespace MajDHTNetwork
         public async Task<IReadOnlyList<DHTPeer>> FindNodesAsync(string routingId, CancellationToken cancellationToken = default)
         {
             Crypto.ParseHash(routingId);
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             var result = await LookupAsync(0, routingId, cancellation.Token).ConfigureAwait(false);
             return result.Peers.AsReadOnly();
         }
@@ -269,7 +270,7 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentException("An initialized publisher-scoped key is required.", nameof(key));
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             var result = await LookupAsync(1, key.ToString(), cancellation.Token).ConfigureAwait(false);
             if (result.Record != null)
             {
@@ -287,7 +288,7 @@ namespace MajDHTNetwork
         public async Task<IReadOnlyList<DHTPeer>> FindProvidersAsync(string fileHash, CancellationToken cancellationToken = default)
         {
             Crypto.ParseHash(fileHash);
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             var result = await LookupAsync(2, fileHash, cancellation.Token).ConfigureAwait(false);
             return result.Providers.AsReadOnly();
         }
@@ -305,8 +306,8 @@ namespace MajDHTNetwork
         private async Task<LookupResult> LookupAsync(byte mode, string target, CancellationToken cancellationToken)
         {
             var routingId = mode == 1 ? DHTKey.Parse(target).RoutingId : target;
-            var seeds = RoutedPeers(routingId, _options.BucketSize);
-            var pathCount = Math.Max(1, Math.Min(_options.DisjointLookupPaths, seeds.Count));
+            var seeds = RoutedPeers(routingId, _context.Options.BucketSize);
+            var pathCount = Math.Max(1, Math.Min(_context.Options.DisjointLookupPaths, seeds.Count));
             var pathSeeds = new List<DHTPeer>[pathCount];
             for (var path = 0; path < pathCount; path++)
             {
@@ -317,7 +318,7 @@ namespace MajDHTNetwork
             {
                 pathSeeds[index % pathCount].Add(seeds[index]);
             }
-            var budget = new LookupBudget(_options.MaxLookupQueries, pathCount);
+            var budget = new LookupBudget(_context.Options.MaxLookupQueries, pathCount);
             var paths = new Task<LookupResult>[pathCount];
             for (var path = 0; path < pathCount; path++)
             {
@@ -329,7 +330,7 @@ namespace MajDHTNetwork
             var providers = new Dictionary<string, DHTPeer>();
             if (mode == 1)
             {
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     if (_records.TryGetValue(target, out var record) && !record.IsExpired)
                     {
@@ -361,9 +362,9 @@ namespace MajDHTNetwork
             }
             var closestList = new List<DHTPeer>(closest.Values);
             XorDistanceComparer.Sort(closestList, routingId);
-            if (closestList.Count > _options.BucketSize)
+            if (closestList.Count > _context.Options.BucketSize)
             {
-                closestList.RemoveRange(_options.BucketSize, closestList.Count - _options.BucketSize);
+                closestList.RemoveRange(_context.Options.BucketSize, closestList.Count - _context.Options.BucketSize);
             }
             var providerList = new List<DHTPeer>(providers.Values);
             XorDistanceComparer.Sort(providerList, routingId);
@@ -400,9 +401,9 @@ namespace MajDHTNetwork
                 cancellationToken.ThrowIfCancellationRequested();
                 var ordered = new List<DHTPeer>(candidates.Values);
                 XorDistanceComparer.Sort(ordered, routingId);
-                if (ordered.Count > _options.BucketSize)
+                if (ordered.Count > _context.Options.BucketSize)
                 {
-                    ordered.RemoveRange(_options.BucketSize, ordered.Count - _options.BucketSize);
+                    ordered.RemoveRange(_context.Options.BucketSize, ordered.Count - _context.Options.BucketSize);
                 }
                 var batch = new List<Task<LookupResult?>>();
                 var queried = new List<DHTPeer>();
@@ -415,7 +416,7 @@ namespace MajDHTNetwork
                     }
                     queried.Add(peer);
                     batch.Add(QueryLookupAsync(peer, mode, target, cancellationToken));
-                    if (batch.Count >= _options.LookupParallelism || budget.Exhausted(path))
+                    if (batch.Count >= _context.Options.LookupParallelism || budget.Exhausted(path))
                     {
                         break;
                     }
@@ -439,7 +440,7 @@ namespace MajDHTNetwork
                         var isReachableRemote = peer.NodeId != NodeId && peer.Reachability != DHTReachability.Private;
                         var isOwnedByPath = isReachableRemote && (!budget.IsClaimed(peer.NodeId) || responsive.Contains(peer.NodeId));
                         var fitsCandidates = isOwnedByPath
-                            && (candidates.Count < _options.MaxLookupQueries * 16 || candidates.ContainsKey(peer.NodeId));
+                            && (candidates.Count < _context.Options.MaxLookupQueries * 16 || candidates.ContainsKey(peer.NodeId));
                         if (fitsCandidates)
                         {
                             if (!candidates.TryGetValue(peer.NodeId, out var existing) || peer.Sequence > existing.Sequence)
@@ -457,7 +458,7 @@ namespace MajDHTNetwork
                     }
                     foreach (var provider in reply.Providers)
                     {
-                        if ((provider.Capabilities & DHTCapabilities.Provide) != 0 && providers.Count < _options.MaxLookupQueries * 16)
+                        if ((provider.Capabilities & DHTCapabilities.Provide) != 0 && providers.Count < _context.Options.MaxLookupQueries * 16)
                         {
                             providers[provider.NodeId] = provider;
                         }
@@ -556,12 +557,12 @@ namespace MajDHTNetwork
                 var found = FindMessage.ReadResponse(reader);
                 var record = found.Record;
                 var peers = found.Peers;
-                peers.RemoveAll(referred => !HasRequiredWork(referred.Contact));
+                peers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
                 AttachResponderEndpoints(peers, peer);
                 var providers = found.Providers;
-                providers.RemoveAll(referred => !HasRequiredWork(referred.Contact));
+                providers.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
                 AttachResponderEndpoints(providers, peer);
-                if (record != null && (mode != 1 || record.Key.ToString() != target || record.Length > _options.MaxFileSize))
+                if (record != null && (mode != 1 || record.Key.ToString() != target || record.Length > _context.Options.MaxFileSize))
                 {
                     throw new InvalidDataException("Lookup returned a record for an unrelated key or excessive size.");
                 }
@@ -571,7 +572,7 @@ namespace MajDHTNetwork
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 _routing.Remove(peer.NodeId);
-                Log(LogLevel.Debug, "Lookup peer was unusable: ", exception);
+                _context.Log(LogLevel.Debug, "Lookup peer was unusable: ", exception);
                 return null;
             }
         }
@@ -625,7 +626,7 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidDataException">The publisher signed conflicting equal-revision content.</exception>
         private bool IsCurrentRevision(DHTRecord record)
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
                 if (_revisions.TryGetValue(record.Key.ToString(), out var observed))
                 {
@@ -650,11 +651,11 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidDataException">The record is expired, too large or conflicts with its revision.</exception>
         private void CacheRecord(DHTRecord record, DHTPeer? provider, IPAddress? providerAddress = null)
         {
-            if (record.IsExpired || record.Length > _options.MaxFileSize)
+            if (record.IsExpired || record.Length > _context.Options.MaxFileSize)
             {
                 throw new InvalidDataException("Publication is expired or exceeds the node's file limit.");
             }
-            lock (_gate)
+            lock (_context.Gate)
             {
                 PruneIfDueLocked();
                 var key = record.Key.ToString();
@@ -678,7 +679,7 @@ namespace MajDHTNetwork
                 }
                 if (!_providers.TryGetValue(record.FileHash, out var providers))
                 {
-                    if (_providers.Count >= _options.MaxRecords)
+                    if (_providers.Count >= _context.Options.MaxRecords)
                     {
                         return;
                     }
@@ -738,7 +739,7 @@ namespace MajDHTNetwork
         private List<DHTPeer> LocalProviders(string fileHash)
         {
             var result = new List<DHTPeer>();
-            lock (_gate)
+            lock (_context.Gate)
             {
                 if (_providers.TryGetValue(fileHash, out var providers))
                 {
@@ -763,16 +764,16 @@ namespace MajDHTNetwork
         /// <exception cref="IOException">The revision or record quota is full of unexpired entries.</exception>
         private void EnsureRecordRoomLocked(string key)
         {
-            var revisionQuota = _options.MaxRecords * 4;
+            var revisionQuota = _context.Options.MaxRecords * 4;
             if ((!_revisions.ContainsKey(key) && _revisions.Count >= revisionQuota)
-                || (!_records.ContainsKey(key) && _records.Count >= _options.MaxRecords))
+                || (!_records.ContainsKey(key) && _records.Count >= _context.Options.MaxRecords))
             {
                 PruneLocked();
                 if (!_revisions.ContainsKey(key) && _revisions.Count >= revisionQuota)
                 {
                     throw new IOException("The retained revision quota is full.");
                 }
-                if (!_records.ContainsKey(key) && _records.Count >= _options.MaxRecords)
+                if (!_records.ContainsKey(key) && _records.Count >= _context.Options.MaxRecords)
                 {
                     throw new IOException("The local DHT record quota is full.");
                 }
@@ -819,7 +820,7 @@ namespace MajDHTNetwork
                 else if (!entry.Value.IsWithdrawn)
                 {
                     referenced.Add(entry.Value.FileHash);
-                    geometries.Add(ContentId(entry.Value));
+                    geometries.Add(entry.Value.ContentId);
                 }
             }
             foreach (var key in expired)
@@ -874,17 +875,17 @@ namespace MajDHTNetwork
         {
             try
             {
-                while (!_lifetime.IsCancellationRequested)
+                while (!_context.Lifetime.IsCancellationRequested)
                 {
-                    await Task.Delay(_options.MaintenanceInterval, _lifetime.Token).ConfigureAwait(false);
+                    await Task.Delay(_context.Options.MaintenanceInterval, _context.Lifetime).ConfigureAwait(false);
                     bool checkReachability;
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
                         RefreshLocalContactLocked();
                         PruneLocked();
-                        checkReachability = _lastReachabilityCheck + _options.ReachabilityCheckInterval <= DateTimeOffset.UtcNow;
+                        checkReachability = _lastReachabilityCheck + _context.Options.ReachabilityCheckInterval <= DateTimeOffset.UtcNow;
                     }
-                    if (_options.BootstrapEndpoints.Count != 0 && RoutedPeers(NodeId, 1).Count == 0)
+                    if (_context.Options.BootstrapEndpoints.Count != 0 && RoutedPeers(NodeId, 1).Count == 0)
                     {
                         await BootstrapInBackgroundAsync().ConfigureAwait(false);
                     }
@@ -892,7 +893,7 @@ namespace MajDHTNetwork
                     {
                         TriggerReachabilityCheck();
                     }
-                    await LookupAsync(0, NodeId, _lifetime.Token).ConfigureAwait(false);
+                    await LookupAsync(0, NodeId, _context.Lifetime).ConfigureAwait(false);
                     // A pass can yield to publications for a long time, so it runs apart from this loop, which keeps renewing
                     // the contact and pruning on time; the next pass starts at the first interval after it ended.
                     if (_reannouncement.IsCompleted)
@@ -901,14 +902,14 @@ namespace MajDHTNetwork
                     }
                 }
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
             catch (Exception exception)
             {
-                if (!_lifetime.IsCancellationRequested)
+                if (!_context.Lifetime.IsCancellationRequested)
                 {
-                    Log(LogLevel.Error, "Maintenance stopped: ", exception);
+                    _context.Log(LogLevel.Error, "Maintenance stopped: ", exception);
                 }
             }
             finally
@@ -923,14 +924,14 @@ namespace MajDHTNetwork
         {
             try
             {
-                await ReannounceLocalRecordsAsync(true, _lifetime.Token).ConfigureAwait(false);
+                await ReannounceLocalRecordsAsync(true, _context.Lifetime).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
             catch (Exception exception)
             {
-                Log(LogLevel.Warning, "Maintenance reannouncement failed: ", exception);
+                _context.Log(LogLevel.Warning, "Maintenance reannouncement failed: ", exception);
             }
         }
 
@@ -953,7 +954,7 @@ namespace MajDHTNetwork
             {
                 return;
             }
-            Log(LogLevel.Debug, scheduled ? "Maintenance is reannouncing local records." : "Reannouncing local records with the changed contact.");
+            _context.Log(LogLevel.Debug, scheduled ? "Maintenance is reannouncing local records." : "Reannouncing local records with the changed contact.");
             await ForEachAsync(reannouncements, MaxConcurrentReplications, async reannouncement =>
             {
                 try
@@ -976,7 +977,7 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Log(LogLevel.Warning, "Maintenance announcement failed: ", exception);
+                    _context.Log(LogLevel.Warning, "Maintenance announcement failed: ", exception);
                 }
             }).ConfigureAwait(false);
         }
@@ -998,7 +999,7 @@ namespace MajDHTNetwork
             var now = Stopwatch.GetTimestamp();
             var maximumDeferral = StopwatchTicks(DHTNodeOptions.MaxRepublishInterval);
             var reannouncements = new List<(DHTRecord Record, long Deadline)>();
-            lock (_gate)
+            lock (_context.Gate)
             {
                 foreach (var entry in _records)
                 {
@@ -1025,7 +1026,7 @@ namespace MajDHTNetwork
         private DHTRecord? PendingReannouncement(DHTRecord listed, bool scheduled)
         {
             var key = listed.Key.ToString();
-            lock (_gate)
+            lock (_context.Gate)
             {
                 if (!_records.TryGetValue(key, out var current) || current.Revision != listed.Revision || current.IsExpired
                     || !IsReannouncementDueLocked(key, current, scheduled, Stopwatch.GetTimestamp()))
@@ -1055,14 +1056,14 @@ namespace MajDHTNetwork
             }
             else
             {
-                isAnnouncedHere = (_options.Capabilities & DHTCapabilities.Provide) != 0 && _contents.ContainsKey(ContentId(record));
+                isAnnouncedHere = (_context.Options.Capabilities & DHTCapabilities.Provide) != 0 && _contents.ContainsKey(record.ContentId);
             }
             if (!isAnnouncedHere)
             {
                 return false;
             }
             var announced = LastAnnouncementLocked(key, record);
-            return !scheduled || announced == null || now - announced.Value >= StopwatchTicks(_options.RepublishInterval);
+            return !scheduled || announced == null || now - announced.Value >= StopwatchTicks(_context.Options.RepublishInterval);
         }
 
         /// <summary>Gets when a record last reached a remote replica under its current revision.</summary>

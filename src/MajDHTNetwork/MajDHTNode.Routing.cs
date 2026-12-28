@@ -24,14 +24,6 @@ namespace MajDHTNetwork
         /// <summary>The verification tasks still running.</summary>
         private readonly List<Task> _verificationWork = new List<Task>();
 
-        /// <summary>Checks whether a contact proves the identity work this node requires.</summary>
-        /// <param name="contact">The contact.</param>
-        /// <returns>Whether the contact's proof of work reaches <see cref="DHTNodeOptions.IdentityWorkBits"/>.</returns>
-        private bool HasRequiredWork(DHTContact contact)
-        {
-            return _options.IdentityWorkBits == 0 || contact.IdentityWork >= _options.IdentityWorkBits;
-        }
-
         /// <summary>Queries the routing table and discards entries that must never be used as lookup hops.</summary>
         /// <param name="routingId">The lowercase SHA-256 target identifier.</param>
         /// <param name="count">The maximum number of peers.</param>
@@ -105,7 +97,7 @@ namespace MajDHTNetwork
                 return;
             }
             _routing.Observe(sender, null);
-            if (sender.Reachability == DHTReachability.Unknown && HoldsHostedSession(sender.NodeId))
+            if (sender.Reachability == DHTReachability.Unknown && _hosted.HoldsHostedSession(sender.NodeId))
             {
                 return;
             }
@@ -142,14 +134,14 @@ namespace MajDHTNetwork
         private void ScheduleVerification(DHTPeer candidate)
         {
             var source = candidate.Endpoints[0].NetworkAddress;
-            lock (_gate)
+            lock (_context.Gate)
             {
-                var isInactive = !_started || _stopped || _lifetime.IsCancellationRequested;
+                var isInactive = !_context.IsRunning;
                 var isQueueFull = _verifying.Count >= MaxPendingVerifications;
                 var isAlreadyPending = _verifying.Contains(candidate.NodeId);
                 // The quota is consumed when it is checked, so it is taken only for a verification that can start.
                 if (isInactive || isQueueFull || isAlreadyPending
-                    || !TakeProbeQuotaLocked("verify:" + NetworkScope.NetworkKey(source), VerificationsPerNetwork))
+                    || !_quota.TakeProbeQuotaLocked("verify:" + NetworkScope.NetworkKey(source), VerificationsPerNetwork))
                 {
                     return;
                 }
@@ -171,8 +163,8 @@ namespace MajDHTNetwork
                 var transport = observed.TcpPort != 0 ? DHTTransport.Tcp : DHTTransport.Udp;
                 var request = new Packet(LocalContact, Crypto.Random(16), (byte)Operation.Ping, ReadOnlyMemory<byte>.Empty);
                 // The exchange is pinned to the observed source, so a hosted registration or punched route cannot stand in for it.
-                var encoded = await ExchangeCountedAsync(candidate, transport, observed.ToIPEndPoint(transport)!, request.Seal(_identity, candidate.Contact),
-                    _lifetime.Token).ConfigureAwait(false);
+                var encoded = await ExchangeCountedAsync(candidate, transport, observed.ToIPEndPoint(transport)!, request.Seal(_context.Identity, candidate.Contact),
+                    _context.Lifetime).ConfigureAwait(false);
                 using var response = AuthenticateResponse(encoded, candidate.Contact, request);
                 ResponseStatus.ReadResult(response.Packet.Body);
                 ObservePeer(response.Packet.Sender, observed);
@@ -180,11 +172,11 @@ namespace MajDHTNetwork
             catch (Exception exception) when (IsPeerFailure(exception) || exception is OperationCanceledException
                 || exception is InvalidOperationException)
             {
-                Log(LogLevel.Debug, "Candidate verification failed: ", exception);
+                _context.Log(LogLevel.Debug, "Candidate verification failed: ", exception);
             }
             finally
             {
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     _verifying.Remove(candidate.NodeId);
                 }
@@ -195,10 +187,10 @@ namespace MajDHTNetwork
         /// <returns>A snapshot of the preferred transport and live traversal registrations.</returns>
         private DHTRouteContext RouteContext()
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
-                return new DHTRouteContext(_options.PreferredTransport, _options.EnableNatTraversal, _traversalNodes.Keys, _options.BucketSize,
-                    GetPeerStatistics);
+                return new DHTRouteContext(_context.Options.PreferredTransport, _context.Options.EnableNatTraversal, _sessions.TraversalNodeIdsLocked(), _context.Options.BucketSize,
+                    _statistics.GetPeerStatistics);
             }
         }
 
@@ -250,7 +242,7 @@ namespace MajDHTNetwork
                     continue;
                 }
                 var isThirdParty = !assistant.IsExpired && assistant.NodeId != NodeId && assistant.NodeId != destination.NodeId;
-                var canAssist = isThirdParty && (assistant.Capabilities & assisting) != 0 && HasRequiredWork(assistant.Contact);
+                var canAssist = isThirdParty && (assistant.Capabilities & assisting) != 0 && _context.HasRequiredWork(assistant.Contact);
                 if (!canAssist || !seen.Add(assistant.NodeId))
                 {
                     continue;

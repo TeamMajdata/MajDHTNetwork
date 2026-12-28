@@ -2,11 +2,11 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using MajDHTNetwork.Transport;
 
@@ -17,10 +17,20 @@ namespace MajDHTNetwork
     /// <summary>Runs an authenticated DHT participant, content provider and optional Traversal node or Forwarder.</summary>
     public sealed partial class MajDHTNode : IDisposable, IAsyncDisposable
     {
-        /// <summary>The validated immutable configuration snapshot.</summary>
-        private readonly DHTNodeOptions _options;
-        /// <summary>The caller-supplied or generated node identity.</summary>
-        private readonly DHTIdentity _identity;
+        /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
+        private readonly NodeContext _context;
+        /// <summary>The transmission statistics of contacted peers.</summary>
+        private readonly PeerStatisticsStore _statistics;
+        /// <summary>The replies retained to answer repeated requests.</summary>
+        private readonly ReplayCache _replays;
+        /// <summary>The sliding-window quotas of work done on behalf of peers.</summary>
+        private readonly ProbeQuota _quota;
+        /// <summary>The registrations and forwarding sessions other nodes hold with this node.</summary>
+        private readonly HostedRegistry _hosted;
+        /// <summary>The sessions this node keeps with Traversal nodes and Forwarders.</summary>
+        private readonly AssistantSessionTable _sessions;
+        /// <summary>The authenticated punched routes.</summary>
+        private readonly DirectRouteTable _routes;
         /// <summary>The caller-owned content store.</summary>
         private readonly IDHTContentStore _store;
         /// <summary>The caller-supplied or default routing table.</summary>
@@ -29,8 +39,6 @@ namespace MajDHTNetwork
         private readonly IDHTRouteSelector _routeSelector;
         /// <summary>The optional caller-supplied source of content that is requested but not served locally.</summary>
         private readonly IDHTContentFallback? _contentFallback;
-        /// <summary>Serializes state and in-memory index updates.</summary>
-        private readonly object _gate = new object();
         /// <summary>Serializes start and stop operations.</summary>
         private readonly SemaphoreSlim _lifecycle = new SemaphoreSlim(1, 1);
         /// <summary>Serializes local publication revisions and tree registration.</summary>
@@ -42,8 +50,6 @@ namespace MajDHTNetwork
         /// lets maintenance reannouncements yield their share of it to publications.
         /// </summary>
         private readonly ReplicationGate _replications;
-        /// <summary>The node shutdown token, also linked to all public operations.</summary>
-        private readonly CancellationTokenSource _lifetime = new CancellationTokenSource();
         /// <summary>The signed records keyed by canonical lookup key.</summary>
         private readonly Dictionary<string, DHTRecord> _records = new Dictionary<string, DHTRecord>();
         /// <summary>The bounded revision high-water marks retained through the maximum publication lease.</summary>
@@ -74,8 +80,6 @@ namespace MajDHTNetwork
         private static readonly long s_pruneInterval = Stopwatch.Frequency;
         /// <summary>The <see cref="Stopwatch"/> timestamp of the last prune, which lets the hot paths prune at most once per interval.</summary>
         private long _lastPrune = Stopwatch.GetTimestamp() - s_pruneInterval;
-        /// <summary>The bounded request replay cache, keyed without strings so every request can be matched allocation-free.</summary>
-        private readonly Dictionary<ReplayKey, CachedReply> _replies = new Dictionary<ReplayKey, CachedReply>();
         /// <summary>The owned socket listeners and exchange implementation.</summary>
         private readonly SocketTransport _transport;
         /// <summary>The current signed contact, refreshed during maintenance.</summary>
@@ -89,23 +93,19 @@ namespace MajDHTNetwork
         private Task _reannouncement = Task.CompletedTask;
         /// <summary>The initial background bootstrap through the configured endpoints.</summary>
         private Task _bootstrap = Task.CompletedTask;
-        /// <summary>Tracks whether this single-use node has started.</summary>
-        private volatile bool _started;
-        /// <summary>Tracks whether the node has stopped permanently.</summary>
-        private volatile bool _stopped;
         /// <summary>The cancellation callback for an external lifetime token.</summary>
         private CancellationTokenRegistration _externalCancellation;
 
         /// <summary>Gets the node's stable public identity fingerprint.</summary>
-        public string NodeId => _identity.NodeId;
+        public string NodeId => _context.NodeId;
         /// <summary>Gets the currently signed local contact after startup.</summary>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
         public DHTContact LocalContact
         {
             get
             {
-                EnsureRunning();
-                lock (_gate)
+                _context.EnsureRunning();
+                lock (_context.Gate)
                 {
                     return _self!;
                 }
@@ -121,8 +121,8 @@ namespace MajDHTNetwork
         {
             get
             {
-                EnsureRunning();
-                lock (_gate)
+                _context.EnsureRunning();
+                lock (_context.Gate)
                 {
                     return new DHTPeer(_self!, ListenerEndpoints());
                 }
@@ -138,7 +138,7 @@ namespace MajDHTNetwork
         {
             get
             {
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     var result = new List<IPAddress>(_externalAddresses.Count);
                     foreach (var address in _externalAddresses.Values)
@@ -170,20 +170,27 @@ namespace MajDHTNetwork
         public MajDHTNode(DHTNodeOptions? options = null, DHTIdentity? identity = null, IDHTContentStore? contentStore = null,
             IDHTRoutingTable? routingTable = null, IDHTRouteSelector? routeSelector = null, IDHTContentFallback? contentFallback = null)
         {
-            _options = (options ?? new DHTNodeOptions()).Snapshot();
-            _identity = identity ?? DHTIdentity.Create(_options.IdentityWorkBits);
-            if (_options.IdentityWorkBits != 0 && _identity.IdentityWork < _options.IdentityWorkBits)
+            var settings = (options ?? new DHTNodeOptions()).Snapshot();
+            var self = identity ?? DHTIdentity.Create(settings.IdentityWorkBits);
+            if (settings.IdentityWorkBits != 0 && self.IdentityWork < settings.IdentityWorkBits)
             {
                 throw new ArgumentException("The identity does not reach the configured identity work; create it with DHTIdentity.Create.",
                     nameof(identity));
             }
+            _context = new NodeContext(settings, self);
+            _statistics = new PeerStatisticsStore();
+            _replays = new ReplayCache(_context);
+            _quota = new ProbeQuota(_context, ProbeQuota.DefaultWindow);
+            _hosted = new HostedRegistry(_context);
+            _sessions = new AssistantSessionTable(_context);
+            _routes = new DirectRouteTable(_context);
             _store = contentStore ?? new MemoryDHTContentStore();
             _routing = routingTable ?? new KademliaDHTRoutingTable();
-            _routing.Initialize(NodeId, _options.BucketSize);
+            _routing.Initialize(NodeId, _context.Options.BucketSize);
             _routeSelector = routeSelector ?? new DefaultDHTRouteSelector();
             _contentFallback = contentFallback;
             _replications = new ReplicationGate(MaxConcurrentReplications, PublicationQuietPeriod);
-            _transport = new SocketTransport(_options, HandleAsync, _options.Logger);
+            _transport = new SocketTransport(_context.Options, HandleAsync, _context.Options.Logger);
         }
 
         /// <summary>
@@ -200,36 +207,35 @@ namespace MajDHTNetwork
             await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                if (_started || _stopped)
+                if (_context.IsStarted || _context.IsStopped)
                 {
                     throw new InvalidOperationException("A MajDHTNode instance can only be started once.");
                 }
                 _transport.Bind();
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     RefreshLocalContactLocked();
-                    _started = true;
+                    _context.MarkStarted();
                 }
                 _transport.Run();
                 _externalCancellation = cancellationToken.Register(() =>
                 {
-                    _lifetime.Cancel();
+                    _context.CancelLifetime();
                     _transport.Stop();
                 });
                 _maintenance = MaintainAsync();
                 StartRouteKeepAlive();
-                if (_options.BootstrapEndpoints.Count != 0)
+                if (_context.Options.BootstrapEndpoints.Count != 0)
                 {
                     _bootstrap = BootstrapInBackgroundAsync();
                 }
-                Log(LogLevel.Information, "Node listeners started.");
+                _context.Log(LogLevel.Information, "Node listeners started.");
             }
             catch
             {
-                if (!_started)
+                if (!_context.IsStarted)
                 {
-                    _stopped = true;
-                    _lifetime.Cancel();
+                    _context.Stop();
                     await _transport.DisposeAsync().ConfigureAwait(false);
                 }
                 throw;
@@ -247,18 +253,17 @@ namespace MajDHTNetwork
             await _lifecycle.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_stopped)
+                if (_context.IsStopped)
                 {
                     return;
                 }
-                _stopped = true;
-                _lifetime.Cancel();
+                _context.Stop();
                 _externalCancellation.Dispose();
                 await _transport.DisposeAsync().ConfigureAwait(false);
                 await _maintenance.ConfigureAwait(false);
                 await _bootstrap.ConfigureAwait(false);
                 await DrainAssistanceAsync().ConfigureAwait(false);
-                Log(LogLevel.Information, "Node stopped.");
+                _context.Log(LogLevel.Information, "Node stopped.");
             }
             finally
             {
@@ -279,25 +284,12 @@ namespace MajDHTNetwork
             StopAsync().GetAwaiter().GetResult();
         }
 
-        /// <summary>Rejects operations outside the running node lifetime.</summary>
-        /// <exception cref="InvalidOperationException">The node is unstarted or stopped.</exception>
-        private void EnsureRunning()
-        {
-            lock (_gate)
-            {
-                if (!_started || _stopped || _lifetime.IsCancellationRequested)
-                {
-                    throw new InvalidOperationException("The node is not running.");
-                }
-            }
-        }
-
         /// <summary>Lists the endpoints this node listens on, pairing a wildcard listener with its loopback address.</summary>
         /// <returns>At most one endpoint per listener address family with the bound TCP and UDP ports.</returns>
         private List<DHTEndpoint> ListenerEndpoints()
         {
             var result = new List<DHTEndpoint>();
-            foreach (var address in _options.ListenAddresses)
+            foreach (var address in _context.Options.ListenAddresses)
             {
                 var tcp = _transport.TcpPortFor(address.AddressFamily);
                 var udp = _transport.UdpPortFor(address.AddressFamily);
@@ -313,32 +305,6 @@ namespace MajDHTNetwork
                 result.Add(new DHTEndpoint(local, tcp, udp));
             }
             return result;
-        }
-
-        /// <summary>Links an operation to explicit cancellation and the node lifetime.</summary>
-        /// <param name="token">The caller cancellation token.</param>
-        /// <returns>A caller-disposed linked cancellation source.</returns>
-        private CancellationTokenSource OperationCancellation(CancellationToken token)
-        {
-            EnsureRunning();
-            return CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
-        }
-
-        /// <summary>Writes structured diagnostics through the configured standard logger.</summary>
-        /// <param name="level">The severity.</param>
-        /// <param name="message">The static operation context.</param>
-        /// <param name="failure">An optional failure whose type is logged without private exception text.</param>
-        private void Log(LogLevel level, string message, Exception? failure = null)
-        {
-            DHTLog.Write(_options.Logger, level, message, failure);
-        }
-
-        /// <summary>Gets the local geometry identifier for a signed content record.</summary>
-        /// <param name="record">The content record.</param>
-        /// <returns>The whole-file hash and canonical block size.</returns>
-        private static string ContentId(DHTRecord record)
-        {
-            return record.ContentId;
         }
 
         /// <summary>Applies an asynchronous operation to every item in order, keeping at most a given number in flight.</summary>
@@ -386,99 +352,6 @@ namespace MajDHTNetwork
             {
                 Record = record;
                 Tree = tree;
-            }
-        }
-
-        /// <summary>Coalesces UDP retries and bounds replay retention.</summary>
-        private sealed class CachedReply
-        {
-            /// <summary>The authenticated operation fingerprint.</summary>
-            internal RequestFingerprint Fingerprint { get; }
-            /// <summary>The insertion time used for expiry.</summary>
-            internal DateTimeOffset Created { get; } = DateTimeOffset.UtcNow;
-            /// <summary>The single completion shared by duplicate requests.</summary>
-            internal TaskCompletionSource<ReadOnlyMemory<byte>> Completion { get; } = new TaskCompletionSource<ReadOnlyMemory<byte>>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            /// <summary>Creates a pending replay entry.</summary>
-            /// <param name="fingerprint">The operation and body fingerprint.</param>
-            internal CachedReply(RequestFingerprint fingerprint)
-            {
-                Fingerprint = fingerprint;
-            }
-        }
-
-        /// <summary>Identifies a request by its sender digest and correlation identifier without strings.</summary>
-        private readonly struct ReplayKey : IEquatable<ReplayKey>
-        {
-            /// <summary>The sender's node digest.</summary>
-            private readonly DigestKey _sender;
-            /// <summary>The first correlation identifier word.</summary>
-            private readonly ulong _high;
-            /// <summary>The second correlation identifier word.</summary>
-            private readonly ulong _low;
-
-            /// <summary>Copies the sender digest and correlation identifier into inline storage.</summary>
-            /// <param name="senderHash">The 32-byte sender node digest.</param>
-            /// <param name="requestId">The 16-byte correlation identifier.</param>
-            internal ReplayKey(ReadOnlySpan<byte> senderHash, ReadOnlySpan<byte> requestId)
-            {
-                _sender = new DigestKey(senderHash);
-                _high = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(requestId);
-                _low = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(requestId.Slice(8));
-            }
-
-            /// <inheritdoc />
-            public bool Equals(ReplayKey other)
-            {
-                return _high == other._high && _low == other._low && _sender.Equals(other._sender);
-            }
-
-            /// <inheritdoc />
-            public override bool Equals(object? obj)
-            {
-                return obj is ReplayKey other && Equals(other);
-            }
-
-            /// <inheritdoc />
-            public override int GetHashCode()
-            {
-                return HashCode.Combine(_sender, _high, _low);
-            }
-        }
-
-        /// <summary>Fingerprints the operation and body of a request, so a reused identifier with different content is rejected.</summary>
-        private readonly struct RequestFingerprint : IEquatable<RequestFingerprint>
-        {
-            /// <summary>The operation with its response bit.</summary>
-            private readonly byte _kind;
-            /// <summary>The body digest.</summary>
-            private readonly DigestKey _body;
-
-            /// <summary>Hashes a request body and retains its operation.</summary>
-            /// <param name="kind">The operation with its response bit.</param>
-            /// <param name="body">The operation body.</param>
-            internal RequestFingerprint(byte kind, ReadOnlySpan<byte> body)
-            {
-                _kind = kind;
-                _body = DigestKey.Of(body);
-            }
-
-            /// <inheritdoc />
-            public bool Equals(RequestFingerprint other)
-            {
-                return _kind == other._kind && _body.Equals(other._body);
-            }
-
-            /// <inheritdoc />
-            public override bool Equals(object? obj)
-            {
-                return obj is RequestFingerprint other && Equals(other);
-            }
-
-            /// <inheritdoc />
-            public override int GetHashCode()
-            {
-                return HashCode.Combine(_kind, _body);
             }
         }
     }

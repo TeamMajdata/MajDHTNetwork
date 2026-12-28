@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -21,8 +22,6 @@ namespace MajDHTNetwork
         private static readonly TimeSpan s_unverifiedContactLifetime = TimeSpan.FromHours(1);
         /// <summary>How long an observed endpoint counts towards the external-address vote.</summary>
         private static readonly TimeSpan s_observationLifetime = TimeSpan.FromMinutes(10);
-        /// <summary>The window of the helper-side dial-back quotas.</summary>
-        private static readonly TimeSpan s_probeQuotaWindow = TimeSpan.FromMinutes(1);
         /// <summary>The pause between rounds of rejected or unanswered dial-back probes.</summary>
         private static readonly TimeSpan s_probeRetryInterval = TimeSpan.FromMilliseconds(100);
         /// <summary>The maximum dial-back delegations accepted from one Traversal node per quota window.</summary>
@@ -48,8 +47,6 @@ namespace MajDHTNetwork
         private readonly List<IPAddress> _dialBackFailures = new List<IPAddress>();
         /// <summary>The pending local dial-back jobs keyed by their hexadecimal nonce.</summary>
         private readonly Dictionary<string, DialBackJob> _dialBacks = new Dictionary<string, DialBackJob>();
-        /// <summary>The helper-side dial-back quotas keyed by delegator identifier or target address.</summary>
-        private readonly Dictionary<string, Queue<DateTimeOffset>> _probeQuotas = new Dictionary<string, Queue<DateTimeOffset>>();
         /// <summary>The helper-side probes still running.</summary>
         private readonly List<Task> _probeWork = new List<Task>();
         /// <summary>The running reachability check.</summary>
@@ -73,8 +70,8 @@ namespace MajDHTNetwork
             _self = next;
             if (changed)
             {
-                Log(LogLevel.Information, "Local contact advertisement changed.");
-                if (_contactAnnouncement.IsCompleted && !_lifetime.IsCancellationRequested)
+                _context.Log(LogLevel.Information, "Local contact advertisement changed.");
+                if (_contactAnnouncement.IsCompleted && !_context.Lifetime.IsCancellationRequested)
                 {
                     _contactAnnouncement = AnnounceContactAsync();
                 }
@@ -86,7 +83,7 @@ namespace MajDHTNetwork
         /// <remarks>The caller must hold the state lock.</remarks>
         private DHTContact BuildLocalContactLocked()
         {
-            var reachable = _options.PubliclyReachable || HasVerifiedEndpointLocked();
+            var reachable = _context.Options.PubliclyReachable || HasVerifiedEndpointLocked();
             // Public contacts carry no hints: a hinted node must itself be hint-free, so a public assistant stays usable as a hint.
             var hints = reachable ? new List<DHTPeer>() : HintsLocked();
             var reachability = DHTReachability.Unknown;
@@ -102,7 +99,7 @@ namespace MajDHTNetwork
             {
                 try
                 {
-                    return DHTContact.Create(_identity, _options.Capabilities, reachability, HasEndpointDependentMappingLocked(), hints,
+                    return DHTContact.Create(_context.Identity, _context.Options.Capabilities, reachability, HasEndpointDependentMappingLocked(), hints,
                         reachable ? s_publicContactLifetime : s_unverifiedContactLifetime);
                 }
                 catch (InvalidDataException) when (hints.Count > 1)
@@ -156,27 +153,24 @@ namespace MajDHTNetwork
             var deferred = new List<DHTPeer>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var now = DateTimeOffset.UtcNow;
-            foreach (var sessions in new[] { _forwarders.Values, _traversalNodes.Values })
+            foreach (var session in _sessions.SessionsLocked())
             {
-                foreach (var session in sessions)
+                var peer = session.Peer;
+                var isExpiring = peer.IsExpired || peer.ExpiresAt <= now.AddMinutes(1);
+                var isReachableAssistant = peer.Reachability == DHTReachability.Public && peer.Hints.Count == 0 && peer.Endpoints.Count != 0;
+                var fitsHint = peer.Contact.Encoded.Length <= DHTContact.MaxHintLength;
+                var isSessionStale = session.LastSuccess + _context.Options.NatRegistrationLifetime <= now;
+                var isEligible = !isExpiring && isReachableAssistant && fitsHint && !isSessionStale;
+                if (!isEligible || !seen.Add(peer.NodeId))
                 {
-                    var peer = session.Peer;
-                    var isExpiring = peer.IsExpired || peer.ExpiresAt <= now.AddMinutes(1);
-                    var isReachableAssistant = peer.Reachability == DHTReachability.Public && peer.Hints.Count == 0 && peer.Endpoints.Count != 0;
-                    var fitsHint = peer.Contact.Encoded.Length <= DHTContact.MaxHintLength;
-                    var isSessionStale = session.LastSuccess + _options.NatRegistrationLifetime <= now;
-                    var isEligible = !isExpiring && isReachableAssistant && fitsHint && !isSessionStale;
-                    if (!isEligible || !seen.Add(peer.NodeId))
-                    {
-                        continue;
-                    }
-                    var distinct = true;
-                    foreach (var selected in result)
-                    {
-                        distinct &= !SharesNetwork(selected, peer);
-                    }
-                    (distinct ? result : deferred).Add(peer);
+                    continue;
                 }
+                var distinct = true;
+                foreach (var selected in result)
+                {
+                    distinct &= !SharesNetwork(selected, peer);
+                }
+                (distinct ? result : deferred).Add(peer);
             }
             result.AddRange(deferred);
             if (result.Count > DHTContact.MaxHints)
@@ -242,7 +236,7 @@ namespace MajDHTNetwork
         private void RecordObservation(DHTContact reporter, IPAddress reporterAddress, DHTTransport transport, IPEndPoint observed)
         {
             var family = observed.AddressFamily;
-            lock (_gate)
+            lock (_context.Gate)
             {
                 var now = DateTimeOffset.UtcNow;
                 _observations[(reporter.NodeId, family, transport)] = new EndpointObservation(observed, reporterAddress, now);
@@ -269,12 +263,12 @@ namespace MajDHTNetwork
                         // A new external address starts a new epoch: earlier dial-back evidence no longer applies.
                         _verifiedEndpoints.Remove(family);
                         _dialBackFailures.Clear();
-                        Log(LogLevel.Information, "External address changed; reachability will be checked again.");
+                        _context.Log(LogLevel.Information, "External address changed; reachability will be checked again.");
                         TriggerReachabilityCheck();
                     }
                     else
                     {
-                        Log(LogLevel.Information, "External address confirmed by independent observers.");
+                        _context.Log(LogLevel.Information, "External address confirmed by independent observers.");
                     }
                 }
                 if (_self != null && (addressChanged || _self.HasEndpointDependentMapping != HasEndpointDependentMappingLocked()))
@@ -328,10 +322,10 @@ namespace MajDHTNetwork
         /// <summary>Starts a reachability check, or schedules another pass when one is already running.</summary>
         private void TriggerReachabilityCheck()
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
-                var isCheckUnneeded = !_options.EnableNatTraversal || _options.PubliclyReachable;
-                var isInactive = !_started || _stopped || _lifetime.IsCancellationRequested;
+                var isCheckUnneeded = !_context.Options.EnableNatTraversal || _context.Options.PubliclyReachable;
+                var isInactive = !_context.IsRunning;
                 if (isCheckUnneeded || isInactive)
                 {
                     return;
@@ -354,19 +348,16 @@ namespace MajDHTNetwork
             {
                 while (true)
                 {
-                    var traversalNodes = new List<DHTPeer>();
-                    lock (_gate)
+                    List<DHTPeer> traversalNodes;
+                    lock (_context.Gate)
                     {
                         _reachabilityRerun = false;
                         _lastReachabilityCheck = DateTimeOffset.UtcNow;
-                        foreach (var session in _traversalNodes.Values)
-                        {
-                            traversalNodes.Add(session.Peer);
-                        }
+                        traversalNodes = _sessions.TraversalNodesLocked();
                     }
                     for (var index = 0; index < 2; index++)
                     {
-                        var transport = index == 0 ? _options.PreferredTransport : OtherTransport(_options.PreferredTransport);
+                        var transport = index == 0 ? _context.Options.PreferredTransport : NodeContext.OtherTransport(_context.Options.PreferredTransport);
                         foreach (var traversal in traversalNodes)
                         {
                             if (!SupportsAssistantTransport(traversal, transport))
@@ -375,33 +366,33 @@ namespace MajDHTNetwork
                             }
                             try
                             {
-                                if (await DialBackAsync(traversal, transport, _lifetime.Token).ConfigureAwait(false))
+                                if (await DialBackAsync(traversal, transport, _context.Lifetime).ConfigureAwait(false))
                                 {
                                     break;
                                 }
                             }
                             catch (Exception exception) when (IsPeerFailure(exception))
                             {
-                                _lifetime.Token.ThrowIfCancellationRequested();
-                                Log(LogLevel.Debug, "Dial-back request was inconclusive: ", exception);
+                                _context.Lifetime.ThrowIfCancellationRequested();
+                                _context.Log(LogLevel.Debug, "Dial-back request was inconclusive: ", exception);
                             }
                         }
                     }
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
-                        if (!_reachabilityRerun || _lifetime.IsCancellationRequested)
+                        if (!_reachabilityRerun || _context.Lifetime.IsCancellationRequested)
                         {
                             return;
                         }
                     }
                 }
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
             catch (Exception exception)
             {
-                Log(LogLevel.Warning, "Reachability check stopped: ", exception);
+                _context.Log(LogLevel.Warning, "Reachability check stopped: ", exception);
             }
         }
 
@@ -438,9 +429,9 @@ namespace MajDHTNetwork
                 RecordObservation(response.Peer, response.Endpoint.Address, transport, arrangement.Observed);
                 id = Crypto.Hex(arrangement.Nonce.Span);
                 job = new DialBackJob(helper, transport, arrangement.Observed.Address, arrangement.Ports, expiresAt);
-                lock (_gate)
+                lock (_context.Gate)
                 {
-                    if (_dialBacks.Count >= _options.MaxConcurrentRequests || _dialBacks.ContainsKey(id))
+                    if (_dialBacks.Count >= _context.Options.MaxConcurrentRequests || _dialBacks.ContainsKey(id))
                     {
                         throw new IOException("The local dial-back limit was reached.");
                     }
@@ -450,21 +441,21 @@ namespace MajDHTNetwork
             try
             {
                 var remaining = job.ExpiresAt - DateTimeOffset.UtcNow;
-                if (remaining > _options.NatTraversalTimeout)
+                if (remaining > _context.Options.NatTraversalTimeout)
                 {
-                    remaining = _options.NatTraversalTimeout;
+                    remaining = _context.Options.NatTraversalTimeout;
                 }
                 if (remaining > TimeSpan.Zero)
                 {
                     await Task.WhenAny(job.Success.Task, Task.Delay(remaining, cancellationToken)).ConfigureAwait(false);
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     if (job.Success.Task.IsCompleted)
                     {
                         RecordVerifiedLocked(job.Address, transport, job.Ports[job.Success.Task.Result]);
-                        Log(LogLevel.Information, "Independent dial-back verified public reachability.");
+                        _context.Log(LogLevel.Information, "Independent dial-back verified public reachability.");
                         return true;
                     }
                     var distinct = true;
@@ -478,12 +469,12 @@ namespace MajDHTNetwork
                     }
                     RefreshLocalContactLocked();
                 }
-                Log(LogLevel.Information, "Independent dial-back did not reach this node.");
+                _context.Log(LogLevel.Information, "Independent dial-back did not reach this node.");
                 return false;
             }
             finally
             {
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     _dialBacks.Remove(id);
                 }
@@ -526,10 +517,10 @@ namespace MajDHTNetwork
         private async Task DispatchDialBackAsync(Packet packet, Wire request, DHTTransport transport, IPEndPoint source, Wire response,
             CancellationToken cancellationToken)
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
                 // Each request makes this node contact helpers, so a requester cannot use it as a traffic multiplier.
-                if (!TakeProbeQuotaLocked("requester:" + packet.Sender.NodeId, DialBacksPerRequester))
+                if (!_quota.TakeProbeQuotaLocked("requester:" + packet.Sender.NodeId, DialBacksPerRequester))
                 {
                     throw new IOException("The dial-back request quota was reached.");
                 }
@@ -543,7 +534,7 @@ namespace MajDHTNetwork
                 }
             }
             var nonce = Crypto.Random(16);
-            var expiresAt = DateTimeOffset.UtcNow + _options.NatTraversalTimeout;
+            var expiresAt = DateTimeOffset.UtcNow + _context.Options.NatTraversalTimeout;
             using var assist = new Wire();
             TraversalMessage.WriteDialBackAssistRequest(assist, new DialBackDelegation(packet.Sender, transport, source.Address, ports, nonce, expiresAt));
             var attempts = 0;
@@ -561,7 +552,7 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Log(LogLevel.Debug, "Dial-back helper declined: ", exception);
+                    _context.Log(LogLevel.Debug, "Dial-back helper declined: ", exception);
                     continue;
                 }
                 TraversalMessage.WriteDialBackResponse(response, new DialBackArrangement(source, helper.NodeId, nonce, expiresAt, ports));
@@ -578,11 +569,11 @@ namespace MajDHTNetwork
         private List<DHTPeer> DialBackHelpers(DHTContact client, IPEndPoint source, DHTTransport transport)
         {
             var own = new List<IPAddress>();
-            lock (_gate)
+            lock (_context.Gate)
             {
                 own.AddRange(_externalAddresses.Values);
             }
-            foreach (var address in _options.ListenAddresses)
+            foreach (var address in _context.Options.ListenAddresses)
             {
                 if (!NetworkScope.IsWildcard(address))
                 {
@@ -648,7 +639,7 @@ namespace MajDHTNetwork
             var owner = delegation.Owner;
             var target = delegation.TargetAddress;
             var expiresAt = delegation.ExpiresAt;
-            var isIndependentOwner = owner.NodeId != NodeId && HasRequiredWork(owner) && owner.NodeId != packet.Sender.NodeId;
+            var isIndependentOwner = owner.NodeId != NodeId && _context.HasRequiredWork(owner) && owner.NodeId != packet.Sender.NodeId;
             var hasValidLifetime = expiresAt > DateTimeOffset.UtcNow && expiresAt <= DateTimeOffset.UtcNow.AddMinutes(2);
             if (!isIndependentOwner || !hasValidLifetime)
             {
@@ -658,15 +649,15 @@ namespace MajDHTNetwork
             {
                 throw new IOException("The dial-back target scope is not reachable from this helper.");
             }
-            lock (_gate)
+            lock (_context.Gate)
             {
-                if (!TakeProbeQuotaLocked("delegator:" + packet.Sender.NodeId, ProbesPerDelegator)
-                    || !TakeProbeQuotaLocked("target:" + target, ProbesPerTarget))
+                if (!_quota.TakeProbeQuotaLocked("delegator:" + packet.Sender.NodeId, ProbesPerDelegator)
+                    || !_quota.TakeProbeQuotaLocked("target:" + target, ProbesPerTarget))
                 {
                     throw new IOException("The dial-back quota was reached.");
                 }
                 _probeWork.RemoveAll(work => work.IsCompleted);
-                if (_probeWork.Count >= _options.MaxConcurrentRequests)
+                if (_probeWork.Count >= _context.Options.MaxConcurrentRequests)
                 {
                     throw new IOException("The dial-back helper is busy.");
                 }
@@ -689,7 +680,7 @@ namespace MajDHTNetwork
             {
                 return false;
             }
-            foreach (var address in _options.ListenAddresses)
+            foreach (var address in _context.Options.ListenAddresses)
             {
                 if (!NetworkScope.IsWildcard(address) && NetworkScope.Classify(address) == scope)
                 {
@@ -697,47 +688,6 @@ namespace MajDHTNetwork
                 }
             }
             return false;
-        }
-
-        /// <summary>Consumes one slot of a sliding-window quota.</summary>
-        /// <param name="key">The quota key.</param>
-        /// <param name="limit">The maximum uses per window.</param>
-        /// <returns>Whether a slot was available.</returns>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private bool TakeProbeQuotaLocked(string key, int limit)
-        {
-            var now = DateTimeOffset.UtcNow;
-            var empty = new List<string>();
-            foreach (var entry in _probeQuotas)
-            {
-                while (entry.Value.Count != 0 && entry.Value.Peek() + s_probeQuotaWindow <= now)
-                {
-                    entry.Value.Dequeue();
-                }
-                if (entry.Value.Count == 0)
-                {
-                    empty.Add(entry.Key);
-                }
-            }
-            foreach (var stale in empty)
-            {
-                _probeQuotas.Remove(stale);
-            }
-            if (!_probeQuotas.TryGetValue(key, out var uses))
-            {
-                if (_probeQuotas.Count >= _options.MaxNatRegistrations)
-                {
-                    return false;
-                }
-                uses = new Queue<DateTimeOffset>();
-                _probeQuotas.Add(key, uses);
-            }
-            if (uses.Count >= limit)
-            {
-                return false;
-            }
-            uses.Enqueue(now);
-            return true;
         }
 
         /// <summary>
@@ -760,11 +710,11 @@ namespace MajDHTNetwork
             DateTimeOffset expiresAt)
         {
             await Task.Yield();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_context.Lifetime);
             var remaining = expiresAt - DateTimeOffset.UtcNow;
-            if (remaining > _options.NatTraversalTimeout)
+            if (remaining > _context.Options.NatTraversalTimeout)
             {
-                remaining = _options.NatTraversalTimeout;
+                remaining = _context.Options.NatTraversalTimeout;
             }
             timeout.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
             try
@@ -776,7 +726,7 @@ namespace MajDHTNetwork
                         if (await SendProbeAsync(owner, transport, new IPEndPoint(target, ports[index]), nonce, index, timeout.Token)
                             .ConfigureAwait(false))
                         {
-                            Log(LogLevel.Debug, "Dial-back probe reached its target.");
+                            _context.Log(LogLevel.Debug, "Dial-back probe reached its target.");
                             return;
                         }
                     }
@@ -785,11 +735,11 @@ namespace MajDHTNetwork
                         await Task.Delay(s_probeRetryInterval, timeout.Token).ConfigureAwait(false);
                     }
                 }
-                Log(LogLevel.Debug, "Dial-back probes did not reach their target.");
+                _context.Log(LogLevel.Debug, "Dial-back probes did not reach their target.");
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
-                Log(LogLevel.Debug, "Dial-back probes expired without reaching their target.");
+                _context.Log(LogLevel.Debug, "Dial-back probes expired without reaching their target.");
             }
         }
 
@@ -810,7 +760,7 @@ namespace MajDHTNetwork
                 using var body = new Wire();
                 ProbeMessage.WriteRequest(body, nonce, index);
                 var probe = new Packet(LocalContact, Crypto.Random(16), (byte)Operation.Probe, body.ToArray());
-                var encoded = await _transport.ExchangeAtAsync(transport, endpoint, probe.Seal(_identity, owner), cancellationToken)
+                var encoded = await _transport.ExchangeAtAsync(transport, endpoint, probe.Seal(_context.Identity, owner), cancellationToken)
                     .ConfigureAwait(false);
                 using var response = AuthenticateResponse(encoded, owner, probe);
                 ResponseStatus.ReadResult(response.Packet.Body);
@@ -831,7 +781,7 @@ namespace MajDHTNetwork
         {
             using var reader = new Wire(packet.Body);
             var probe = ProbeMessage.ReadRequest(reader);
-            lock (_gate)
+            lock (_context.Gate)
             {
                 var isKnownJob = _dialBacks.TryGetValue(Crypto.Hex(probe.Nonce.Span), out var job);
                 var isFromHelper = isKnownJob && job.HelperId == packet.Sender.NodeId && job.Transport == transport;
@@ -850,15 +800,15 @@ namespace MajDHTNetwork
         {
             try
             {
-                await Task.Delay(ContactAnnouncementDelay, _lifetime.Token).ConfigureAwait(false);
-                await ReannounceLocalRecordsAsync(false, _lifetime.Token).ConfigureAwait(false);
+                await Task.Delay(ContactAnnouncementDelay, _context.Lifetime).ConfigureAwait(false);
+                await ReannounceLocalRecordsAsync(false, _context.Lifetime).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
             catch (Exception exception)
             {
-                Log(LogLevel.Warning, "Contact change announcement failed: ", exception);
+                _context.Log(LogLevel.Warning, "Contact change announcement failed: ", exception);
             }
         }
 

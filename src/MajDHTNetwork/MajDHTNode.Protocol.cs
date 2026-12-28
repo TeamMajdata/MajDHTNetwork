@@ -6,6 +6,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -35,8 +36,8 @@ namespace MajDHTNetwork
         /// <returns>The final encrypted reply, sealed to the authenticated sender.</returns>
         private async Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> encoded, RequestOrigin origin, CancellationToken cancellationToken)
         {
-            var packet = Packet.Open(_identity, encoded);
-            if (packet.Kind >= 128 || packet.Sender.NodeId == NodeId || !HasRequiredWork(packet.Sender))
+            var packet = Packet.Open(_context.Identity, encoded);
+            if (packet.Kind >= 128 || packet.Sender.NodeId == NodeId || !_context.HasRequiredWork(packet.Sender))
             {
                 throw new InvalidDataException("Unexpected incoming response or self request.");
             }
@@ -49,7 +50,7 @@ namespace MajDHTNetwork
                 // The socket source is the Forwarder, so the sender is refreshed without learning an endpoint for it.
                 ObservePeer(packet.Sender, null);
             }
-            var cached = ClaimReply(packet, out var owner);
+            var cached = _replays.ClaimReply(packet, out var owner);
             if (owner)
             {
                 try
@@ -63,11 +64,11 @@ namespace MajDHTNetwork
                     }
                     catch (Exception exception)
                     {
-                        Log(LogLevel.Debug, "Request rejected: ", exception);
+                        _context.Log(LogLevel.Debug, "Request rejected: ", exception);
                         ResponseStatus.WriteRejection(body);
                     }
                     var reply = new Packet(LocalContact, packet.RequestId, (byte)(packet.Kind | 128), body.WrittenMemory);
-                    cached.Completion.TrySetResult(reply.Seal(_identity, packet.Sender));
+                    cached.Completion.TrySetResult(reply.Seal(_context.Identity, packet.Sender));
                 }
                 catch (Exception exception)
                 {
@@ -75,80 +76,6 @@ namespace MajDHTNetwork
                 }
             }
             return await cached.Completion.Task.ConfigureAwait(false);
-        }
-
-        /// <summary>Finds the replay entry of a request, or creates one and makes the caller responsible for producing its reply.</summary>
-        /// <param name="packet">The authenticated request.</param>
-        /// <param name="owner">Whether the caller created the entry and must complete it.</param>
-        /// <returns>The shared replay entry.</returns>
-        /// <exception cref="InvalidDataException">The request identifier was reused with different content.</exception>
-        /// <exception cref="IOException">The replay cache holds only pending requests.</exception>
-        private CachedReply ClaimReply(Packet packet, out bool owner)
-        {
-            var key = new ReplayKey(packet.Sender.NodeHash, packet.RequestId.Span);
-            var fingerprint = new RequestFingerprint(packet.Kind, packet.Body.Span);
-            lock (_gate)
-            {
-                if (_replies.TryGetValue(key, out var found))
-                {
-                    if (!found.Fingerprint.Equals(fingerprint))
-                    {
-                        throw new InvalidDataException("A request identifier was reused for different content.");
-                    }
-                    owner = false;
-                    return found;
-                }
-                PruneRepliesLocked();
-                var cached = new CachedReply(fingerprint);
-                _replies.Add(key, cached);
-                owner = true;
-                return cached;
-            }
-        }
-
-        /// <summary>Removes expired replay entries and, when the cache is full, the oldest completed entry.</summary>
-        /// <exception cref="IOException">The cache is full of pending requests.</exception>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private void PruneRepliesLocked()
-        {
-            var expiry = DateTimeOffset.UtcNow.AddMinutes(-2);
-            List<ReplayKey>? removals = null;
-            foreach (var entry in _replies)
-            {
-                if (entry.Value.Completion.Task.IsCompleted && entry.Value.Created < expiry)
-                {
-                    removals ??= new List<ReplayKey>();
-                    removals.Add(entry.Key);
-                }
-            }
-            if (removals != null)
-            {
-                foreach (var key in removals)
-                {
-                    _replies.Remove(key);
-                }
-            }
-            if (_replies.Count < _options.MaxConcurrentRequests * 4)
-            {
-                return;
-            }
-            var found = false;
-            var oldest = default(ReplayKey);
-            var time = DateTimeOffset.MaxValue;
-            foreach (var entry in _replies)
-            {
-                if (entry.Value.Completion.Task.IsCompleted && entry.Value.Created < time)
-                {
-                    found = true;
-                    oldest = entry.Key;
-                    time = entry.Value.Created;
-                }
-            }
-            if (!found)
-            {
-                throw new IOException("Request replay cache is busy.");
-            }
-            _replies.Remove(oldest);
         }
 
         /// <summary>Executes a bounded authenticated node operation and writes its unencrypted result into a pooled encoder.</summary>
@@ -172,7 +99,7 @@ namespace MajDHTNetwork
                     var routingId = find.Mode == FindMode.Record ? DHTKey.Parse(target).RoutingId : target;
                     Crypto.ParseHash(routingId);
                     DHTRecord? record = null;
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
                         if (find.Mode == FindMode.Record && _records.TryGetValue(target, out var found) && !found.IsExpired)
                         {
@@ -192,7 +119,7 @@ namespace MajDHTNetwork
                     {
                         providers = LocalProviders(record.FileHash);
                     }
-                    FindMessage.WriteResponse(response, record, RoutedPeers(routingId, _options.BucketSize), providers);
+                    FindMessage.WriteResponse(response, record, RoutedPeers(routingId, _context.Options.BucketSize), providers);
                     return;
                 }
                 case Operation.Store:
@@ -222,12 +149,12 @@ namespace MajDHTNetwork
                 }
                 case Operation.Block:
                 {
-                    if ((_options.Capabilities & DHTCapabilities.Provide) == 0)
+                    if ((_context.Options.Capabilities & DHTCapabilities.Provide) == 0)
                     {
                         throw new IOException("Content serving is disabled.");
                     }
                     var block = BlockMessage.ReadRequest(request);
-                    if (block.Record.Length > _options.MaxFileSize)
+                    if (block.Record.Length > _context.Options.MaxFileSize)
                     {
                         throw new InvalidDataException("The requested file exceeds the node's file limit.");
                     }
@@ -285,7 +212,7 @@ namespace MajDHTNetwork
         {
             cancellationToken.ThrowIfCancellationRequested();
             var request = new Packet(LocalContact, Crypto.Random(16), (byte)operation, body);
-            var envelope = request.Seal(_identity, peer.Contact);
+            var envelope = request.Seal(_context.Identity, peer.Contact);
             OwnedPacket response;
             DHTEndpoint? observed = null;
             if (forwarder != null)
@@ -348,8 +275,8 @@ namespace MajDHTNetwork
         {
             try
             {
-                var response = Packet.Open(_identity, encoded.Bytes);
-                if (response.Sender.NodeId != peer.NodeId || !HasRequiredWork(response.Sender)
+                var response = Packet.Open(_context.Identity, encoded.Bytes);
+                if (response.Sender.NodeId != peer.NodeId || !_context.HasRequiredWork(response.Sender)
                     || !CryptographicOperations.FixedTimeEquals(response.RequestId.Span, request.RequestId.Span)
                     || response.Kind != (request.Kind | 128))
                 {
@@ -377,13 +304,13 @@ namespace MajDHTNetwork
             {
                 try
                 {
-                    return await AssistedRouteAsync(route.Assistant, destination, envelope, request, route.AttemptPunch && _options.EnableNatTraversal,
+                    return await AssistedRouteAsync(route.Assistant, destination, envelope, request, route.AttemptPunch && _context.Options.EnableNatTraversal,
                         cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    Log(LogLevel.Debug, "Assisted route failed: ", exception);
+                    _context.Log(LogLevel.Debug, "Assisted route failed: ", exception);
                 }
             }
             throw new IOException("No known Traversal or Forwarder node could reach the destination.");
@@ -406,9 +333,9 @@ namespace MajDHTNetwork
         {
             if (punch && (assistant.Capabilities & DHTCapabilities.Traversal) != 0)
             {
-                var preferred = _options.PreferredTransport;
+                var preferred = _context.Options.PreferredTransport;
                 if (await TryPunchAsync(destination, assistant, preferred, cancellationToken).ConfigureAwait(false)
-                    || await TryPunchAsync(destination, assistant, OtherTransport(preferred), cancellationToken).ConfigureAwait(false))
+                    || await TryPunchAsync(destination, assistant, NodeContext.OtherTransport(preferred), cancellationToken).ConfigureAwait(false))
                 {
                     try
                     {
@@ -418,7 +345,7 @@ namespace MajDHTNetwork
                     catch (Exception exception) when (IsPeerFailure(exception))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        Log(LogLevel.Debug, "Introduced path failed; trying the assistant as forwarder: ", exception);
+                        _context.Log(LogLevel.Debug, "Introduced path failed; trying the assistant as forwarder: ", exception);
                     }
                 }
             }

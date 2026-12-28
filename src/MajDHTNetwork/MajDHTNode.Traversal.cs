@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -15,14 +16,8 @@ namespace MajDHTNetwork
     {
         /// <summary>The immutable empty-poll arguments reused by every registration refresh.</summary>
         private static readonly byte[] s_traversalRegistration = new byte[] { (byte)TraversalAction.Register };
-        /// <summary>The bounded registrations hosted by this Traversal node, keyed by registrant identifier.</summary>
-        private readonly Dictionary<string, HostedRegistration> _traversalRegistrations = new Dictionary<string, HostedRegistration>();
-        /// <summary>The Traversal nodes this node stays registered with, keyed by their identifier.</summary>
-        private readonly Dictionary<string, AssistantSession> _traversalNodes = new Dictionary<string, AssistantSession>();
         /// <summary>The authenticated, short-lived introduction tickets.</summary>
         private readonly Dictionary<string, PunchSession> _punchSessions = new Dictionary<string, PunchSession>();
-        /// <summary>The recently authenticated punched routes indexed by peer and transport, kept open by the route keepalive.</summary>
-        private readonly Dictionary<(string, DHTTransport), DirectRoute> _directRoutes = new Dictionary<(string, DHTTransport), DirectRoute>();
 
         /// <summary>Registers the node's bound TCP and UDP endpoints with a Traversal node and maintains the leases until shutdown.</summary>
         /// <param name="traversal">A Traversal node at the endpoints observed for it.</param>
@@ -35,17 +30,17 @@ namespace MajDHTNetwork
         public async Task RegisterTraversalAsync(DHTPeer traversal, CancellationToken cancellationToken = default)
         {
             ValidateAssistant(traversal, DHTCapabilities.Traversal);
-            using var cancellation = OperationCancellation(cancellationToken);
-            if (!_options.EnableNatTraversal)
+            using var cancellation = _context.OperationCancellation(cancellationToken);
+            if (!_context.Options.EnableNatTraversal)
             {
                 throw new InvalidOperationException("NAT traversal is disabled.");
             }
-            if (!ReserveAssistantSessionLocked(_traversalNodes, traversal, _options.MaxTraversalNodes))
+            if (!_sessions.ReserveTraversal(traversal))
             {
                 return;
             }
             var registrations = 0;
-            foreach (var transport in new[] { _options.PreferredTransport, OtherTransport(_options.PreferredTransport) })
+            foreach (var transport in new[] { _context.Options.PreferredTransport, NodeContext.OtherTransport(_context.Options.PreferredTransport) })
             {
                 if (!SupportsAssistantTransport(traversal, transport))
                 {
@@ -59,30 +54,25 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellation.Token.ThrowIfCancellationRequested();
-                    Log(LogLevel.Debug, "Traversal transport registration failed: ", exception);
+                    _context.Log(LogLevel.Debug, "Traversal transport registration failed: ", exception);
                 }
             }
             if (registrations == 0)
             {
                 throw new IOException("No common transport registered with the Traversal node.");
             }
-            lock (_gate)
+            lock (_context.Gate)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                if (_traversalNodes.ContainsKey(traversal.NodeId))
+                var session = _sessions.AddTraversalLocked(traversal);
+                if (session == null)
                 {
                     return;
                 }
-                if (_traversalNodes.Count >= _options.MaxTraversalNodes)
-                {
-                    throw new IOException("The Traversal node limit was reached.");
-                }
-                var session = new AssistantSession(traversal);
-                _traversalNodes.Add(traversal.NodeId, session);
                 session.Work = PollTraversalNodeAsync(session);
                 RefreshLocalContactLocked();
             }
-            Log(LogLevel.Information, "Traversal registration established.");
+            _context.Log(LogLevel.Information, "Traversal registration established.");
             TriggerReachabilityCheck();
         }
 
@@ -110,13 +100,13 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentException("A TCP or UDP transport is required.", nameof(transport));
             }
-            using var cancellation = OperationCancellation(cancellationToken);
-            if (!_options.EnableNatTraversal || !MaySupportTransport(peer, transport) || !SupportsAssistantTransport(traversal, transport))
+            using var cancellation = _context.OperationCancellation(cancellationToken);
+            if (!_context.Options.EnableNatTraversal || !MaySupportTransport(peer, transport) || !SupportsAssistantTransport(traversal, transport))
             {
                 return false;
             }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
-            timeout.CancelAfter(_options.NatTraversalTimeout);
+            timeout.CancelAfter(_context.Options.NatTraversalTimeout);
             try
             {
                 await RegisterTraversalAsync(traversal, timeout.Token).ConfigureAwait(false);
@@ -140,13 +130,13 @@ namespace MajDHTNetwork
             catch (OperationCanceledException)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                Log(LogLevel.Debug, "Direct NAT traversal timed out.");
+                _context.Log(LogLevel.Debug, "Direct NAT traversal timed out.");
                 return false;
             }
             catch (Exception exception) when (IsPeerFailure(exception))
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                Log(LogLevel.Debug, "Direct NAT traversal failed: ", exception);
+                _context.Log(LogLevel.Debug, "Direct NAT traversal failed: ", exception);
                 return false;
             }
         }
@@ -172,39 +162,6 @@ namespace MajDHTNetwork
             var isLiveRemote = !assistant.IsExpired && assistant.NodeId != NodeId;
             var hasCapability = (assistant.Capabilities & capability) != 0;
             return isLiveRemote && hasCapability && assistant.Endpoints.Count != 0;
-        }
-
-        /// <summary>
-        /// Checks whether a session with an assistant must be opened: an existing live session only takes the newer contact, while
-        /// a finished one is discarded and the registry must have room for a new one.
-        /// </summary>
-        /// <param name="sessions">The sessions of one assistant role.</param>
-        /// <param name="assistant">The assisting peer.</param>
-        /// <param name="limit">The maximum sessions of that role.</param>
-        /// <returns>Whether the caller should open a new session.</returns>
-        /// <exception cref="IOException">The registry is full.</exception>
-        private bool ReserveAssistantSessionLocked(Dictionary<string, AssistantSession> sessions, DHTPeer assistant, int limit)
-        {
-            lock (_gate)
-            {
-                if (sessions.TryGetValue(assistant.NodeId, out var existing))
-                {
-                    if (assistant.Sequence >= existing.Peer.Sequence)
-                    {
-                        existing.Peer = assistant;
-                    }
-                    if (!existing.Work.IsCompleted)
-                    {
-                        return false;
-                    }
-                    sessions.Remove(assistant.NodeId);
-                }
-                if (sessions.Count >= limit)
-                {
-                    throw new IOException("The assistant session limit was reached.");
-                }
-                return true;
-            }
         }
 
         /// <summary>Checks whether an assistant was observed at an endpoint that a local listener of the same family can reach.</summary>
@@ -239,7 +196,7 @@ namespace MajDHTNetwork
         /// <returns>Whether a listener exists.</returns>
         private bool HasListener(DHTTransport transport)
         {
-            foreach (var address in _options.ListenAddresses)
+            foreach (var address in _context.Options.ListenAddresses)
             {
                 if (_transport.PortFor(transport, address.AddressFamily) != 0)
                 {
@@ -273,14 +230,6 @@ namespace MajDHTNetwork
             return false;
         }
 
-        /// <summary>Gets the alternate wire transport.</summary>
-        /// <param name="transport">The first transport.</param>
-        /// <returns>The other transport.</returns>
-        private static DHTTransport OtherTransport(DHTTransport transport)
-        {
-            return transport == DHTTransport.Tcp ? DHTTransport.Udp : DHTTransport.Tcp;
-        }
-
         /// <summary>Performs a pinned, authenticated RPC to an assistant without forwarding or recursive traversal.</summary>
         /// <param name="assistant">The Traversal node or Forwarder.</param>
         /// <param name="operation">The Traversal or Forward operation.</param>
@@ -301,7 +250,7 @@ namespace MajDHTNetwork
             }
             var endpoint = AssistantEndpoint(assistant, transport) ?? throw new IOException("The assistant has no endpoint in a listened address family.");
             var packet = new Packet(LocalContact, Crypto.Random(16), (byte)operation, body);
-            var result = await ExchangeCountedAsync(assistant, transport, endpoint, packet.Seal(_identity, assistant.Contact), cancellationToken).ConfigureAwait(false);
+            var result = await ExchangeCountedAsync(assistant, transport, endpoint, packet.Seal(_context.Identity, assistant.Contact), cancellationToken).ConfigureAwait(false);
             var response = AuthenticateResponse(result, assistant.Contact, packet);
             try
             {
@@ -330,7 +279,7 @@ namespace MajDHTNetwork
             PunchInvitation? invitation = poll.Introduction.HasValue ? ToPunchInvitation(poll.Introduction.Value, transport) : null;
             if (invitation.HasValue)
             {
-                StartPunchSession(invitation.Value, _lifetime.Token);
+                StartPunchSession(invitation.Value, _context.Lifetime);
             }
             return traversal.WithContact(response.Peer);
         }
@@ -353,14 +302,14 @@ namespace MajDHTNetwork
         {
             try
             {
-                while (!_lifetime.IsCancellationRequested)
+                while (!_context.Lifetime.IsCancellationRequested)
                 {
-                    await Task.Delay(_options.NatPollInterval, _lifetime.Token).ConfigureAwait(false);
+                    await Task.Delay(_context.Options.NatPollInterval, _context.Lifetime).ConfigureAwait(false);
                     for (var attempt = 0; attempt < 2; attempt++)
                     {
-                        var transport = attempt == 0 ? _options.PreferredTransport : OtherTransport(_options.PreferredTransport);
+                        var transport = attempt == 0 ? _context.Options.PreferredTransport : NodeContext.OtherTransport(_context.Options.PreferredTransport);
                         DHTPeer peer;
-                        lock (_gate)
+                        lock (_context.Gate)
                         {
                             peer = session.Peer;
                         }
@@ -370,8 +319,8 @@ namespace MajDHTNetwork
                         }
                         try
                         {
-                            var refreshed = await refresh(peer, transport, _lifetime.Token).ConfigureAwait(false);
-                            lock (_gate)
+                            var refreshed = await refresh(peer, transport, _context.Lifetime).ConfigureAwait(false);
+                            lock (_context.Gate)
                             {
                                 if (refreshed.Sequence >= session.Peer.Sequence)
                                 {
@@ -382,14 +331,14 @@ namespace MajDHTNetwork
                         }
                         catch (Exception exception) when (IsPeerFailure(exception))
                         {
-                            _lifetime.Token.ThrowIfCancellationRequested();
-                            Log(LogLevel.Debug, failureMessage, exception);
+                            _context.Lifetime.ThrowIfCancellationRequested();
+                            _context.Log(LogLevel.Debug, failureMessage, exception);
                         }
                     }
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
                         // A lapsed or restored session adds or removes this assistant from the local contact's hints.
-                        var live = session.LastSuccess + _options.NatRegistrationLifetime > DateTimeOffset.UtcNow;
+                        var live = session.LastSuccess + _context.Options.NatRegistrationLifetime > DateTimeOffset.UtcNow;
                         if (live != session.Live)
                         {
                             session.Live = live;
@@ -398,12 +347,12 @@ namespace MajDHTNetwork
                     }
                 }
             }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            catch (OperationCanceledException) when (_context.Lifetime.IsCancellationRequested)
             {
             }
             catch (Exception exception)
             {
-                Log(LogLevel.Warning, "Assistant session loop stopped: ", exception);
+                _context.Log(LogLevel.Warning, "Assistant session loop stopped: ", exception);
             }
         }
 
@@ -420,7 +369,7 @@ namespace MajDHTNetwork
         private async Task DispatchTraversalAsync(Packet packet, Wire request, DHTTransport transport, IPEndPoint source, Wire response,
             CancellationToken cancellationToken)
         {
-            if ((_options.Capabilities & DHTCapabilities.Traversal) == 0)
+            if ((_context.Options.Capabilities & DHTCapabilities.Traversal) == 0)
             {
                 throw new IOException("Traversal assistance requires the Traversal capability.");
             }
@@ -463,11 +412,11 @@ namespace MajDHTNetwork
             {
                 throw new InvalidDataException("Invalid traversal target.");
             }
-            lock (_gate)
+            lock (_context.Gate)
             {
                 PruneAssistanceStateLocked();
                 var now = DateTimeOffset.UtcNow;
-                var sender = RegisterHostedLocked(_traversalRegistrations, packet.Sender, transport, source, action == TraversalAction.Register);
+                var sender = _hosted.RegisterTraversalLocked(packet.Sender, transport, source, action == TraversalAction.Register);
                 var expiry = sender.Bindings[transport].ExpiresAt;
                 if (action == TraversalAction.Register)
                 {
@@ -481,8 +430,8 @@ namespace MajDHTNetwork
                 }
                 else
                 {
-                    if (!_traversalRegistrations.TryGetValue(targetId, out var target)
-                        || !target.Bindings.TryGetValue(transport, out var binding) || binding.ExpiresAt <= now)
+                    var target = _hosted.FindTraversalLocked(targetId);
+                    if (target == null || !target.Bindings.TryGetValue(transport, out var binding) || binding.ExpiresAt <= now)
                     {
                         throw new IOException("The target has no live registration for this transport.");
                     }
@@ -491,12 +440,12 @@ namespace MajDHTNetwork
                     {
                         inbox.Dequeue();
                     }
-                    if (inbox.Count >= _options.MaxConcurrentRequests)
+                    if (inbox.Count >= _context.Options.MaxConcurrentRequests)
                     {
                         throw new IOException("The target introduction queue is full.");
                     }
                     var token = Crypto.Random(16);
-                    var ticketExpiry = now + _options.NatTraversalTimeout;
+                    var ticketExpiry = now + _context.Options.NatTraversalTimeout;
                     if (ticketExpiry > expiry)
                     {
                         ticketExpiry = expiry;
@@ -505,44 +454,10 @@ namespace MajDHTNetwork
                     {
                         ticketExpiry = binding.ExpiresAt;
                     }
-                    inbox.Enqueue(new PunchInvitation(packet.Sender, transport, CopyEndpoint(source), token, ticketExpiry));
+                    inbox.Enqueue(new PunchInvitation(packet.Sender, transport, NetworkScope.CopyEndpoint(source), token, ticketExpiry));
                     TraversalMessage.WriteIntroduction(response, new TraversalIntroduction(target.Peer, binding.Endpoint, token, ticketExpiry));
                 }
             }
-        }
-
-        /// <summary>
-        /// Records the observed source of an authenticated registrant in one hosted registry, admitting a new registrant only
-        /// when the action opens a registration and the registry has room.
-        /// </summary>
-        /// <param name="registry">The traversal registrations or the forwarding sessions.</param>
-        /// <param name="registrant">The authenticated registrant.</param>
-        /// <param name="transport">The receiving transport.</param>
-        /// <param name="source">The observed source endpoint.</param>
-        /// <param name="admit">Whether an unknown registrant may be added.</param>
-        /// <returns>The registration with the refreshed binding.</returns>
-        /// <exception cref="IOException">The registrant is unknown and cannot be admitted, or the registry is full.</exception>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private HostedRegistration RegisterHostedLocked(Dictionary<string, HostedRegistration> registry, DHTContact registrant, DHTTransport transport,
-            IPEndPoint source, bool admit)
-        {
-            var expiry = DateTimeOffset.UtcNow + _options.NatRegistrationLifetime;
-            if (expiry > registrant.ExpiresAt)
-            {
-                expiry = registrant.ExpiresAt;
-            }
-            if (!registry.TryGetValue(registrant.NodeId, out var registration))
-            {
-                if (!admit || registry.Count >= _options.MaxNatRegistrations)
-                {
-                    throw new IOException("The registration is absent or the registry is full.");
-                }
-                registration = new HostedRegistration(registrant);
-                registry.Add(registrant.NodeId, registration);
-            }
-            registration.Peer = registrant;
-            registration.Bindings[transport] = new ObservedRoute(CopyEndpoint(source), expiry);
-            return registration;
         }
 
         /// <summary>Validates an introduced peer's probe and records its direct source endpoint; the response body stays empty.</summary>
@@ -553,7 +468,7 @@ namespace MajDHTNetwork
         private void DispatchPunch(Packet packet, DHTTransport transport, IPEndPoint source)
         {
             var ticket = PunchMessage.ReadRequest(packet.Body);
-            lock (_gate)
+            lock (_context.Gate)
             {
                 var isKnownTicket = _punchSessions.TryGetValue(Crypto.Hex(ticket.Span), out var session);
                 var isFromIntroducedPeer = isKnownTicket && session.Invitation.ExpiresAt > DateTimeOffset.UtcNow
@@ -564,7 +479,7 @@ namespace MajDHTNetwork
                 {
                     throw new InvalidDataException("The direct probe does not match an active introduction.");
                 }
-                RememberDirectRoute(packet.Sender, transport, source);
+                _routes.RememberDirectRouteLocked(packet.Sender, transport, source);
                 session.Success.TrySetResult(true);
             }
         }
@@ -576,9 +491,9 @@ namespace MajDHTNetwork
         /// <exception cref="IOException">The local introduction limit was reached.</exception>
         private PunchSession StartPunchSession(PunchInvitation invitation, CancellationToken cancellationToken)
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
-                _lifetime.Token.ThrowIfCancellationRequested();
+                _context.Lifetime.ThrowIfCancellationRequested();
                 PruneAssistanceStateLocked();
                 var id = Crypto.Hex(invitation.Token.Span);
                 if (_punchSessions.TryGetValue(id, out var existing))
@@ -590,7 +505,7 @@ namespace MajDHTNetwork
                     }
                     return existing;
                 }
-                if (_punchSessions.Count >= _options.MaxConcurrentRequests * 4)
+                if (_punchSessions.Count >= _context.Options.MaxConcurrentRequests * 4)
                 {
                     throw new IOException("The direct introduction limit was reached.");
                 }
@@ -607,13 +522,13 @@ namespace MajDHTNetwork
         /// <returns>Whether either direction authenticated the introduced path.</returns>
         private async Task<bool> RunPunchSessionAsync(PunchSession session, CancellationToken cancellationToken)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _context.Lifetime);
             var remaining = session.Invitation.ExpiresAt - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero)
             {
                 return false;
             }
-            timeout.CancelAfter(remaining < _options.NatTraversalTimeout ? remaining : _options.NatTraversalTimeout);
+            timeout.CancelAfter(remaining < _context.Options.NatTraversalTimeout ? remaining : _context.Options.NatTraversalTimeout);
             try
             {
                 while (!timeout.IsCancellationRequested)
@@ -623,15 +538,15 @@ namespace MajDHTNetwork
                     try
                     {
                         var encoded = await _transport.PunchAsync(invitation.Transport, invitation.Endpoint,
-                            request.Seal(_identity, invitation.Peer), timeout.Token).ConfigureAwait(false);
+                            request.Seal(_context.Identity, invitation.Peer), timeout.Token).ConfigureAwait(false);
                         using var response = AuthenticateResponse(encoded, invitation.Peer, request);
                         ResponseStatus.ReadResult(response.Packet.Body);
-                        lock (_gate)
+                        lock (_context.Gate)
                         {
-                            RememberDirectRoute(invitation.Peer, invitation.Transport, invitation.Endpoint);
+                            _routes.RememberDirectRouteLocked(invitation.Peer, invitation.Transport, invitation.Endpoint);
                             session.Success.TrySetResult(true);
                         }
-                        Log(LogLevel.Information, "Authenticated direct NAT path established.");
+                        _context.Log(LogLevel.Information, "Authenticated direct NAT path established.");
                         return true;
                     }
                     catch (Exception exception) when (IsPeerFailure(exception))
@@ -651,37 +566,9 @@ namespace MajDHTNetwork
             }
             catch (Exception exception)
             {
-                Log(LogLevel.Warning, "Direct NAT probe stopped: ", exception);
+                _context.Log(LogLevel.Warning, "Direct NAT probe stopped: ", exception);
             }
             return session.Success.Task.IsCompletedSuccessfully;
-        }
-
-        /// <summary>Records an authenticated route while bounding cache retention.</summary>
-        /// <param name="peer">The authenticated final peer.</param>
-        /// <param name="transport">The transport that reached it.</param>
-        /// <param name="endpoint">Its verified socket endpoint.</param>
-        private void RememberDirectRoute(DHTContact peer, DHTTransport transport, IPEndPoint endpoint)
-        {
-            var key = (peer.NodeId, transport);
-            if (!_directRoutes.ContainsKey(key) && _directRoutes.Count >= _options.MaxNatRegistrations)
-            {
-                (string, DHTTransport)? oldest = null;
-                var expiry = DateTimeOffset.MaxValue;
-                foreach (var entry in _directRoutes)
-                {
-                    if (entry.Value.ExpiresAt < expiry)
-                    {
-                        oldest = entry.Key;
-                        expiry = entry.Value.ExpiresAt;
-                    }
-                }
-                if (oldest.HasValue)
-                {
-                    _directRoutes.Remove(oldest.Value);
-                }
-            }
-            var expiresAt = DateTimeOffset.UtcNow.AddMinutes(5);
-            _directRoutes[key] = new DirectRoute(peer, CopyEndpoint(endpoint), expiresAt < peer.ExpiresAt ? expiresAt : peer.ExpiresAt);
         }
 
         /// <summary>Uses an authenticated punched route or a hosted registration or session before trying the peer's observed endpoints.</summary>
@@ -701,24 +588,19 @@ namespace MajDHTNetwork
             }
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var transport = attempt == 0 ? _options.PreferredTransport : OtherTransport(_options.PreferredTransport);
+                var transport = attempt == 0 ? _context.Options.PreferredTransport : NodeContext.OtherTransport(_context.Options.PreferredTransport);
                 ObservedRoute route;
-                DirectRoute? punched = null;
-                var key = (peer.NodeId, transport);
-                lock (_gate)
+                DirectRoute? punched;
+                lock (_context.Gate)
                 {
-                    if (_directRoutes.TryGetValue(key, out var cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
+                    punched = _routes.FindLiveLocked(peer.NodeId, transport);
+                    if (punched != null)
                     {
-                        punched = cached;
-                        route = new ObservedRoute(cached.Endpoint, cached.ExpiresAt);
+                        route = new ObservedRoute(punched.Endpoint, punched.ExpiresAt);
                     }
-                    else
+                    else if (!_hosted.TryGetHostedBindingLocked(peer.NodeId, transport, out route))
                     {
-                        _directRoutes.Remove(key);
-                        if (!TryGetHostedBindingLocked(peer.NodeId, transport, out route))
-                        {
-                            continue;
-                        }
+                        continue;
                     }
                 }
                 try
@@ -732,14 +614,11 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
-                        if (_directRoutes.TryGetValue(key, out var current) && current.Endpoint.Equals(route.Endpoint))
-                        {
-                            _directRoutes.Remove(key);
-                        }
+                        _routes.RemoveFailedLocked(peer.NodeId, transport, route.Endpoint);
                     }
-                    Log(LogLevel.Debug, "Previously introduced direct route failed: ", exception);
+                    _context.Log(LogLevel.Debug, "Previously introduced direct route failed: ", exception);
                 }
             }
             Exception? last = null;
@@ -755,43 +634,11 @@ namespace MajDHTNetwork
                     || exception is ObjectDisposedException)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    _lifetime.Token.ThrowIfCancellationRequested();
+                    _context.Lifetime.ThrowIfCancellationRequested();
                     last = exception;
                 }
             }
             throw new IOException("No selected direct route responded.", last);
-        }
-
-        /// <summary>Finds the live binding of a node that holds a traversal registration or forwarding session with this node.</summary>
-        /// <param name="nodeId">The registrant identifier.</param>
-        /// <param name="transport">The transport.</param>
-        /// <param name="route">The live binding.</param>
-        /// <returns>Whether a live binding exists.</returns>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private bool TryGetHostedBindingLocked(string nodeId, DHTTransport transport, out ObservedRoute route)
-        {
-            var now = DateTimeOffset.UtcNow;
-            foreach (var registry in new[] { _traversalRegistrations, _forwardSessions })
-            {
-                if (registry.TryGetValue(nodeId, out var registration) && !registration.Peer.IsExpired
-                    && registration.Bindings.TryGetValue(transport, out route) && route.ExpiresAt > now)
-                {
-                    return true;
-                }
-            }
-            route = default;
-            return false;
-        }
-
-        /// <summary>Checks whether a node holds a live traversal registration or forwarding session with this node.</summary>
-        /// <param name="nodeId">The node identifier.</param>
-        /// <returns>Whether a live binding exists on any transport.</returns>
-        private bool HoldsHostedSession(string nodeId)
-        {
-            lock (_gate)
-            {
-                return TryGetHostedBindingLocked(nodeId, DHTTransport.Tcp, out _) || TryGetHostedBindingLocked(nodeId, DHTTransport.Udp, out _);
-            }
         }
 
         /// <summary>The response of a direct exchange and the observed endpoint it proved, if any.</summary>
@@ -817,8 +664,7 @@ namespace MajDHTNetwork
         private void PruneAssistanceStateLocked()
         {
             var now = DateTimeOffset.UtcNow;
-            PruneHostedLocked(_traversalRegistrations, now);
-            PruneHostedLocked(_forwardSessions, now);
+            _hosted.PruneLocked(now);
             var removed = new List<string>();
             foreach (var entry in _punchSessions)
             {
@@ -831,46 +677,7 @@ namespace MajDHTNetwork
             {
                 _punchSessions.Remove(id);
             }
-            var routes = new List<(string, DHTTransport)>();
-            foreach (var entry in _directRoutes)
-            {
-                if (entry.Value.ExpiresAt <= now)
-                {
-                    routes.Add(entry.Key);
-                }
-            }
-            foreach (var key in routes)
-            {
-                _directRoutes.Remove(key);
-            }
-        }
-
-        /// <summary>Reclaims expired bindings and registrants of one hosted registry.</summary>
-        /// <param name="registry">The traversal registrations or the forwarding sessions.</param>
-        /// <param name="now">The current time.</param>
-        /// <remarks>The caller must hold the state lock.</remarks>
-        private static void PruneHostedLocked(Dictionary<string, HostedRegistration> registry, DateTimeOffset now)
-        {
-            var removed = new List<string>();
-            foreach (var entry in registry)
-            {
-                for (var index = 0; index < 2; index++)
-                {
-                    var transport = index == 0 ? DHTTransport.Tcp : DHTTransport.Udp;
-                    if (entry.Value.Bindings.TryGetValue(transport, out var binding) && binding.ExpiresAt <= now)
-                    {
-                        entry.Value.Bindings.Remove(transport);
-                    }
-                }
-                if (entry.Value.Peer.IsExpired || entry.Value.Bindings.Count == 0)
-                {
-                    removed.Add(entry.Key);
-                }
-            }
-            foreach (var id in removed)
-            {
-                registry.Remove(id);
-            }
+            _routes.PruneLocked(now);
         }
 
         /// <summary>
@@ -880,15 +687,11 @@ namespace MajDHTNetwork
         /// <returns>Completion after all background assistance work has drained.</returns>
         private Task DrainAssistanceAsync()
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
                 var work = ReachabilityWorkLocked();
                 work.Add(_routeKeepAlive);
-                foreach (var session in _traversalNodes.Values)
-                {
-                    work.Add(session.Work);
-                }
-                foreach (var session in _forwarders.Values)
+                foreach (var session in _sessions.SessionsLocked())
                 {
                     work.Add(session.Work);
                 }
@@ -898,14 +701,6 @@ namespace MajDHTNetwork
                 }
                 return Task.WhenAll(work);
             }
-        }
-
-        /// <summary>Copies a mutable socket endpoint before retaining it.</summary>
-        /// <param name="endpoint">The socket-owned endpoint.</param>
-        /// <returns>An independent endpoint and address.</returns>
-        private static IPEndPoint CopyEndpoint(IPEndPoint endpoint)
-        {
-            return NetworkScope.CopyEndpoint(endpoint);
         }
 
         /// <summary>Converts a queued introduction into its wire form.</summary>
@@ -925,7 +720,7 @@ namespace MajDHTNetwork
         {
             var peer = introduction.Peer;
             var expiresAt = introduction.ExpiresAt;
-            var isAcceptedPeer = peer.NodeId != NodeId && HasRequiredWork(peer);
+            var isAcceptedPeer = peer.NodeId != NodeId && _context.HasRequiredWork(peer);
             var isReachableFamily = isAcceptedPeer && _transport.PortFor(transport, introduction.Endpoint.AddressFamily) != 0;
             var hasValidLifetime = expiresAt > DateTimeOffset.UtcNow && expiresAt <= DateTimeOffset.UtcNow.AddMinutes(2)
                 && expiresAt <= peer.ExpiresAt;
@@ -934,55 +729,6 @@ namespace MajDHTNetwork
                 throw new InvalidDataException("Invalid or expired traversal introduction.");
             }
             return new PunchInvitation(peer, transport, introduction.Endpoint, introduction.Ticket.ToArray(), expiresAt);
-        }
-
-        /// <summary>Owns a registrant's mutable lease and bounded transport inboxes in a hosted registry.</summary>
-        private sealed class HostedRegistration
-        {
-            /// <summary>Gets or sets the latest signed registrant contact.</summary>
-            internal DHTContact Peer { get; set; }
-            /// <summary>Gets the at most two independently observed transport bindings.</summary>
-            internal Dictionary<DHTTransport, ObservedRoute> Bindings { get; } = new Dictionary<DHTTransport, ObservedRoute>();
-            /// <summary>The pending TCP introductions.</summary>
-            private readonly Queue<PunchInvitation> _tcp = new Queue<PunchInvitation>();
-            /// <summary>The pending UDP introductions.</summary>
-            private readonly Queue<PunchInvitation> _udp = new Queue<PunchInvitation>();
-
-            /// <summary>Creates a registrant without bindings.</summary>
-            /// <param name="peer">The authenticated contact.</param>
-            internal HostedRegistration(DHTContact peer)
-            {
-                Peer = peer;
-            }
-
-            /// <summary>Gets the bounded inbox for one transport.</summary>
-            /// <param name="transport">The transport whose inbox is needed.</param>
-            /// <returns>The corresponding introduction queue.</returns>
-            internal Queue<PunchInvitation> Inbox(DHTTransport transport)
-            {
-                return transport == DHTTransport.Tcp ? _tcp : _udp;
-            }
-        }
-
-        /// <summary>Owns this node's ongoing session with one Traversal node or Forwarder.</summary>
-        private sealed class AssistantSession
-        {
-            /// <summary>Gets or sets the assistant with its latest authenticated contact.</summary>
-            internal DHTPeer Peer { get; set; }
-            /// <summary>Gets or sets the observed background polling task.</summary>
-            internal Task Work { get; set; } = Task.CompletedTask;
-            /// <summary>Gets or sets the time of the most recent successful refresh.</summary>
-            internal DateTimeOffset LastSuccess { get; set; }
-            /// <summary>Gets or sets whether the session was live when last evaluated for hints.</summary>
-            internal bool Live { get; set; } = true;
-
-            /// <summary>Creates the lifetime-owned session state.</summary>
-            /// <param name="peer">The authenticated assistant.</param>
-            internal AssistantSession(DHTPeer peer)
-            {
-                Peer = peer;
-                LastSuccess = DateTimeOffset.UtcNow;
-            }
         }
 
         /// <summary>Owns one cancellable probe and its incoming success signal.</summary>
@@ -1000,54 +746,6 @@ namespace MajDHTNetwork
             internal PunchSession(PunchInvitation invitation)
             {
                 Invitation = invitation;
-            }
-        }
-
-        /// <summary>Stores a bounded observed endpoint without an additional object allocation.</summary>
-        private readonly struct ObservedRoute
-        {
-            /// <summary>Gets the privately owned observed endpoint.</summary>
-            internal IPEndPoint Endpoint { get; }
-            /// <summary>Gets the endpoint lease expiry.</summary>
-            internal DateTimeOffset ExpiresAt { get; }
-
-            /// <summary>Associates an endpoint with its retention deadline.</summary>
-            /// <param name="endpoint">The privately owned endpoint.</param>
-            /// <param name="expiresAt">The retention deadline.</param>
-            internal ObservedRoute(IPEndPoint endpoint, DateTimeOffset expiresAt)
-            {
-                Endpoint = endpoint;
-                ExpiresAt = expiresAt;
-            }
-        }
-
-        /// <summary>Stores an immutable introduction while retaining its owned contact and token memory.</summary>
-        private readonly struct PunchInvitation
-        {
-            /// <summary>Gets the verified final peer.</summary>
-            internal DHTContact Peer { get; }
-            /// <summary>Gets the transport to punch.</summary>
-            internal DHTTransport Transport { get; }
-            /// <summary>Gets the privately owned observed endpoint.</summary>
-            internal IPEndPoint Endpoint { get; }
-            /// <summary>Gets the shared random 128-bit ticket.</summary>
-            internal ReadOnlyMemory<byte> Token { get; }
-            /// <summary>Gets the ticket's absolute expiry.</summary>
-            internal DateTimeOffset ExpiresAt { get; }
-
-            /// <summary>Creates an introduction from authenticated Traversal data.</summary>
-            /// <param name="peer">The verified final peer.</param>
-            /// <param name="transport">The transport to punch.</param>
-            /// <param name="endpoint">The observed endpoint.</param>
-            /// <param name="token">The owned random ticket.</param>
-            /// <param name="expiresAt">The absolute ticket expiry.</param>
-            internal PunchInvitation(DHTContact peer, DHTTransport transport, IPEndPoint endpoint, ReadOnlyMemory<byte> token, DateTimeOffset expiresAt)
-            {
-                Peer = peer;
-                Transport = transport;
-                Endpoint = endpoint;
-                Token = token;
-                ExpiresAt = expiresAt;
             }
         }
     }

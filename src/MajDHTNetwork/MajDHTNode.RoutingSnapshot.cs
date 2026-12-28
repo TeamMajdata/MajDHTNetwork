@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -22,7 +23,7 @@ namespace MajDHTNetwork
         /// Gets how many saved contacts a restoration contacts at once: at most <see cref="MaxRestoreParallelism"/> and at most
         /// half of the outgoing exchange budget, which leaves room for a background bootstrap and lookups.
         /// </summary>
-        private int RestoreParallelism => Math.Max(1, Math.Min(MaxRestoreParallelism, _options.MaxConcurrentRequests / 2));
+        private int RestoreParallelism => Math.Max(1, Math.Min(MaxRestoreParallelism, _context.Options.MaxConcurrentRequests / 2));
 
         /// <summary>
         /// Exports the routing table: the identity and observed endpoints of every contact currently used as a lookup hop,
@@ -79,10 +80,10 @@ namespace MajDHTNetwork
         public async Task<int> RestoreRoutingTableAsync(ReadOnlyMemory<byte> snapshot, CancellationToken cancellationToken = default)
         {
             var contacts = ReadRoutingSnapshot(snapshot);
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             if (contacts.Count == 0)
             {
-                Log(LogLevel.Information, "The routing snapshot describes no contacts.");
+                _context.Log(LogLevel.Information, "The routing snapshot describes no contacts.");
                 return 0;
             }
             var restored = 0;
@@ -95,11 +96,11 @@ namespace MajDHTNetwork
             }).ConfigureAwait(false);
             if (restored == 0)
             {
-                Log(LogLevel.Warning, "No saved routing contact answered under its saved identity.");
+                _context.Log(LogLevel.Warning, "No saved routing contact answered under its saved identity.");
                 return 0;
             }
             await LookupAsync(0, NodeId, cancellation.Token).ConfigureAwait(false);
-            Log(LogLevel.Information, "Routing table restored and neighbor discovery completed.");
+            _context.Log(LogLevel.Information, "Routing table restored and neighbor discovery completed.");
             return restored;
         }
 
@@ -116,7 +117,7 @@ namespace MajDHTNetwork
             }
             foreach (var endpoint in contact.Endpoints)
             {
-                foreach (var transport in new[] { _options.PreferredTransport, OtherTransport(_options.PreferredTransport) })
+                foreach (var transport in new[] { _context.Options.PreferredTransport, NodeContext.OtherTransport(_context.Options.PreferredTransport) })
                 {
                     var port = endpoint.Port(transport);
                     if (port == 0)
@@ -133,7 +134,7 @@ namespace MajDHTNetwork
                     catch (Exception exception) when (IsPeerFailure(exception) || exception is OperationCanceledException)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        Log(LogLevel.Debug, "A saved routing contact did not answer at one of its endpoints: ", exception);
+                        _context.Log(LogLevel.Debug, "A saved routing contact did not answer at one of its endpoints: ", exception);
                     }
                 }
             }

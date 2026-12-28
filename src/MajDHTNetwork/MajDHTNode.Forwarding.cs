@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -14,10 +15,6 @@ namespace MajDHTNetwork
     {
         /// <summary>The immutable session arguments reused by every forwarding session refresh.</summary>
         private static readonly byte[] s_forwardSession = new byte[] { (byte)ForwardAction.Session };
-        /// <summary>The bounded forwarding sessions hosted by this Forwarder, keyed by the node that opened them.</summary>
-        private readonly Dictionary<string, HostedRegistration> _forwardSessions = new Dictionary<string, HostedRegistration>();
-        /// <summary>The Forwarders this node keeps forwarding sessions with, keyed by their identifier.</summary>
-        private readonly Dictionary<string, AssistantSession> _forwarders = new Dictionary<string, AssistantSession>();
 
         /// <summary>
         /// Opens a forwarding session with a Forwarder over every common transport and keeps it alive until shutdown, so the
@@ -33,17 +30,17 @@ namespace MajDHTNetwork
         public async Task RegisterForwarderAsync(DHTPeer forwarder, CancellationToken cancellationToken = default)
         {
             ValidateAssistant(forwarder, DHTCapabilities.Forwarder);
-            using var cancellation = OperationCancellation(cancellationToken);
-            if (!_options.EnableNatTraversal)
+            using var cancellation = _context.OperationCancellation(cancellationToken);
+            if (!_context.Options.EnableNatTraversal)
             {
                 throw new InvalidOperationException("NAT traversal is disabled.");
             }
-            if (!ReserveAssistantSessionLocked(_forwarders, forwarder, _options.MaxForwarders))
+            if (!_sessions.ReserveForwarder(forwarder))
             {
                 return;
             }
             var sessions = 0;
-            foreach (var transport in new[] { _options.PreferredTransport, OtherTransport(_options.PreferredTransport) })
+            foreach (var transport in new[] { _context.Options.PreferredTransport, NodeContext.OtherTransport(_context.Options.PreferredTransport) })
             {
                 if (!SupportsAssistantTransport(forwarder, transport))
                 {
@@ -57,30 +54,25 @@ namespace MajDHTNetwork
                 catch (Exception exception) when (IsPeerFailure(exception))
                 {
                     cancellation.Token.ThrowIfCancellationRequested();
-                    Log(LogLevel.Debug, "Forwarding session transport failed: ", exception);
+                    _context.Log(LogLevel.Debug, "Forwarding session transport failed: ", exception);
                 }
             }
             if (sessions == 0)
             {
                 throw new IOException("No common transport opened a forwarding session.");
             }
-            lock (_gate)
+            lock (_context.Gate)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                if (_forwarders.ContainsKey(forwarder.NodeId))
+                var session = _sessions.AddForwarderLocked(forwarder);
+                if (session == null)
                 {
                     return;
                 }
-                if (_forwarders.Count >= _options.MaxForwarders)
-                {
-                    throw new IOException("The Forwarder limit was reached.");
-                }
-                var session = new AssistantSession(forwarder);
-                _forwarders.Add(forwarder.NodeId, session);
                 session.Work = MaintainAssistantSessionAsync(session, "Forwarding session refresh failed: ", OpenForwardSessionAsync);
                 RefreshLocalContactLocked();
             }
-            Log(LogLevel.Information, "Forwarding session established.");
+            _context.Log(LogLevel.Information, "Forwarding session established.");
         }
 
         /// <summary>Opens or refreshes the forwarding session over one transport and records the endpoint the Forwarder observed.</summary>
@@ -95,26 +87,6 @@ namespace MajDHTNetwork
             using var reader = new Wire(body.Bytes);
             RecordObservation(response.Peer, response.Endpoint.Address, transport, ForwardMessage.ReadSessionResponse(reader));
             return forwarder.WithContact(response.Peer);
-        }
-
-        /// <summary>Checks whether this node may still register with another Traversal node.</summary>
-        /// <returns>Whether NAT traversal is enabled and the Traversal node limit is not reached.</returns>
-        private bool HasTraversalRoom()
-        {
-            lock (_gate)
-            {
-                return _options.EnableNatTraversal && _traversalNodes.Count < _options.MaxTraversalNodes;
-            }
-        }
-
-        /// <summary>Checks whether this node may still open a session with another Forwarder.</summary>
-        /// <returns>Whether NAT traversal is enabled and the Forwarder limit is not reached.</returns>
-        private bool HasForwarderRoom()
-        {
-            lock (_gate)
-            {
-                return _options.EnableNatTraversal && _forwarders.Count < _options.MaxForwarders;
-            }
         }
 
         /// <summary>Executes an authenticated Forward action: hosts a session, relays an envelope or accepts a delivered one.</summary>
@@ -135,10 +107,10 @@ namespace MajDHTNetwork
                     RequireDirect(origin);
                     RequireForwarding();
                     ForwardMessage.ReadSessionRequest(request);
-                    lock (_gate)
+                    lock (_context.Gate)
                     {
                         PruneAssistanceStateLocked();
-                        RegisterHostedLocked(_forwardSessions, packet.Sender, origin.Transport, origin.Endpoint, true);
+                        _hosted.RegisterForwardSessionLocked(packet.Sender, origin.Transport, origin.Endpoint);
                     }
                     ForwardMessage.WriteSessionResponse(response, origin.Endpoint);
                     return;
@@ -178,7 +150,7 @@ namespace MajDHTNetwork
         /// <exception cref="IOException">The Forwarder capability is disabled.</exception>
         private void RequireForwarding()
         {
-            if ((_options.Capabilities & DHTCapabilities.Forwarder) == 0)
+            if ((_context.Options.Capabilities & DHTCapabilities.Forwarder) == 0)
             {
                 throw new IOException("Forwarding is disabled.");
             }
@@ -189,10 +161,11 @@ namespace MajDHTNetwork
         /// <returns>The destination at its session bindings or observed endpoints, or null when it is unknown.</returns>
         private DHTPeer? ForwardDestination(string target)
         {
-            lock (_gate)
+            lock (_context.Gate)
             {
                 PruneAssistanceStateLocked();
-                if (_forwardSessions.TryGetValue(target, out var session))
+                var session = _hosted.FindForwardSessionLocked(target);
+                if (session != null)
                 {
                     var endpoints = new List<DHTEndpoint>();
                     foreach (var binding in session.Bindings)
@@ -202,7 +175,7 @@ namespace MajDHTNetwork
                     return new DHTPeer(session.Peer, endpoints);
                 }
             }
-            foreach (var peer in RoutedPeers(target, _options.BucketSize))
+            foreach (var peer in RoutedPeers(target, _context.Options.BucketSize))
             {
                 if (peer.NodeId == target)
                 {

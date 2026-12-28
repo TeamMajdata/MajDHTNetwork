@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -36,14 +35,14 @@ namespace MajDHTNetwork
             {
                 throw new ArgumentOutOfRangeException(nameof(revision));
             }
-            using var cancellation = OperationCancellation(cancellationToken);
+            using var cancellation = _context.OperationCancellation(cancellationToken);
             var remote = await ResolveAsync(key, cancellation.Token).ConfigureAwait(false);
             DHTRecord withdrawal;
             DHTRecord? withdrawn;
             await _publishing.WaitAsync(cancellation.Token).ConfigureAwait(false);
             try
             {
-                lock (_gate)
+                lock (_context.Gate)
                 {
                     _revisions.TryGetValue(key.ToString(), out var retained);
                     withdrawn = Latest(retained.Record, remote);
@@ -59,13 +58,13 @@ namespace MajDHTNetwork
                 }
                 // The withdrawal must outlive every signed publication it supersedes, or an old copy could be reannounced.
                 var now = DateTimeOffset.UtcNow;
-                var expiresAt = now.Add(_options.RecordLifetime);
+                var expiresAt = now.Add(_context.Options.RecordLifetime);
                 if (withdrawn != null && withdrawn.ExpiresAt > expiresAt)
                 {
                     expiresAt = withdrawn.ExpiresAt;
                 }
                 var limit = now.AddDays(7).AddMinutes(-1);
-                withdrawal = DHTRecord.CreateWithdrawal(_identity, name, revision, expiresAt < limit ? expiresAt : limit);
+                withdrawal = DHTRecord.CreateWithdrawal(_context.Identity, name, revision, expiresAt < limit ? expiresAt : limit);
                 CacheRecord(withdrawal, null);
             }
             finally
@@ -74,7 +73,7 @@ namespace MajDHTNetwork
             }
             var fileHash = withdrawn != null && !withdrawn.IsWithdrawn ? withdrawn.FileHash : null;
             var replicas = await AnnounceWithdrawalAsync(withdrawal, fileHash, publication: true, cancellation.Token).ConfigureAwait(false);
-            Log(replicas == 0 ? LogLevel.Warning : LogLevel.Information,
+            _context.Log(replicas == 0 ? LogLevel.Warning : LogLevel.Information,
                 replicas == 0 ? "Withdrawal is effective locally; no remote replica accepted it." : "Publication withdrawn.");
             return withdrawal;
         }
@@ -91,9 +90,9 @@ namespace MajDHTNetwork
         public bool StopProviding(string fileHash)
         {
             Crypto.ParseHash(fileHash);
-            EnsureRunning();
+            _context.EnsureRunning();
             var removed = false;
-            lock (_gate)
+            lock (_context.Gate)
             {
                 var geometries = new List<string>();
                 foreach (var entry in _contents)
@@ -114,7 +113,7 @@ namespace MajDHTNetwork
             }
             if (removed)
             {
-                Log(LogLevel.Information, "Stopped providing a file.");
+                _context.Log(LogLevel.Information, "Stopped providing a file.");
             }
             return removed;
         }
