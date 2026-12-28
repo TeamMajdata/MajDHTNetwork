@@ -7,6 +7,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using Xunit;
 using static MajDHTNetwork.Tests.TestSupport;
@@ -107,7 +108,7 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(0, response.Status);
             await Task.Delay(TimeSpan.FromSeconds(2), token);
             var probes = victim.Received(Operation.Probe);
-            Assert.InRange(probes, 1, MajDHTNode.MaxProbeRounds);
+            Assert.InRange(probes, 1, DialBackService.MaxProbeRounds);
             await Task.Delay(TimeSpan.FromSeconds(1), token);
             Assert.Equal(probes, victim.Received(Operation.Probe));
         }
@@ -157,13 +158,13 @@ namespace MajDHTNetwork.Tests
             await using var requester = new ScriptedPeer(IPAddress.Parse("127.0.0.2"), DHTCapabilities.Download, DHTReachability.Unknown);
             var request = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0 };
             var statuses = new List<byte>();
-            for (var attempt = 0; attempt < MajDHTNode.DialBacksPerRequester + 2; attempt++)
+            for (var attempt = 0; attempt < DialBackService.DialBacksPerRequester + 2; attempt++)
             {
                 statuses.Add((await requester.SendAsync(relay.LocalPeer, Operation.Traversal, request, token)).Status);
             }
-            Assert.Equal(MajDHTNode.DialBacksPerRequester, statuses.FindAll(status => status == 0).Count);
-            Assert.All(statuses.GetRange(MajDHTNode.DialBacksPerRequester, 2), status => Assert.Equal(1, status));
-            Assert.Equal(MajDHTNode.DialBacksPerRequester, helper.Received(Operation.Traversal));
+            Assert.Equal(DialBackService.DialBacksPerRequester, statuses.FindAll(status => status == 0).Count);
+            Assert.All(statuses.GetRange(DialBackService.DialBacksPerRequester, 2), status => Assert.Equal(1, status));
+            Assert.Equal(DialBackService.DialBacksPerRequester, helper.Received(Operation.Traversal));
         }
 
         /// <summary>Rejects unsolicited probes, refuses to forward control operations and rejects Hello envelopes naming a recipient.</summary>

@@ -52,19 +52,26 @@ namespace MajDHTNetwork
         private readonly PunchCoordinator _punching;
         /// <summary>The authenticated requests to peers.</summary>
         private readonly RequestClient _requests;
+        /// <summary>The dial-backs arranged and sent for other nodes.</summary>
+        private readonly DialBackService _dialBackService;
+        /// <summary>The Forwarder role.</summary>
+        private readonly ForwardService _forwarding;
+        /// <summary>The Traversal role.</summary>
+        private readonly TraversalService _traversal;
+        /// <summary>The bootstrap and iterative lookups.</summary>
+        private readonly PeerDiscovery _discovery;
+        /// <summary>The replication of signed records to the nodes nearest their keys.</summary>
+        private readonly RecordReplicator _replicator;
+        /// <summary>The renewal of local announcements.</summary>
+        private readonly RecordReannouncer _reannouncer;
+        /// <summary>The publication, replication and withdrawal of records.</summary>
+        private readonly ContentPublisher _publisher;
+        /// <summary>The export and restoration of the routing table.</summary>
+        private readonly RoutingSnapshots _snapshots;
         /// <summary>The caller-owned content store.</summary>
         private readonly IDHTContentStore _store;
         /// <summary>Serializes start and stop operations.</summary>
         private readonly SemaphoreSlim _lifecycle = new SemaphoreSlim(1, 1);
-        /// <summary>Serializes local publication revisions and tree registration.</summary>
-        private readonly SemaphoreSlim _publishing = new SemaphoreSlim(1, 1);
-        /// <summary>
-        /// Bounds the record replications in flight to <see cref="MaxConcurrentReplications"/>, so many publications, imports
-        /// and maintenance announcements at once stay within the outgoing exchange budget of
-        /// <see cref="DHTNodeOptions.MaxConcurrentRequests"/> instead of failing requests and evicting routing contacts, and
-        /// lets maintenance reannouncements yield their share of it to publications.
-        /// </summary>
-        private readonly ReplicationGate _replications;
         /// <summary>The owned socket listeners and exchange implementation.</summary>
         private readonly SocketTransport _transport;
         /// <summary>The maintenance loop task.</summary>
@@ -146,7 +153,7 @@ namespace MajDHTNetwork
             _sessions = new AssistantSessionTable(_context);
             _routes = new DirectRouteTable(_context);
             _transport = new SocketTransport(settings, HandleAsync, settings.Logger);
-            _contact = new LocalContactState(_context, _sessions, ScheduleContactAnnouncementLocked,
+            _contact = new LocalContactState(_context, _sessions, () => _reannouncer!.ScheduleContactAnnouncementLocked(),
                 () => _reachability!.TriggerReachabilityCheck());
             _exchange = new PeerExchange(_context, _transport, _statistics);
             _store = contentStore ?? new MemoryDHTContentStore();
@@ -165,7 +172,14 @@ namespace MajDHTNetwork
             _punching = new PunchCoordinator(_context, requester, _assistants, _punches);
             var direct = new DirectExchanger(link, _hosted, _routes, planner);
             _requests = new RequestClient(link, _peers, planner, direct, _punching);
-            _replications = new ReplicationGate(MaxConcurrentReplications, PublicationQuietPeriod);
+            _dialBackService = new DialBackService(link, _peers, _quota, _requests);
+            _forwarding = new ForwardService(_context, _hosted, _punches, _peers, _requests);
+            _traversal = new TraversalService(_context, _hosted, _punches, _dialBackService);
+            _discovery = new PeerDiscovery(link, _peers, _index, _assistants, _requests);
+            _replicator = new RecordReplicator(link, _index, _discovery, _requests);
+            _reannouncer = new RecordReannouncer(_context, _index, _replicator);
+            _publisher = new ContentPublisher(_context, _index, _discovery, _replicator, _store);
+            _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants);
         }
 
         /// <summary>
@@ -202,7 +216,7 @@ namespace MajDHTNetwork
                 _keepAlive.StartRouteKeepAlive();
                 if (_context.Options.BootstrapEndpoints.Count != 0)
                 {
-                    _bootstrap = BootstrapInBackgroundAsync();
+                    _bootstrap = _discovery.BootstrapInBackgroundAsync();
                 }
                 _context.Log(LogLevel.Information, "Node listeners started.");
             }
@@ -280,36 +294,6 @@ namespace MajDHTNetwork
                 result.Add(new DHTEndpoint(local, tcp, udp));
             }
             return result;
-        }
-
-        /// <summary>Applies an asynchronous operation to every item in order, keeping at most a given number in flight.</summary>
-        /// <typeparam name="T">The item type.</typeparam>
-        /// <param name="items">The items.</param>
-        /// <param name="parallelism">The maximum operations in flight, at least one.</param>
-        /// <param name="operation">The operation applied to one item; it must handle the failures it wants to tolerate.</param>
-        /// <returns>Completion after every operation ended; an escaping failure propagates once the other workers ended.</returns>
-        private static async Task ForEachAsync<T>(IReadOnlyList<T> items, int parallelism, Func<T, Task> operation)
-        {
-            var next = -1;
-            var workers = new Task[Math.Min(Math.Max(1, parallelism), items.Count)];
-            for (var index = 0; index < workers.Length; index++)
-            {
-                workers[index] = RunAsync();
-            }
-            await Task.WhenAll(workers).ConfigureAwait(false);
-
-            async Task RunAsync()
-            {
-                while (true)
-                {
-                    var index = Interlocked.Increment(ref next);
-                    if (index >= items.Count)
-                    {
-                        return;
-                    }
-                    await operation(items[index]).ConfigureAwait(false);
-                }
-            }
         }
     }
 }

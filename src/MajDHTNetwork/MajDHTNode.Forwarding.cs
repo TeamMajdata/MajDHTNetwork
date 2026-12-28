@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -43,32 +42,14 @@ namespace MajDHTNetwork
             switch (action)
             {
                 case ForwardAction.Session:
-                    RequireDirect(origin);
-                    RequireForwarding();
-                    ForwardMessage.ReadSessionRequest(request);
-                    lock (_context.Gate)
-                    {
-                        _punches.PruneAssistanceStateLocked();
-                        _hosted.RegisterForwardSessionLocked(packet.Sender, origin.Transport, origin.Endpoint);
-                    }
-                    ForwardMessage.WriteSessionResponse(response, origin.Endpoint);
+                    _forwarding.OpenSession(packet, request, origin, response);
                     return;
                 case ForwardAction.Relay:
-                {
-                    RequireForwarding();
-                    var relay = ForwardMessage.ReadRelayRequest(request);
-                    var destination = ForwardDestination(relay.DestinationId);
-                    if (destination == null || destination.NodeId == packet.Sender.NodeId)
-                    {
-                        throw new IOException("The destination must hold a forwarding session or be an already known peer.");
-                    }
-                    using var relayed = await DeliverAsync(destination, relay.Envelope, cancellationToken).ConfigureAwait(false);
-                    ForwardMessage.WriteEnvelopeResponse(response, relayed.Bytes.Span);
+                    await _forwarding.RelayAsync(packet, request, response, cancellationToken).ConfigureAwait(false);
                     return;
-                }
                 case ForwardAction.Deliver:
                 {
-                    RequireDirect(origin);
+                    origin.RequireDirect();
                     if ((packet.Sender.Capabilities & DHTCapabilities.Forwarder) == 0)
                     {
                         throw new InvalidDataException("Only Forwarders may deliver relayed envelopes.");
@@ -83,59 +64,6 @@ namespace MajDHTNetwork
                 default:
                     throw new InvalidDataException("Invalid forward action.");
             }
-        }
-
-        /// <summary>Rejects session and relay requests when this node does not forward traffic.</summary>
-        /// <exception cref="IOException">The Forwarder capability is disabled.</exception>
-        private void RequireForwarding()
-        {
-            if ((_context.Options.Capabilities & DHTCapabilities.Forwarder) == 0)
-            {
-                throw new IOException("Forwarding is disabled.");
-            }
-        }
-
-        /// <summary>Finds the destination of a relayed envelope among the hosted forwarding sessions and the routed peers.</summary>
-        /// <param name="target">The destination node identifier.</param>
-        /// <returns>The destination at its session bindings or observed endpoints, or null when it is unknown.</returns>
-        private DHTPeer? ForwardDestination(string target)
-        {
-            lock (_context.Gate)
-            {
-                _punches.PruneAssistanceStateLocked();
-                var session = _hosted.FindForwardSessionLocked(target);
-                if (session != null)
-                {
-                    var endpoints = new List<DHTEndpoint>();
-                    foreach (var binding in session.Bindings)
-                    {
-                        endpoints = new List<DHTEndpoint>(DHTPeer.Merge(endpoints, DHTEndpoint.Observed(binding.Key, binding.Value.Endpoint)));
-                    }
-                    return new DHTPeer(session.Peer, endpoints);
-                }
-            }
-            foreach (var peer in _peers.RoutedPeers(target, _context.Options.BucketSize))
-            {
-                if (peer.NodeId == target)
-                {
-                    return peer;
-                }
-            }
-            return null;
-        }
-
-        /// <summary>Delivers a relayed envelope to its destination inside this Forwarder's own authenticated request.</summary>
-        /// <param name="destination">The destination at its session bindings or observed endpoints.</param>
-        /// <param name="envelope">The origin's envelope, sealed to the destination.</param>
-        /// <param name="cancellationToken">The request lifetime.</param>
-        /// <returns>The destination's opaque response envelope, a view inside the response frame that releases the frame.</returns>
-        /// <exception cref="IOException">The destination did not answer or rejected the delivery.</exception>
-        private async Task<OwnedMemory> DeliverAsync(DHTPeer destination, ReadOnlyMemory<byte> envelope, CancellationToken cancellationToken)
-        {
-            using var body = new Wire();
-            ForwardMessage.WriteDeliverRequest(body, envelope.Span);
-            var response = await _requests.RequestAsync(destination, Operation.Forward, body.WrittenMemory, cancellationToken, allowAssisted: false).ConfigureAwait(false);
-            return RequestClient.NarrowEnvelope(response);
         }
     }
 }

@@ -23,35 +23,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The name, source, revision or content size is invalid.</exception>
         /// <exception cref="IOException">Storage or metadata quotas prevent publication.</exception>
         /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
-        public async Task<DHTRecord> PublishAsync(string name, Stream source, long revision = 1, CancellationToken cancellationToken = default)
+        public Task<DHTRecord> PublishAsync(string name, Stream source, long revision = 1, CancellationToken cancellationToken = default)
         {
-            if (source == null || !source.CanRead)
-            {
-                throw new ArgumentException("A readable source stream is required.", nameof(source));
-            }
-            RequireProvider();
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            // A stale revision fails before the stream is read; the check is repeated when the signed record is registered.
-            _index.ValidateRevision(name, revision);
-            // Reading, hashing and storing run outside the publication gate, so several publications proceed at once.
-            MerkleTree tree;
-            (string FileHash, long Length)? content;
-            using (var leaves = new Wire())
-            {
-                content = await StoreContentAsync(source, _context.Options.BlockSize, _context.Options.MaxFileSize, leaves, cancellation.Token)
-                    .ConfigureAwait(false);
-                if (content == null)
-                {
-                    throw new ArgumentException("Content exceeds the configured file or Merkle metadata limit.", nameof(source));
-                }
-                tree = new MerkleTree(leaves.WrittenSpan);
-            }
-            var record = DHTRecord.Create(_context.Identity, name, content.Value.FileHash, tree.Root,
-                content.Value.Length, _context.Options.BlockSize, revision, DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
-            await RegisterPublicationAsync(record, tree, cancellation.Token).ConfigureAwait(false);
-            await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            _context.Log(LogLevel.Information, "Content publication completed.");
-            return record;
+            return _publisher.PublishAsync(name, source, revision, cancellationToken);
         }
 
         /// <summary>
@@ -79,26 +53,10 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidOperationException">The local Provide capability is disabled.</exception>
         /// <exception cref="IOException">Metadata quotas prevent publication.</exception>
         /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
-        public async Task<DHTRecord> PublishAsync(string name, ReadOnlyMemory<byte> leaves, string fileHash, long length, long revision = 1,
+        public Task<DHTRecord> PublishAsync(string name, ReadOnlyMemory<byte> leaves, string fileHash, long length, long revision = 1,
             CancellationToken cancellationToken = default)
         {
-            Crypto.ParseHash(fileHash);
-            var blockCount = CountLeaves(leaves);
-            if (length < 0 || length > _context.Options.MaxFileSize || blockCount > _context.Options.MaxLocalLeaves
-                || blockCount != Math.Max(1L, (length + _context.Options.BlockSize - 1) / _context.Options.BlockSize))
-            {
-                throw new ArgumentException("The leaves do not describe content of this length within the configured limits.", nameof(leaves));
-            }
-            RequireProvider();
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            _index.ValidateRevision(name, revision);
-            var tree = new MerkleTree(leaves.Span);
-            var record = DHTRecord.Create(_context.Identity, name, fileHash, tree.Root, length, _context.Options.BlockSize, revision,
-                DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
-            await RegisterPublicationAsync(record, tree, cancellation.Token).ConfigureAwait(false);
-            await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            _context.Log(LogLevel.Information, "Content publication from precomputed leaves completed.");
-            return record;
+            return _publisher.PublishAsync(name, leaves, fileHash, length, revision, cancellationToken);
         }
 
         /// <summary>Publishes another key for already available content without reading or copying the file.</summary>
@@ -110,50 +68,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The revision is invalid or the content is unavailable.</exception>
         /// <exception cref="IOException">The local record quota is full.</exception>
         /// <exception cref="OperationCanceledException">Publication was cancelled.</exception>
-        public async Task<DHTRecord> PublishAliasAsync(string name, DHTRecord content, long revision = 1, CancellationToken cancellationToken = default)
+        public Task<DHTRecord> PublishAliasAsync(string name, DHTRecord content, long revision = 1, CancellationToken cancellationToken = default)
         {
-            if (content == null)
-            {
-                throw new ArgumentNullException(nameof(content));
-            }
-            RequireProvider();
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            _index.ValidateRevision(name, revision);
-            var tree = _index.FindLocalTree(content);
-            if (tree == null)
-            {
-                throw new ArgumentException("The specified content geometry is not registered locally.", nameof(content));
-            }
-            var record = DHTRecord.Create(_context.Identity, name, content.FileHash, content.MerkleRoot, content.Length,
-                content.BlockSize, revision, DateTimeOffset.UtcNow.Add(_context.Options.RecordLifetime));
-            await RegisterPublicationAsync(record, tree, cancellation.Token).ConfigureAwait(false);
-            await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            return record;
-        }
-
-        /// <summary>
-        /// Registers a newly signed local publication while its revision still advances the key, holding the publication
-        /// gate so concurrent publications and withdrawals of one key cannot interleave between the check and the registration.
-        /// </summary>
-        /// <param name="record">The signed publication.</param>
-        /// <param name="tree">The verified tree of its content.</param>
-        /// <param name="cancellationToken">Cancels waiting for the publication gate.</param>
-        /// <returns>Completion after registration.</returns>
-        /// <exception cref="ArgumentException">Another publication or withdrawal advanced the key revision meanwhile.</exception>
-        /// <exception cref="IOException">The metadata or record quota is exhausted.</exception>
-        /// <exception cref="OperationCanceledException">Registration was cancelled.</exception>
-        private async Task RegisterPublicationAsync(DHTRecord record, MerkleTree tree, CancellationToken cancellationToken)
-        {
-            await _publishing.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                _index.ValidateRevision(record.Key.Name, record.Revision);
-                _index.RegisterContent(record, tree);
-            }
-            finally
-            {
-                _publishing.Release();
-            }
+            return _publisher.PublishAliasAsync(name, content, revision, cancellationToken);
         }
 
         /// <summary>
@@ -165,27 +82,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The content is not registered locally.</exception>
         /// <exception cref="InvalidDataException">The record is expired or below a retained revision.</exception>
         /// <exception cref="OperationCanceledException">Announcement was cancelled.</exception>
-        public async Task<int> AnnounceAsync(DHTRecord record, CancellationToken cancellationToken = default)
+        public Task<int> AnnounceAsync(DHTRecord record, CancellationToken cancellationToken = default)
         {
-            if (record == null)
-            {
-                throw new ArgumentNullException(nameof(record));
-            }
-            if (record.IsWithdrawn)
-            {
-                using var withdrawal = _context.OperationCancellation(cancellationToken);
-                _index.CacheRecord(record, null);
-                return await AnnounceWithdrawalAsync(record, null, publication: true, withdrawal.Token).ConfigureAwait(false);
-            }
-            RequireProvider();
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            var tree = _index.FindLocalTree(record);
-            if (tree == null)
-            {
-                throw new ArgumentException("Content is not registered locally.", nameof(record));
-            }
-            _index.RegisterContent(record, tree);
-            return await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
+            return _publisher.AnnounceAsync(record, cancellationToken);
         }
 
         /// <summary>
@@ -207,32 +106,9 @@ namespace MajDHTNetwork
         /// </exception>
         /// <exception cref="IOException">Storage or metadata quotas prevent registration.</exception>
         /// <exception cref="OperationCanceledException">The import was cancelled.</exception>
-        public async Task<int> ImportContentAsync(DHTRecord record, Stream source, CancellationToken cancellationToken = default)
+        public Task<int> ImportContentAsync(DHTRecord record, Stream source, CancellationToken cancellationToken = default)
         {
-            if (record == null)
-            {
-                throw new ArgumentNullException(nameof(record));
-            }
-            if (source == null || !source.CanRead || record.IsWithdrawn)
-            {
-                throw new ArgumentException("A signed content manifest, not a withdrawal, and a readable source are required.");
-            }
-            RequireProvider();
-            if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
-            {
-                throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");
-            }
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            using var leaves = new Wire();
-            var content = await StoreContentAsync(source, record.BlockSize, record.Length, leaves, cancellation.Token).ConfigureAwait(false);
-            if (content == null || content.Value.Length != record.Length || content.Value.FileHash != record.FileHash)
-            {
-                throw new InvalidDataException("The local content differs from the signed manifest.");
-            }
-            _index.RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
-            var replicas = await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            _context.Log(LogLevel.Information, "Local content import completed.");
-            return replicas;
+            return _publisher.ImportContentAsync(record, source, cancellationToken);
         }
 
         /// <summary>
@@ -259,31 +135,9 @@ namespace MajDHTNetwork
         /// </exception>
         /// <exception cref="IOException">The metadata quota prevents registration.</exception>
         /// <exception cref="OperationCanceledException">The import was cancelled.</exception>
-        public async Task<int> ImportContentAsync(DHTRecord record, ReadOnlyMemory<byte> leaves, CancellationToken cancellationToken = default)
+        public Task<int> ImportContentAsync(DHTRecord record, ReadOnlyMemory<byte> leaves, CancellationToken cancellationToken = default)
         {
-            if (record == null)
-            {
-                throw new ArgumentNullException(nameof(record));
-            }
-            if (record.IsWithdrawn)
-            {
-                throw new ArgumentException("A signed content manifest, not a withdrawal, is required.", nameof(record));
-            }
-            var blockCount = CountLeaves(leaves);
-            RequireProvider();
-            if (record.IsExpired || record.Length > _context.Options.MaxFileSize || record.BlockCount > _context.Options.MaxLocalLeaves)
-            {
-                throw new InvalidDataException("The manifest is expired or exceeds configured resource limits.");
-            }
-            if (blockCount != record.BlockCount)
-            {
-                throw new InvalidDataException("The leaf count differs from the signed block count.");
-            }
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            _index.RegisterContent(record, new MerkleTree(leaves.Span));
-            var replicas = await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
-            _context.Log(LogLevel.Information, "Local content import from precomputed leaves completed.");
-            return replicas;
+            return _publisher.ImportContentAsync(record, leaves, cancellationToken);
         }
 
         /// <summary>Resolves a key and downloads its fully verified file to a caller-owned stream.</summary>
@@ -299,7 +153,7 @@ namespace MajDHTNetwork
         public async Task<DHTRecord> DownloadAsync(DHTKey key, Stream destination, string? expectedFileHash = null, CancellationToken cancellationToken = default)
         {
             RequireDownloader();
-            var record = await ResolveAsync(key, cancellationToken).ConfigureAwait(false);
+            var record = await _discovery.ResolveAsync(key, cancellationToken).ConfigureAwait(false);
             if (record == null)
             {
                 throw new FileNotFoundException("No reachable signed publication exists for the requested key.");
@@ -345,7 +199,7 @@ namespace MajDHTNetwork
                 }
             }
             using var cancellation = _context.OperationCancellation(cancellationToken);
-            var providers = new List<DHTPeer>(await FindProvidersAsync(record.FileHash, cancellation.Token).ConfigureAwait(false));
+            var providers = new List<DHTPeer>(await _discovery.FindProvidersAsync(record.FileHash, cancellation.Token).ConfigureAwait(false));
             lock (_context.Gate)
             {
                 if (_index.HasContentLocked(record) && !providers.Exists(peer => peer.NodeId == NodeId))
@@ -370,7 +224,7 @@ namespace MajDHTNetwork
             _index.RegisterContent(record, new MerkleTree(leaves.WrittenSpan));
             if ((_context.Options.Capabilities & DHTCapabilities.Provide) != 0)
             {
-                await AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
+                await _replicator.AnnounceRecordAsync(record, publication: true, cancellation.Token).ConfigureAwait(false);
             }
             _context.Log(LogLevel.Information, "Content download and full verification completed.");
             return record;
@@ -450,199 +304,8 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Replicates a signed publication near both its key and complete-file hash.</summary>
-        /// <param name="record">The unexpired publication.</param>
-        /// <param name="publication">
-        /// Whether a caller waits for the announcement, so maintenance reannouncements yield to it; false for a reannouncement.
-        /// </param>
-        /// <param name="cancellationToken">Cancels lookup and replication.</param>
-        /// <returns>The number of remote replicas accepting the record.</returns>
-        private async Task<int> AnnounceRecordAsync(DHTRecord record, bool publication, CancellationToken cancellationToken)
-        {
-            RequireProvider();
-            _index.CacheRecord(record, new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()));
-            var accepted = await ReplicateAsync(record, record.Key.RoutingId, record.FileHash, publication, cancellationToken).ConfigureAwait(false);
-            if (accepted == 0)
-            {
-                _context.Log(LogLevel.Warning, "Publication is available locally; no remote replica accepted the announcement.");
-            }
-            return accepted;
-        }
-
-        /// <summary>Gets the outgoing requests one lookup issues at once: every path at full parallelism.</summary>
-        private int LookupFootprint => _context.Options.DisjointLookupPaths * _context.Options.LookupParallelism;
-
-        /// <summary>
-        /// Gets whether the two lookups of a replication run at once, which they only do when both fit into the outgoing
-        /// exchange budget together, so a replication never bursts beyond what one lookup already needs.
-        /// </summary>
-        private bool ConcurrentReplicationLookups => 2 * LookupFootprint <= _context.Options.MaxConcurrentRequests;
-
-        /// <summary>
-        /// Gets the outgoing requests one replication issues at once, which is also the parallelism of its store requests: both
-        /// lookups when they run at once, otherwise one.
-        /// </summary>
-        private int ReplicationFootprint => ConcurrentReplicationLookups ? 2 * LookupFootprint : LookupFootprint;
-
-        /// <summary>
-        /// Gets how many replications fit into the outgoing exchange budget at once, at least one; it also bounds the records
-        /// that maintenance reannounces at once.
-        /// </summary>
-        private int MaxConcurrentReplications => Math.Max(1, _context.Options.MaxConcurrentRequests / ReplicationFootprint);
-
-        /// <summary>
-        /// Gets how long no publication may have waited for or held a replication slot before a maintenance reannouncement
-        /// takes one. It bridges the moments in which a bulk publisher reads and registers its next file, so a reannouncement
-        /// does not slip into such a gap and make the next publication wait for a whole replication.
-        /// </summary>
-        internal static TimeSpan PublicationQuietPeriod { get; } = TimeSpan.FromSeconds(1);
-
-        /// <summary>Gets the replication slots, so tests can hold a slot the way a publication in progress does.</summary>
-        internal ReplicationGate Replications => _replications;
-
-        /// <summary>
-        /// Stores a signed record on the nodes nearest one or two routing identifiers. The lookups run at once and the store
-        /// requests run in parallel, while the whole replication occupies one of the <see cref="MaxConcurrentReplications"/>
-        /// slots, so the outgoing exchange budget is never exceeded by many replications at once.
-        /// </summary>
-        /// <param name="record">The signed publication or withdrawal.</param>
-        /// <param name="routingId">The routing identifier of the record's key.</param>
-        /// <param name="secondaryId">A file hash whose nearby nodes also index the record, or null.</param>
-        /// <param name="publication">
-        /// Whether a caller waits for the replication, which makes maintenance reannouncements yield to it until it ends;
-        /// false for a reannouncement.
-        /// </param>
-        /// <param name="cancellationToken">Cancels waiting for a slot, lookup and replication.</param>
-        /// <returns>The number of remote nodes accepting the record.</returns>
-        /// <exception cref="OperationCanceledException">Replication was cancelled.</exception>
-        private async Task<int> ReplicateAsync(DHTRecord record, string routingId, string? secondaryId, bool publication,
-            CancellationToken cancellationToken)
-        {
-            await _replications.EnterAsync(publication, cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var lookups = new List<Task<LookupResult>> { LookupAsync(0, routingId, cancellationToken) };
-                if (secondaryId != null)
-                {
-                    if (!ConcurrentReplicationLookups)
-                    {
-                        await lookups[0].ConfigureAwait(false);
-                    }
-                    lookups.Add(LookupAsync(0, secondaryId, cancellationToken));
-                }
-                var peers = new Dictionary<string, DHTPeer>(StringComparer.Ordinal);
-                foreach (var result in await Task.WhenAll(lookups).ConfigureAwait(false))
-                {
-                    foreach (var peer in result.Peers)
-                    {
-                        peers[peer.NodeId] = peer;
-                    }
-                }
-                using var body = new Wire();
-                StoreMessage.WriteRequest(body, record);
-                var request = body.WrittenMemory;
-                var accepted = 0;
-                await ForEachAsync(new List<DHTPeer>(peers.Values), Math.Min(ReplicationFootprint, _context.Options.MaxConcurrentRequests), async peer =>
-                {
-                    if (await StoreAsync(peer, record, request, cancellationToken).ConfigureAwait(false))
-                    {
-                        Interlocked.Increment(ref accepted);
-                    }
-                }).ConfigureAwait(false);
-                if (accepted > 0)
-                {
-                    _index.RecordAnnouncement(record);
-                }
-                return accepted;
-            }
-            finally
-            {
-                _replications.Exit(publication);
-            }
-        }
-
-        /// <summary>Asks one node to store a signed record, treating a peer failure as a declined replica.</summary>
-        /// <param name="peer">The node.</param>
-        /// <param name="record">The record, used to describe a failure.</param>
-        /// <param name="request">The encoded store request, shared read-only by every replica of one replication.</param>
-        /// <param name="cancellationToken">Cancels the request.</param>
-        /// <returns>Whether the node accepted the record.</returns>
-        /// <exception cref="OperationCanceledException">Replication was cancelled.</exception>
-        private async Task<bool> StoreAsync(DHTPeer peer, DHTRecord record, ReadOnlyMemory<byte> request, CancellationToken cancellationToken)
-        {
-            try
-            {
-                using var acceptance = await _requests.RequestAsync(peer, Operation.Store, request, cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-            catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _context.Log(LogLevel.Debug, record.IsWithdrawn ? "Withdrawal replication failed: " : "Replica announcement failed: ", exception);
-                return false;
-            }
-        }
-
-        /// <summary>Reads a stream into blocks of one geometry, storing every block and appending its Merkle leaf.</summary>
-        /// <param name="source">The readable content stream.</param>
-        /// <param name="blockSize">The block size of the content geometry.</param>
-        /// <param name="maxLength">The maximum accepted content length in bytes.</param>
-        /// <param name="leaves">Receives the contiguous leaf digests in block order.</param>
-        /// <param name="cancellationToken">Cancels reading and storing.</param>
-        /// <returns>The complete-file SHA-256 and length, or null when the content exceeds the length or Merkle metadata limit.</returns>
-        /// <exception cref="IOException">The stream or content store failed.</exception>
-        /// <exception cref="OperationCanceledException">The operation was cancelled.</exception>
-        private async Task<(string FileHash, long Length)?> StoreContentAsync(Stream source, int blockSize, long maxLength, Wire leaves,
-            CancellationToken cancellationToken)
-        {
-            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            using var bufferOwner = new PooledBuffer(blockSize);
-            var buffer = bufferOwner.Memory;
-            long length = 0;
-            while (true)
-            {
-                var count = 0;
-                while (count < buffer.Length)
-                {
-                    var read = await source.ReadAsync(buffer.Slice(count), cancellationToken).ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-                    count += read;
-                }
-                if (count == 0 && leaves.Length != 0)
-                {
-                    break;
-                }
-                if (length + count > maxLength || (leaves.Length / 32) >= _context.Options.MaxLocalLeaves)
-                {
-                    return null;
-                }
-                digest.AppendData(buffer.Span.Slice(0, count));
-                length += count;
-                var leafId = MerkleTree.AppendLeaf(leaves, buffer.Span.Slice(0, count));
-                await _store.PutAsync(leafId, buffer.Slice(0, count), cancellationToken).ConfigureAwait(false);
-                if (count < buffer.Length)
-                {
-                    break;
-                }
-            }
-            return (Crypto.Hex(digest.GetHashAndReset()), length);
-        }
-
-        /// <summary>Counts the leaves of a caller-supplied contiguous leaf buffer before a tree is built from it.</summary>
-        /// <param name="leaves">The concatenated 32-byte leaf digests in block order.</param>
-        /// <returns>The number of complete leaves, at least one.</returns>
-        /// <exception cref="ArgumentException">The buffer is empty or not a whole number of 32-byte digests.</exception>
-        private static int CountLeaves(ReadOnlyMemory<byte> leaves)
-        {
-            if (leaves.Length == 0 || (leaves.Length % 32) != 0)
-            {
-                throw new ArgumentException("Expected contiguous 32-byte Merkle leaves.", nameof(leaves));
-            }
-            return leaves.Length / 32;
-        }
+        /// <inheritdoc cref="RecordReplicator.Replications" />
+        internal ReplicationGate Replications => _replicator.Replications;
 
         /// <summary>Enforces the local download capability for content transfers.</summary>
         /// <exception cref="InvalidOperationException">Downloading is disabled.</exception>
@@ -651,16 +314,6 @@ namespace MajDHTNetwork
             if ((_context.Options.Capabilities & DHTCapabilities.Download) == 0)
             {
                 throw new InvalidOperationException("Download capability is required for content transfers.");
-            }
-        }
-
-        /// <summary>Enforces the local content-provider capability.</summary>
-        /// <exception cref="InvalidOperationException">Content providing is disabled.</exception>
-        private void RequireProvider()
-        {
-            if ((_context.Options.Capabilities & DHTCapabilities.Provide) == 0)
-            {
-                throw new InvalidOperationException("Content-providing capability is required for publication.");
             }
         }
     }

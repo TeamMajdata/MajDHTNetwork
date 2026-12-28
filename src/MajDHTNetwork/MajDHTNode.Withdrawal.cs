@@ -1,8 +1,6 @@
-using Microsoft.Extensions.Logging;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using MajDHTNetwork.Protocol;
 
 #nullable enable
 
@@ -27,50 +25,9 @@ namespace MajDHTNetwork
         /// <exception cref="ArgumentException">The name is invalid, or the explicit revision does not supersede a known revision.</exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="OperationCanceledException">The withdrawal was cancelled.</exception>
-        public async Task<DHTRecord> UnpublishAsync(string name, long revision = 0, CancellationToken cancellationToken = default)
+        public Task<DHTRecord> UnpublishAsync(string name, long revision = 0, CancellationToken cancellationToken = default)
         {
-            var key = new DHTKey(NodeId, name);
-            if (revision < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(revision));
-            }
-            using var cancellation = _context.OperationCancellation(cancellationToken);
-            var remote = await ResolveAsync(key, cancellation.Token).ConfigureAwait(false);
-            DHTRecord withdrawal;
-            DHTRecord? withdrawn;
-            await _publishing.WaitAsync(cancellation.Token).ConfigureAwait(false);
-            try
-            {
-                withdrawn = Latest(_index.FindRetainedRecord(key.ToString()), remote);
-                var floor = withdrawn?.Revision ?? 0;
-                if (revision == 0)
-                {
-                    revision = floor + 1;
-                }
-                else if (revision <= floor)
-                {
-                    throw new ArgumentException("A withdrawal revision must exceed every known revision of the key.", nameof(revision));
-                }
-                // The withdrawal must outlive every signed publication it supersedes, or an old copy could be reannounced.
-                var now = DateTimeOffset.UtcNow;
-                var expiresAt = now.Add(_context.Options.RecordLifetime);
-                if (withdrawn != null && withdrawn.ExpiresAt > expiresAt)
-                {
-                    expiresAt = withdrawn.ExpiresAt;
-                }
-                var limit = now.AddDays(7).AddMinutes(-1);
-                withdrawal = DHTRecord.CreateWithdrawal(_context.Identity, name, revision, expiresAt < limit ? expiresAt : limit);
-                _index.CacheRecord(withdrawal, null);
-            }
-            finally
-            {
-                _publishing.Release();
-            }
-            var fileHash = withdrawn != null && !withdrawn.IsWithdrawn ? withdrawn.FileHash : null;
-            var replicas = await AnnounceWithdrawalAsync(withdrawal, fileHash, publication: true, cancellation.Token).ConfigureAwait(false);
-            _context.Log(replicas == 0 ? LogLevel.Warning : LogLevel.Information,
-                replicas == 0 ? "Withdrawal is effective locally; no remote replica accepted it." : "Publication withdrawn.");
-            return withdrawal;
+            return _publisher.UnpublishAsync(name, revision, cancellationToken);
         }
 
         /// <summary>
@@ -84,45 +41,7 @@ namespace MajDHTNetwork
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
         public bool StopProviding(string fileHash)
         {
-            Crypto.ParseHash(fileHash);
-            _context.EnsureRunning();
-            var removed = _index.RemoveLocalFile(fileHash);
-            if (removed)
-            {
-                _context.Log(LogLevel.Information, "Stopped providing a file.");
-            }
-            return removed;
-        }
-
-        /// <summary>Replicates a withdrawal near its key and, when known, near the withdrawn file hash.</summary>
-        /// <param name="withdrawal">The signed withdrawal.</param>
-        /// <param name="fileHash">The file hash of the withdrawn publication, whose nearby nodes also cached it, or null.</param>
-        /// <param name="publication">
-        /// Whether a caller waits for the announcement, so maintenance reannouncements yield to it; false for a reannouncement.
-        /// </param>
-        /// <param name="cancellationToken">Cancels lookup and replication.</param>
-        /// <returns>The number of remote replicas accepting the withdrawal.</returns>
-        /// <exception cref="OperationCanceledException">Replication was cancelled.</exception>
-        private Task<int> AnnounceWithdrawalAsync(DHTRecord withdrawal, string? fileHash, bool publication, CancellationToken cancellationToken)
-        {
-            return ReplicateAsync(withdrawal, withdrawal.Key.RoutingId, fileHash, publication, cancellationToken);
-        }
-
-        /// <summary>Selects the higher revision of two optional records.</summary>
-        /// <param name="first">The first record, or null.</param>
-        /// <param name="second">The second record, or null.</param>
-        /// <returns>The record with the higher revision, or null when both are null.</returns>
-        private static DHTRecord? Latest(DHTRecord? first, DHTRecord? second)
-        {
-            if (first == null)
-            {
-                return second;
-            }
-            if (second == null)
-            {
-                return first;
-            }
-            return second.Revision > first.Revision ? second : first;
+            return _publisher.StopProviding(fileHash);
         }
     }
 }
