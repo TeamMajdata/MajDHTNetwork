@@ -20,18 +20,23 @@ namespace MajDHTNetwork.Node
         private readonly PunchSessions _punches;
         /// <summary>The dial-backs arranged and sent for other nodes.</summary>
         private readonly DialBackService _dialBackService;
+        /// <summary>The dial-back checks of this node's public reachability.</summary>
+        private readonly ReachabilityChecker _reachability;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="hosted">The registrations and forwarding sessions other nodes hold with this node.</param>
         /// <param name="punches">The active direct introductions.</param>
         /// <param name="dialBackService">The dial-backs arranged and sent for other nodes.</param>
-        internal TraversalService(NodeContext context, HostedRegistry hosted, PunchSessions punches, DialBackService dialBackService)
+        /// <param name="reachability">The dial-back checks of this node's public reachability.</param>
+        internal TraversalService(NodeContext context, HostedRegistry hosted, PunchSessions punches,
+            DialBackService dialBackService, ReachabilityChecker reachability)
         {
             _context = context;
             _hosted = hosted;
             _punches = punches;
             _dialBackService = dialBackService;
+            _reachability = reachability;
         }
 
         /// <summary>Executes an authenticated traversal action using the actual transport source.</summary>
@@ -64,6 +69,25 @@ namespace MajDHTNetwork.Node
                     DispatchTraversal(packet, request, action, transport, source, response);
                     return;
             }
+        }
+
+        /// <summary>Accepts an introduced peer's probe for one of this node's introductions.</summary>
+        /// <param name="packet">The authenticated direct probe.</param>
+        /// <param name="transport">The receiving transport.</param>
+        /// <param name="source">The socket's observed remote endpoint.</param>
+        /// <exception cref="InvalidDataException">The probe does not match an active introduction.</exception>
+        internal void DispatchPunch(Packet packet, DHTTransport transport, IPEndPoint source)
+        {
+            _punches.DispatchPunch(packet, transport, source);
+        }
+
+        /// <summary>Accepts a helper's probe for one of this node's dial-backs.</summary>
+        /// <param name="packet">The authenticated probe.</param>
+        /// <param name="transport">The receiving transport.</param>
+        /// <exception cref="InvalidDataException">The probe does not match a pending dial-back.</exception>
+        internal void DispatchProbe(Packet packet, DHTTransport transport)
+        {
+            _reachability.DispatchProbe(packet, transport);
         }
 
         /// <summary>Executes authenticated registration or introduction using the actual transport source.</summary>

@@ -143,6 +143,13 @@ namespace MajDHTNetwork.Node
             }
         }
 
+        /// <summary>Checks whether the routing table holds no lookup hop.</summary>
+        /// <returns>Whether the node must bootstrap again before it can look anything up.</returns>
+        internal bool IsIsolated()
+        {
+            return _peers.RoutedPeers(_context.NodeId, 1).Count == 0;
+        }
+
         /// <summary>
         /// Sends one signed Hello request through one transport and admits the authenticated responder as reachable at that
         /// endpoint.

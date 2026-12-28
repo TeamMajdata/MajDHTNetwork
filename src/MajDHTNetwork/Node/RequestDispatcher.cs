@@ -1,19 +1,51 @@
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
 
-namespace MajDHTNetwork
+namespace MajDHTNetwork.Node
 {
-    public sealed partial class MajDHTNode
+    /// <summary>Authenticates and deduplicates incoming requests, dispatches them by operation and seals the replies.</summary>
+    internal sealed class RequestDispatcher
     {
+        /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
+        private readonly NodeContext _context;
+        /// <summary>The signed local contact and the evidence it is built from.</summary>
+        private readonly LocalContactState _contact;
+        /// <summary>The routing table and the verification of inbound senders.</summary>
+        private readonly PeerDirectory _peers;
+        /// <summary>The answers to lookup, store and block requests.</summary>
+        private readonly ContentService _content;
+        /// <summary>The Forwarder role.</summary>
+        private readonly ForwardService _forwarding;
+        /// <summary>The Traversal role.</summary>
+        private readonly TraversalService _traversal;
+        /// <summary>The replies retained to answer repeated requests.</summary>
+        private readonly ReplayCache _replays;
+
+        /// <summary>Associates the component with the parts it uses.</summary>
+        /// <param name="link">The parts needed to exchange authenticated requests.</param>
+        /// <param name="peers">The routing table and the verification of inbound senders.</param>
+        /// <param name="content">The answers to lookup, store and block requests.</param>
+        /// <param name="forwarding">The Forwarder role.</param>
+        /// <param name="traversal">The Traversal role.</param>
+        internal RequestDispatcher(PeerLink link, PeerDirectory peers, ContentService content,
+            ForwardService forwarding, TraversalService traversal)
+        {
+            _context = link.Context;
+            _contact = link.Contact;
+            _peers = peers;
+            _content = content;
+            _forwarding = forwarding;
+            _traversal = traversal;
+            _replays = new ReplayCache(link.Context);
+        }
+
         /// <summary>Authenticates and deduplicates an incoming encrypted request that arrived directly from its sender.</summary>
         /// <param name="encoded">
         /// The opaque envelope in a pooled frame owned by the transport, decrypted in place and released once this method's task
@@ -23,7 +55,7 @@ namespace MajDHTNetwork
         /// <param name="source">The actual socket source endpoint.</param>
         /// <param name="cancellationToken">The bounded handler lifetime.</param>
         /// <returns>The final encrypted reply.</returns>
-        private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> encoded, DHTTransport transport, IPEndPoint source, CancellationToken cancellationToken)
+        internal Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> encoded, DHTTransport transport, IPEndPoint source, CancellationToken cancellationToken)
         {
             return HandleAsync(encoded, new RequestOrigin(transport, source, null), cancellationToken);
         }
@@ -36,7 +68,7 @@ namespace MajDHTNetwork
         private async Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> encoded, RequestOrigin origin, CancellationToken cancellationToken)
         {
             var packet = Packet.Open(_context.Identity, encoded);
-            if (packet.Kind >= 128 || packet.Sender.NodeId == NodeId || !_context.HasRequiredWork(packet.Sender))
+            if (packet.Kind >= 128 || packet.Sender.NodeId == _context.NodeId || !_context.HasRequiredWork(packet.Sender))
             {
                 throw new InvalidDataException("Unexpected incoming response or self request.");
             }
@@ -92,68 +124,14 @@ namespace MajDHTNetwork
                     request.End();
                     return;
                 case Operation.Find:
-                {
-                    var find = FindMessage.ReadRequest(request);
-                    var target = find.Target;
-                    var routingId = find.Mode == FindMode.Record ? DHTKey.Parse(target).RoutingId : target;
-                    Crypto.ParseHash(routingId);
-                    var record = find.Mode == FindMode.Record ? _index.FindLiveRecord(target) : null;
-                    IReadOnlyList<DHTPeer> providers;
-                    if (find.Mode == FindMode.Providers)
-                    {
-                        providers = _index.LocalProviders(target);
-                    }
-                    else if (record == null || record.IsWithdrawn)
-                    {
-                        providers = Array.Empty<DHTPeer>();
-                    }
-                    else
-                    {
-                        providers = _index.LocalProviders(record.FileHash);
-                    }
-                    FindMessage.WriteResponse(response, record, _peers.RoutedPeers(routingId, _context.Options.BucketSize), providers);
+                    _content.DispatchFind(request, response);
                     return;
-                }
                 case Operation.Store:
-                {
-                    var record = StoreMessage.ReadRequest(request);
-                    // A withdrawal is signed by its publisher and claims no content, so any node may replicate it.
-                    if (!record.IsWithdrawn && (packet.Sender.Capabilities & DHTCapabilities.Provide) == 0)
-                    {
-                        throw new InvalidDataException("A provider capability is required to announce content.");
-                    }
-                    // A forwarded announcement reveals no endpoint of the provider; its forwarder's network counts towards the limit.
-                    DHTPeer? provider;
-                    if (record.IsWithdrawn)
-                    {
-                        provider = null;
-                    }
-                    else if (origin.IsDirect)
-                    {
-                        provider = DHTPeer.Observed(packet.Sender, origin.Transport, origin.Endpoint);
-                    }
-                    else
-                    {
-                        provider = new DHTPeer(packet.Sender, Array.Empty<DHTEndpoint>());
-                    }
-                    _index.CacheRecord(record, provider, origin.Endpoint.Address);
+                    _content.DispatchStore(packet, request, origin);
                     return;
-                }
                 case Operation.Block:
-                {
-                    if ((_context.Options.Capabilities & DHTCapabilities.Provide) == 0)
-                    {
-                        throw new IOException("Content serving is disabled.");
-                    }
-                    var block = BlockMessage.ReadRequest(request);
-                    if (block.Record.Length > _context.Options.MaxFileSize)
-                    {
-                        throw new InvalidDataException("The requested file exceeds the node's file limit.");
-                    }
-                    var result = await _blocks.ReadServedBlockAsync(block.Record, block.Index, cancellationToken).ConfigureAwait(false);
-                    BlockMessage.WriteResponse(response, result.Bytes.Span, result.Tree, block.Index);
+                    await _content.DispatchBlockAsync(request, response, cancellationToken).ConfigureAwait(false);
                     return;
-                }
                 case Operation.Forward:
                     await DispatchForwardAsync(packet, request, origin, response, cancellationToken).ConfigureAwait(false);
                     return;
@@ -163,7 +141,7 @@ namespace MajDHTNetwork
                     return;
                 case Operation.Punch:
                     origin.RequireDirect();
-                    _punches.DispatchPunch(packet, origin.Transport, origin.Endpoint);
+                    _traversal.DispatchPunch(packet, origin.Transport, origin.Endpoint);
                     return;
                 case Operation.Hello:
                     origin.RequireDirect();
@@ -172,10 +150,49 @@ namespace MajDHTNetwork
                     return;
                 case Operation.Probe:
                     origin.RequireDirect();
-                    _reachability.DispatchProbe(packet, origin.Transport);
+                    _traversal.DispatchProbe(packet, origin.Transport);
                     return;
                 default:
                     throw new InvalidDataException("Unsupported operation.");
+            }
+        }
+
+        /// <summary>Executes an authenticated Forward action: hosts a session, relays an envelope or accepts a delivered one.</summary>
+        /// <param name="packet">The authenticated requester.</param>
+        /// <param name="request">The operation arguments.</param>
+        /// <param name="origin">The transport, socket source and delivering Forwarder of the request.</param>
+        /// <param name="response">The encoder receiving the action result.</param>
+        /// <param name="cancellationToken">The handler lifetime.</param>
+        /// <returns>Completion after the action result was written.</returns>
+        /// <exception cref="IOException">This node is not a Forwarder, the destination is unknown or a quota was reached.</exception>
+        /// <exception cref="InvalidDataException">The request is invalid or was not sent directly.</exception>
+        private async Task DispatchForwardAsync(Packet packet, Wire request, RequestOrigin origin, Wire response, CancellationToken cancellationToken)
+        {
+            var action = ForwardMessage.ReadAction(request);
+            switch (action)
+            {
+                case ForwardAction.Session:
+                    _forwarding.OpenSession(packet, request, origin, response);
+                    return;
+                case ForwardAction.Relay:
+                    await _forwarding.RelayAsync(packet, request, response, cancellationToken).ConfigureAwait(false);
+                    return;
+                case ForwardAction.Deliver:
+                {
+                    origin.RequireDirect();
+                    if ((packet.Sender.Capabilities & DHTCapabilities.Forwarder) == 0)
+                    {
+                        throw new InvalidDataException("Only Forwarders may deliver relayed envelopes.");
+                    }
+                    var inner = ForwardMessage.ReadDeliverRequest(request, _context.NodeId);
+                    // The inner request is handled as its origin's own request, with the Forwarder as its socket source.
+                    var reply = await HandleAsync(inner, new RequestOrigin(origin.Transport, origin.Endpoint, packet.Sender), cancellationToken)
+                        .ConfigureAwait(false);
+                    ForwardMessage.WriteEnvelopeResponse(response, reply.Span);
+                    return;
+                }
+                default:
+                    throw new InvalidDataException("Invalid forward action.");
             }
         }
     }
