@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
@@ -155,6 +156,8 @@ namespace MajDHTNetwork.Tests
             await relay.StartAsync(token);
             await using var helper = new ScriptedPeer(IPAddress.Parse("127.0.0.3"), DHTCapabilities.Traversal);
             Assert.Equal(0, (await helper.SendAsync(relay.LocalPeer, Operation.Ping, ReadOnlyMemory<byte>.Empty, token)).Status);
+            // The relay answers the Ping before it has verified the helper, and only a verified helper is asked for dial-backs.
+            await WaitUntilAsync(() => relay.KnownPeers.Any(peer => peer.NodeId == helper.Peer.NodeId), token);
             await using var requester = new ScriptedPeer(IPAddress.Parse("127.0.0.2"), DHTCapabilities.Download, DHTReachability.Unknown);
             var request = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0 };
             var statuses = new List<byte>();
@@ -364,6 +367,18 @@ namespace MajDHTNetwork.Tests
             outer.Put(header.WrittenSpan);
             outer.Put(payload.WrittenSpan);
             return outer.ToArray();
+        }
+
+        /// <summary>Polls a condition until it holds.</summary>
+        /// <param name="condition">The condition.</param>
+        /// <param name="token">The test deadline.</param>
+        /// <returns>Completion once the condition holds.</returns>
+        private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken token)
+        {
+            while (!condition())
+            {
+                await Task.Delay(25, token);
+            }
         }
     }
 }
