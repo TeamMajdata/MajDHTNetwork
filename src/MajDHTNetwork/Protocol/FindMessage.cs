@@ -6,59 +6,6 @@ using System.IO;
 
 namespace MajDHTNetwork.Protocol
 {
-    /// <summary>Selects what a Find request looks up.</summary>
-    public enum FindMode : byte
-    {
-        /// <summary>Finds nodes near a 64-digit routing identifier.</summary>
-        Nodes = 0,
-        /// <summary>Resolves a canonical key to its signed record and the record's providers.</summary>
-        Record = 1,
-        /// <summary>Finds providers of a complete-file hash.</summary>
-        Providers = 2
-    }
-
-    /// <summary>The decoded arguments of a Find request.</summary>
-    public readonly struct FindRequest
-    {
-        /// <summary>Gets the lookup mode.</summary>
-        public FindMode Mode { get; }
-        /// <summary>Gets the lookup target: a routing identifier, a canonical key or a file hash, depending on the mode.</summary>
-        public string Target { get; }
-
-        /// <summary>Creates the arguments of a Find request.</summary>
-        /// <param name="mode">The lookup mode.</param>
-        /// <param name="target">The lookup target.</param>
-        /// <exception cref="ArgumentNullException">The target is null.</exception>
-        public FindRequest(FindMode mode, string target)
-        {
-            Mode = mode;
-            Target = target ?? throw new ArgumentNullException(nameof(target));
-        }
-    }
-
-    /// <summary>The decoded result of a Find request.</summary>
-    public readonly struct FindResponse
-    {
-        /// <summary>Gets the signed record matching a <see cref="FindMode.Record"/> target, or null.</summary>
-        public DHTRecord? Record { get; }
-        /// <summary>Gets the verified peers nearest to the target, each at the endpoints the responder observed, owned by the caller.</summary>
-        public List<DHTPeer> Peers { get; }
-        /// <summary>Gets the verified providers, each at the endpoints the responder observed, owned by the caller.</summary>
-        public List<DHTPeer> Providers { get; }
-
-        /// <summary>Creates a Find result.</summary>
-        /// <param name="record">The matching record, or null.</param>
-        /// <param name="peers">The nearest peers.</param>
-        /// <param name="providers">The providers.</param>
-        /// <exception cref="ArgumentNullException">A list is null.</exception>
-        public FindResponse(DHTRecord? record, List<DHTPeer> peers, List<DHTPeer> providers)
-        {
-            Record = record;
-            Peers = peers ?? throw new ArgumentNullException(nameof(peers));
-            Providers = providers ?? throw new ArgumentNullException(nameof(providers));
-        }
-    }
-
     /// <summary>
     /// Encodes the Find operation: the request is a mode byte and a target string; the result is a record or empty bytes,
     /// the peer list nearest to the target and the provider peer list, each peer with the endpoints the responder observed.

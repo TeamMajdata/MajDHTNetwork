@@ -79,7 +79,7 @@ and requires the DLL, XML documentation, README, protocol document and license.
 | `src/AttackSurfaceTests.cs`, `src/ScriptedPeer.cs` | Scripted malicious Traversal nodes, helpers and clients: colluding address hijack, bounded helper probe traffic, helper scope and quota refusals, dial-back quotas, unsolicited probes and named Hello envelopes, copied hints, deliveries only from Forwarders that reveal no origin endpoint, provider failover and malformed contacts. |
 | `src/SybilResistanceTests.cs` | Identity proof-of-work enforcement for senders and referrals, routing admission only after verification at the observed source with bounded verification per network, per-network routing and provider limits, one-helper-per-network dial-back selection, and disjoint lookups that still find a record hidden behind Sybil referrals. |
 | `src/TestDefaults.cs` | Module initializer that disables the default identity work for short-lived test nodes; Sybil tests set `IdentityWorkBits` explicitly. |
-| `src/IdentityPuzzleTests.cs` | Exclusive check that floods of uncached identities beyond the per-second Argon2id budget are not evaluated. |
+| `src/IdentityPuzzleTests.cs`, `src/IdentityPuzzleCollection.cs` | Exclusive check that floods of uncached identities beyond the per-second Argon2id budget are not evaluated. |
 | `src/WithdrawalTests.cs` | Signed withdrawals without content, key withdrawal with resolution, download refusal, provider and content pruning, replay refusal and republication, and local `StopProviding`. |
 | `src/ContentFallbackTests.cs` | Importing a local copy of another publisher's record, rejected imports, the configurable local leaf quota, and pull-through serving through `IDHTContentFallback`, including declining and failing fallbacks. |
 | `src/MemoryTests.cs`, `src/ContentStoreTests.cs` | Span APIs, borrowed/owned memory, owned frame views, immutable snapshots and bounded cache eviction. |
@@ -92,7 +92,7 @@ and requires the DLL, XML documentation, README, protocol document and license.
 | `src/DirectRouteKeepAliveTests.cs`, `src/FlowTimeoutUdpNat.cs`, `src/TranslatingTraversalNode.cs` | Keepalive of punched TCP and UDP routes: idle routes pinged once per interval from both ends, busy routes not pinged, dead routes dropped, and idle UDP routes kept open, or lost without timely keepalives, through user-space loopback NATs whose port-restricted flows expire without outbound traffic, coordinated by a Traversal node that translates endpoints per NAT. |
 | `src/ValueTypeTests.cs` | Key/Packet defaults, value semantics, input boundaries, ownership and zero-allocation operations. |
 | `src/AllocationTests.cs`, `src/AllocationCollection.cs` | Original allocation budgets and exclusive measurement scheduling. |
-| `src/SocketFixtures.cs`, `src/ThreeNodeNetwork.cs`, `src/TestSupport.cs`, `src/TestLogger.cs` | Shared real-socket fixtures including a lossy UDP proxy that pumps both directions, cancellation-aware storage, byte checks, first-endpoint peer helpers and diagnostic capture. |
+| `src/LossyUdpProxy.cs`, `src/BlockingStore.cs`, `src/ThreeNodeNetwork.cs`, `src/TestSupport.cs`, `src/TestLogger.cs` | Shared real-socket fixtures including a lossy UDP proxy that pumps both directions, cancellation-aware storage, byte checks, first-endpoint peer helpers and diagnostic capture. |
 
 ## Preserved coverage
 

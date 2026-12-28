@@ -10,27 +10,6 @@ using static MajDHTNetwork.Tests.TestSupport;
 
 namespace MajDHTNetwork.Tests
 {
-    /// <summary>A cancellation-aware storage double that blocks server reads.</summary>
-    internal sealed class BlockingStore : IDHTContentStore
-    {
-        /// <summary>Signals when a serving request reaches storage.</summary>
-        internal TaskCompletionSource<bool> Entered { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        /// <inheritdoc />
-        public ValueTask PutAsync(string blockHash, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
-        {
-            return default;
-        }
-
-        /// <inheritdoc />
-        public async ValueTask<ReadOnlyMemory<byte>?> GetAsync(string blockHash, CancellationToken cancellationToken)
-        {
-            Entered.TrySetResult(true);
-            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
-            return null;
-        }
-    }
-
     /// <summary>
     /// A real UDP proxy that drops the first reply from the node and checks replay-cached retransmission. Both directions are
     /// pumped independently, because the node also sends its own requests, such as admission verifications, towards the

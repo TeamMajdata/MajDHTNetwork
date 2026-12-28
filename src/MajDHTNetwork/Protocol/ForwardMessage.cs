@@ -6,36 +6,6 @@ using System.Net;
 
 namespace MajDHTNetwork.Protocol
 {
-    /// <summary>The first byte of every Forward request.</summary>
-    public enum ForwardAction : byte
-    {
-        /// <summary>Opens or refreshes the sender's forwarding session: the forwarder records the observed source endpoint.</summary>
-        Session = 0,
-        /// <summary>Asks the forwarder to relay an opaque envelope to a destination and return the destination's opaque response.</summary>
-        Relay = 1,
-        /// <summary>Delivers a relayed opaque envelope from the forwarder to its destination, which returns its opaque response.</summary>
-        Deliver = 2
-    }
-
-    /// <summary>The decoded arguments of a Forward <see cref="ForwardAction.Relay"/> request.</summary>
-    public readonly struct ForwardRelayRequest
-    {
-        /// <summary>Gets the final recipient's node identifier.</summary>
-        public string DestinationId { get; }
-        /// <summary>Gets the opaque inner envelope, sealed to the destination, borrowing the request body.</summary>
-        public ReadOnlyMemory<byte> Envelope { get; }
-
-        /// <summary>Creates the arguments of a Relay action.</summary>
-        /// <param name="destinationId">The final recipient's node identifier.</param>
-        /// <param name="envelope">The opaque inner envelope.</param>
-        /// <exception cref="ArgumentNullException">The destination is null.</exception>
-        public ForwardRelayRequest(string destinationId, ReadOnlyMemory<byte> envelope)
-        {
-            DestinationId = destinationId ?? throw new ArgumentNullException(nameof(destinationId));
-            Envelope = envelope;
-        }
-    }
-
     /// <summary>
     /// Encodes the Forward operation, which a Forwarder serves: a requester opens a session so the forwarder learns where to
     /// deliver to it, a requester asks the forwarder to relay an opaque envelope to a destination, and the forwarder delivers
