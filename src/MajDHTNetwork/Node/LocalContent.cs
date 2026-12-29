@@ -122,12 +122,13 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Exports what is needed to resume a download that wrote some blocks to its destination.</summary>
         /// <param name="written">The written blocks, all of which were held or learned.</param>
+        /// <param name="endpoints">The endpoints of the peers that answered the download, the latest answer first.</param>
         /// <returns>The encoded <see cref="DownloadState"/>.</returns>
-        internal byte[] ExportState(Bitfield written)
+        internal byte[] ExportState(Bitfield written, IReadOnlyList<DHTEndpoint> endpoints)
         {
             lock (_gate)
             {
-                return DownloadState.Encode(Manifest, written, _tree);
+                return DownloadState.Encode(Manifest, written, _tree, endpoints);
             }
         }
 

@@ -411,8 +411,13 @@ var manifest = await resumed.Completion;
 `ExportStateAsync` 会先刷新目标流，因此状态中不会出现尚未写入的块；下载进行中与结束后都可以调用，只要流仍然
 打开。若要应对崩溃，请定期导出。状态不含内容，每个数据块约占 32 到 64 字节。
 
+状态还记录最多十六个节点最近在哪里应答过本次下载，只能经打洞到达的节点除外。恢复下载时会像对待 `initialPeers`
+中的端点那样联系它们（后者优先），因此没有 DHT 也能继续。除这些端点外，状态的全部内容都由 infohash 认证；端点
+只附有摘要，能发现意外损坏，不能发现篡改。请把状态存放在他人既不能修改也不能读取的位置：能修改它的人可以决定你的
+节点联系谁，而且其中含有其他节点的 IP 地址。
+
 恢复时流还必须可读，并停在内容的起始位置。节点会读回状态中列出的块，校验后立即提供其中完好的，只下载缺失或
-被改动的。状态损坏或属于其他 infohash 时，`StartDownload` 抛出 `InvalidDataException`，此时请不带状态重新
+被改动的。状态损坏、属于其他 infohash 或采用旧版本格式时，`StartDownload` 抛出 `InvalidDataException`，此时请不带状态重新
 开始。
 
 需要自行管理传输的应用可以组合使用 `GetManifestAsync`、`FindPeersAsync` 与 `ReadBlockAsync`：

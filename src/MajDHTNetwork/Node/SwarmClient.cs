@@ -147,13 +147,26 @@ namespace MajDHTNetwork.Node
         /// <exception cref="System.IO.InvalidDataException">The answer is malformed or describes other content.</exception>
         internal async Task<HaveResponse> HaveAsync(DHTPeer peer, HaveRequest request, CancellationToken cancellationToken)
         {
+            var answer = await RequestHaveAsync(peer, request, cancellationToken).ConfigureAwait(false);
+            return answer.Response!.Value;
+        }
+
+        /// <summary>Asks one peer which blocks of content it serves, and remembers it as a peer of the swarm if it answers.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <param name="request">The question.</param>
+        /// <param name="cancellationToken">The request lifetime.</param>
+        /// <returns>The authenticated answer, never a failure.</returns>
+        /// <exception cref="System.IO.IOException">The peer is unreachable or does not serve the content.</exception>
+        /// <exception cref="System.IO.InvalidDataException">The answer is malformed or describes other content.</exception>
+        private async Task<HaveAnswer> RequestHaveAsync(DHTPeer peer, HaveRequest request, CancellationToken cancellationToken)
+        {
             using var body = new Wire();
             HaveMessage.WriteRequest(body, request.Mode, request.InfoHash);
             using var response = await _requests.RequestAsync(peer, Operation.Have, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
             using var reader = new Wire(response.Body.Bytes);
             var answer = HaveMessage.ReadResponse(reader, request.InfoHash);
             _recent.Record(request.InfoHash, response.ProvenPeer(), response.Address);
-            return answer;
+            return new HaveAnswer(answer, response.Observed);
         }
 
         /// <summary>Stops naming a peer that failed a download, and tells others that it departed.</summary>
@@ -190,7 +203,7 @@ namespace MajDHTNetwork.Node
         {
             try
             {
-                return new HaveAnswer(await HaveAsync(peer, request, _context.Lifetime).ConfigureAwait(false));
+                return await RequestHaveAsync(peer, request, _context.Lifetime).ConfigureAwait(false);
             }
             catch (Exception exception)
             {

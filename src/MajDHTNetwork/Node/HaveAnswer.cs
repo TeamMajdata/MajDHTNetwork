@@ -12,11 +12,17 @@ namespace MajDHTNetwork.Node
         internal HaveResponse? Response { get; }
         /// <summary>Gets the failure, or null when the peer answered.</summary>
         internal Exception? Failure { get; }
+        /// <summary>
+        /// Gets the endpoint that answered, or null when the peer failed or when only this node can use the path to it.
+        /// </summary>
+        internal DHTEndpoint? Endpoint { get; }
 
         /// <summary>Records an answer.</summary>
         /// <param name="response">The authenticated answer.</param>
-        internal HaveAnswer(HaveResponse response)
+        /// <param name="endpoint">The endpoint that answered, or null when only this node can use the path to the peer.</param>
+        internal HaveAnswer(HaveResponse response, DHTEndpoint? endpoint)
         {
+            Endpoint = endpoint;
             Response = response;
             Failure = null;
         }
@@ -25,6 +31,7 @@ namespace MajDHTNetwork.Node
         /// <param name="failure">The failure.</param>
         internal HaveAnswer(Exception failure)
         {
+            Endpoint = null;
             Response = null;
             Failure = failure;
         }

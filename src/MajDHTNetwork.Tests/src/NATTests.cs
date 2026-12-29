@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using MajDHTNetwork.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -62,6 +63,35 @@ namespace MajDHTNetwork.Tests
             var rightFile = await ReadWholeFileAsync(right, leftManifest, hiddenLeft, token);
             Assert.Equal(rightBytes, leftFile);
             Assert.Equal(leftBytes, rightFile);
+        }
+
+        /// <summary>A download state leaves out peers that only this node can reach over its punched route.</summary>
+        /// <returns>Completion after the download.</returns>
+        [Fact]
+        public async Task PunchedRoutesAreNotSavedInDownloadStates()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var token = deadline.Token;
+            var identity = new DHTIdentity();
+            await using var traversal = new MajDHTNode(NatOptions(DHTTransport.Tcp));
+            await using var client = new MajDHTNode(NatOptions(DHTTransport.Tcp));
+            await using var seed = new MajDHTNode(NatOptions(DHTTransport.Tcp), identity);
+            await Task.WhenAll(traversal.StartAsync(token), client.StartAsync(token), seed.StartAsync(token));
+            var manifest = await seed.PublishAsync(new MemoryStream(Crypto.Random(40001)), token);
+            await client.JoinAsync(traversal.LocalPeer, token);
+            await seed.JoinAsync(traversal.LocalPeer, token);
+            Assert.True(await client.TryPunchAsync(Hidden(seed), traversal.LocalPeer, DHTTransport.Tcp, token));
+            await traversal.StopAsync();
+            // The client learns of the seed at an address where nothing listens any more.
+            await using (var former = new ScriptedPeer(IPAddress.Loopback, identity))
+            {
+                using var body = new Wire();
+                AnnounceMessage.WriteRequest(body, manifest.InfoHash);
+                await former.SendAsync(client.LocalPeer, Operation.Announce, body.ToArray(), token);
+            }
+            await using var download = client.StartDownload(manifest.InfoHash, new MemoryStream());
+            await download.Completion;
+            Assert.Empty(DownloadState.Parse(await download.ExportStateAsync(token), manifest.InfoHash).Endpoints);
         }
 
         /// <summary>

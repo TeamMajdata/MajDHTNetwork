@@ -16,17 +16,15 @@ namespace MajDHTNetwork
     {
         /// <summary>Stops the download. It is never disposed, because it holds no resources and may be cancelled repeatedly.</summary>
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
-        /// <summary>The local content that gains the downloaded blocks, set before <see cref="_destination"/>.</summary>
-        private LocalContent? _content;
-        /// <summary>The destination, or null until the manifest is known.</summary>
-        private volatile BlockDestination? _destination;
+        /// <summary>What the download has achieved, or null until the manifest is known.</summary>
+        private volatile DownloadProgress? _progress;
 
         /// <summary>Gets the manifest, or null until a peer supplied it.</summary>
-        public DHTManifest? Manifest => _destination?.Manifest;
+        public DHTManifest? Manifest => _progress?.Destination.Manifest;
         /// <summary>Gets the number of blocks of the content, or zero until the manifest is known.</summary>
         public int BlockCount => Manifest?.BlockCount ?? 0;
         /// <summary>Gets the number of verified blocks that were written to the destination.</summary>
-        public int CompletedBlocks => _destination?.WrittenCount ?? 0;
+        public int CompletedBlocks => _progress?.Destination.WrittenCount ?? 0;
         /// <summary>
         /// Gets the outcome: the manifest after all blocks were verified and written, or the failures described at
         /// <see cref="MajDHTNode.DownloadAsync"/>. Nothing uses the destination any more once it completes.
@@ -41,21 +39,25 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Flushes the destination and exports which blocks it has. Persist the result next to the destination and pass both to
-        /// <see cref="MajDHTNode.StartDownload"/> to continue. The state is available while the download runs and after it ended
-        /// for any reason, as long as the destination is open.
+        /// Flushes the destination and exports which blocks it has, together with the endpoints of up to sixteen peers that
+        /// answered last. Persist the result next to the destination and pass both to <see cref="MajDHTNode.StartDownload"/> to
+        /// continue. The state is available while the download runs and after it ended for any reason, as long as the destination
+        /// is open.
         /// </summary>
+        /// <remarks>
+        /// The infohash authenticates the state except for the endpoints: whoever can alter it can make a node contact other
+        /// addresses, but not accept other content. It reveals the IP addresses of other nodes.
+        /// </remarks>
         /// <param name="cancellationToken">Cancels waiting for the destination.</param>
-        /// <returns>An owned state without content. It takes about 32 to 64 bytes per block.</returns>
+        /// <returns>An owned state without content. It takes about 32 to 64 bytes per block and at most 2 KiB for the endpoints.</returns>
         /// <exception cref="InvalidOperationException">The manifest is not known yet, so there is nothing to resume.</exception>
         /// <exception cref="IOException">The destination failed.</exception>
         /// <exception cref="ObjectDisposedException">The destination was closed.</exception>
         /// <exception cref="OperationCanceledException">Waiting was cancelled.</exception>
         public async Task<byte[]> ExportStateAsync(CancellationToken cancellationToken = default)
         {
-            var destination = _destination ?? throw new InvalidOperationException("The download has not received the manifest yet.");
-            var written = await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-            return _content!.ExportState(written);
+            var progress = _progress ?? throw new InvalidOperationException("The download has not received the manifest yet.");
+            return await progress.ExportStateAsync(cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>Stops the download if it still runs and waits until nothing uses the destination any more; never throws its failure.</summary>
@@ -69,12 +71,10 @@ namespace MajDHTNetwork
         }
 
         /// <summary>Makes the progress visible once the manifest is known.</summary>
-        /// <param name="content">The local content that gains the downloaded blocks.</param>
-        /// <param name="destination">The destination.</param>
-        internal void Begin(LocalContent content, BlockDestination destination)
+        /// <param name="progress">What the download has achieved so far, which it keeps up to date.</param>
+        internal void Begin(DownloadProgress progress)
         {
-            _content = content;
-            _destination = destination;
+            _progress = progress;
         }
     }
 }

@@ -40,6 +40,8 @@ namespace MajDHTNetwork.Node
         private readonly LocalContent _content;
         /// <summary>The destination of the blocks.</summary>
         private readonly BlockDestination _destination;
+        /// <summary>The peers that answered this download.</summary>
+        private readonly AnsweredPeers _answered;
         /// <summary>Protects the state of the download; never taken around storage, stream or network work.</summary>
         private readonly object _gate = new object();
         /// <summary>The choice of peers and blocks.</summary>
@@ -89,18 +91,17 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Prepares a download.</summary>
         /// <param name="link">The way to the swarm.</param>
-        /// <param name="content">The local content that gains every verified block.</param>
-        /// <param name="destination">The destination of the blocks.</param>
+        /// <param name="progress">What the download has achieved so far, which it keeps up to date.</param>
         /// <param name="initialPeers">The schedule of the contacts with initial peers, in which the download started at time zero.</param>
         /// <param name="cancellationToken">The operation lifetime, already linked to the node lifetime.</param>
-        internal SwarmDownload(SwarmLink link, LocalContent content, BlockDestination destination, InitialPeers initialPeers,
-            CancellationToken cancellationToken)
+        internal SwarmDownload(SwarmLink link, DownloadProgress progress, InitialPeers initialPeers, CancellationToken cancellationToken)
         {
             _link = link;
             _context = link.Blocks.Context;
-            _content = content;
-            _destination = destination;
-            _scheduler = new SwarmScheduler(destination.CopyWritten(), _context.Options, link.Blocks.PacketLossRate);
+            _content = progress.Content;
+            _destination = progress.Destination;
+            _answered = progress.Answered;
+            _scheduler = new SwarmScheduler(_destination.CopyWritten(), _context.Options, link.Blocks.PacketLossRate);
             _initialPeers = initialPeers;
             _isMissing = _scheduler.IsMissing;
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -517,7 +518,7 @@ namespace MajDHTNetwork.Node
                 EndQuestionLocked(peer);
                 if (outcome.Response != null)
                 {
-                    RecordAnswerLocked(peer, mode, outcome.Response.Value.Blocks);
+                    RecordAnswerLocked(peer, mode, outcome);
                 }
                 else
                 {
@@ -539,15 +540,21 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Records the blocks a peer has and when to ask it again.</summary>
+        /// <summary>Records the blocks a peer has, where it answered and when to ask it again.</summary>
         /// <param name="peer">The peer.</param>
         /// <param name="mode">What the peer was asked for.</param>
-        /// <param name="blocks">The blocks it has.</param>
+        /// <param name="answer">The authenticated answer.</param>
         /// <remarks>The caller must hold the lock.</remarks>
-        private void RecordAnswerLocked(SwarmPeer peer, HaveMode mode, Bitfield blocks)
+        private void RecordAnswerLocked(SwarmPeer peer, HaveMode mode, HaveAnswer answer)
         {
             var now = _clock.Elapsed;
-            _scheduler.SetBlocks(peer, blocks);
+            _scheduler.SetBlocks(peer, answer.Response!.Value.Blocks);
+            // The peer may have been banned since it was asked.
+            var takesPart = _scheduler.Find(peer.NodeId) == peer;
+            if (takesPart && answer.Endpoint != null)
+            {
+                _answered.Record(peer.NodeId, answer.Endpoint);
+            }
             peer.NextQuestion = now + _context.Options.HaveRefreshInterval;
             if (mode == HaveMode.BlocksAndPeers)
             {
@@ -633,6 +640,7 @@ namespace MajDHTNetwork.Node
             if (failure is InvalidDataException)
             {
                 _scheduler.Ban(peer);
+                _answered.Remove(peer.Peer);
             }
             else
             {

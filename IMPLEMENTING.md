@@ -221,7 +221,8 @@ the peers would start to name you again. The server side forgets the sender, and
 else, under the given infohashes, and drops it from a running download.
 
 `StartDownload` additionally exports a state: the manifest, a bitfield of the blocks
-written to the destination and the Merkle nodes that authenticate them. This is a local
+written to the destination, the Merkle nodes that authenticate them and the endpoints of
+the peers that answered last, which it contacts again when it resumes. This is a local
 format of the reference node, not part of the protocol.
 
 The server side of `Block` re-verifies the stored bytes against the Merkle leaf before

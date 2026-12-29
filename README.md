@@ -470,11 +470,19 @@ that was not written; it works while the download runs and after it ended, as lo
 the stream is open. Export the state repeatedly to survive a crash. The state contains
 no content and takes about 32 to 64 bytes per block.
 
+The state also lists where up to sixteen peers last answered the download, except those
+reached through a punched hole only. The resumed download contacts them like the
+endpoints passed as `initialPeers`, which come first, so it can go on without the DHT.
+The infohash authenticates everything in the state but these endpoints; a digest reveals
+accidental damage to them, not manipulation. Keep the state where others can neither
+change it, or they choose whom your node contacts, nor read it, because it contains IP
+addresses of other nodes.
+
 To resume, the stream must also be readable and stand where the content starts. The
 node reads the listed blocks back, verifies and serves the intact ones, and downloads
-only blocks that are missing or were altered. A damaged state, or one of another
-infohash, makes `StartDownload` throw `InvalidDataException`; start without a state
-then.
+only blocks that are missing or were altered. `StartDownload` throws
+`InvalidDataException` if the state is damaged, belongs to another infohash or has the
+format of an earlier version; start without a state then.
 
 `GetManifestAsync`, `FindPeersAsync` and `ReadBlockAsync` are the building blocks for
 applications that manage transfers themselves:

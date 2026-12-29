@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -105,9 +106,10 @@ namespace MajDHTNetwork.Node
             var succeeded = false;
             try
             {
-                var destination = new BlockDestination(request.Destination, manifest);
-                download.Begin(content, destination);
-                await FillAsync(content, destination, request, search, cancellation).ConfigureAwait(false);
+                var answered = new AnsweredPeers(request.Resumed?.Endpoints ?? Array.Empty<DHTEndpoint>());
+                var progress = new DownloadProgress(content, new BlockDestination(request.Destination, manifest), answered);
+                download.Begin(progress);
+                await FillAsync(progress, request, search, cancellation).ConfigureAwait(false);
                 succeeded = true;
             }
             finally
@@ -128,7 +130,10 @@ namespace MajDHTNetwork.Node
             return _swarm.Swarm.StartSearch(question, CreateInitialPeers(request), cancellationToken);
         }
 
-        /// <summary>Schedules the contacts with the initial peers of a download.</summary>
+        /// <summary>
+        /// Schedules the contacts with the initial peers of a download: those the caller named and then those that answered the
+        /// interrupted download.
+        /// </summary>
         /// <param name="request">What to download.</param>
         /// <returns>The schedule, in which every endpoint is due.</returns>
         private InitialPeers CreateInitialPeers(DownloadRequest request)
@@ -136,35 +141,51 @@ namespace MajDHTNetwork.Node
             var peers = new List<InitialPeer>();
             foreach (var endpoint in request.InitialPeers)
             {
-                peers.Add(new InitialPeer(endpoint, _context.Options.PreferredTransport));
+                AddInitialPeer(peers, endpoint, _context.Options.PreferredTransport);
+            }
+            foreach (var endpoint in request.Resumed?.Endpoints ?? Array.Empty<DHTEndpoint>())
+            {
+                AddInitialPeer(peers, endpoint.ToIPEndPoint(DHTTransport.Tcp), DHTTransport.Tcp);
+                AddInitialPeer(peers, endpoint.ToIPEndPoint(DHTTransport.Udp), DHTTransport.Udp);
             }
             return new InitialPeers(peers, _context.Options.ContactParallelism);
+        }
+
+        /// <summary>Adds an endpoint to the initial peers of a download unless it is there already.</summary>
+        /// <param name="peers">The initial peers.</param>
+        /// <param name="endpoint">The endpoint, or null for none.</param>
+        /// <param name="first">The transport to try first.</param>
+        private static void AddInitialPeer(List<InitialPeer> peers, IPEndPoint? endpoint, DHTTransport first)
+        {
+            if (endpoint != null && !peers.Exists(peer => peer.Endpoint.Equals(endpoint)))
+            {
+                peers.Add(new InitialPeer(endpoint, first));
+            }
         }
 
         /// <summary>
         /// Fills the destination with every block it lacks, and announces this node to the swarm meanwhile, so that others can ask
         /// it for blocks.
         /// </summary>
-        /// <param name="content">The local content that gains the blocks.</param>
-        /// <param name="destination">The destination.</param>
+        /// <param name="progress">What the download has achieved so far, which gains the blocks.</param>
         /// <param name="request">What to download.</param>
         /// <param name="search">The search that returned the manifest, or null if it was known before.</param>
         /// <param name="cancellation">The lifetime of the operation, cancelled if the download fails.</param>
         /// <returns>Completion after the last block was written and this node was announced.</returns>
         /// <exception cref="IOException">No peer supplied a missing block in time, or the store or destination failed.</exception>
         /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
-        private async Task FillAsync(LocalContent content, BlockDestination destination, DownloadRequest request, ManifestSearch? search,
-            CancellationTokenSource cancellation)
+        private async Task FillAsync(DownloadProgress progress, DownloadRequest request, ManifestSearch? search, CancellationTokenSource cancellation)
         {
+            var content = progress.Content;
             var announcement = _announcer.AnnounceAsync(content.Manifest.InfoHash, publication: true, cancellation.Token);
             try
             {
                 if (request.Resumed != null)
                 {
-                    await RestoreAsync(content, destination, request.Resumed, cancellation.Token).ConfigureAwait(false);
+                    await RestoreAsync(content, progress.Destination, request.Resumed, cancellation.Token).ConfigureAwait(false);
                 }
                 var initialPeers = search?.InitialPeers ?? CreateInitialPeers(request);
-                using var download = new SwarmDownload(_swarm, content, destination, initialPeers, cancellation.Token);
+                using var download = new SwarmDownload(_swarm, progress, initialPeers, cancellation.Token);
                 var held = content.CopyHeld();
                 if (held.HeldCount > 0)
                 {

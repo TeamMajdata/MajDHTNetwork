@@ -1,7 +1,10 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Text;
 using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using Xunit;
@@ -42,8 +45,8 @@ namespace MajDHTNetwork.Tests
                         tree.Add(manifest, index, Block(content, manifest, index), complete.Proof(index).Span);
                     }
                 }
-                var encoded = DownloadState.Encode(manifest, written, tree);
-                Assert.Equal(encoded, DownloadState.Encode(manifest, written, complete));
+                var encoded = DownloadState.Encode(manifest, written, tree, Array.Empty<DHTEndpoint>());
+                Assert.Equal(encoded, DownloadState.Encode(manifest, written, complete, Array.Empty<DHTEndpoint>()));
                 var state = DownloadState.Parse(encoded, manifest.InfoHash);
                 Assert.Equal(manifest.InfoHash, state.Manifest.InfoHash);
                 Assert.Equal(written.Bytes.ToArray(), state.Written.Bytes.ToArray());
@@ -68,7 +71,8 @@ namespace MajDHTNetwork.Tests
             var written = new Bitfield(6);
             written.Set(1, true);
             written.Set(4, true);
-            var encoded = DownloadState.Encode(manifest, written, tree);
+            var endpoints = new[] { new DHTEndpoint(IPAddress.Loopback, 1, 0), new DHTEndpoint(IPAddress.IPv6Loopback, 0, 2) };
+            var encoded = DownloadState.Encode(manifest, written, tree, endpoints);
             Assert.Equal(2, DownloadState.Parse(encoded, manifest.InfoHash).Written.HeldCount);
             for (var position = 0; position < encoded.Length; position++)
             {
@@ -81,6 +85,30 @@ namespace MajDHTNetwork.Tests
             encoded.CopyTo(extended, 0);
             Assert.ThrowsAny<InvalidDataException>(() => DownloadState.Parse(extended, manifest.InfoHash));
             Assert.ThrowsAny<InvalidDataException>(() => DownloadState.Parse(encoded, NodeHash()));
+        }
+
+        /// <summary>Keeps up to sixteen endpoints in their order, and rejects states with more of them or of an earlier version.</summary>
+        [Fact]
+        public void EndpointsSurviveInOrder()
+        {
+            var (manifest, tree) = Describe(Crypto.Random(BlockSize), BlockSize);
+            var written = new Bitfield(1);
+            var endpoints = new List<DHTEndpoint>();
+            for (var port = 1; port <= AnsweredPeers.MaxEndpoints; port++)
+            {
+                // The longest addresses must fit as well.
+                var address = IPAddress.Parse("fe80:1111:2222:3333:4444:5555:6666:7777%" + (uint.MaxValue - port));
+                endpoints.Add(port % 2 == 0 ? new DHTEndpoint(address, 65535, 0) : new DHTEndpoint(IPAddress.Loopback, 0, port));
+            }
+            var encoded = DownloadState.Encode(manifest, written, tree, endpoints);
+            Assert.Equal(endpoints, DownloadState.Parse(encoded, manifest.InfoHash).Endpoints);
+            Assert.InRange(encoded.Length, 1, 2048);
+            endpoints.Add(endpoints[0]);
+            var excessive = DownloadState.Encode(manifest, written, tree, endpoints);
+            Assert.ThrowsAny<InvalidDataException>(() => DownloadState.Parse(excessive, manifest.InfoHash));
+            var earlier = Encoding.ASCII.GetBytes("MajDHT/1/download-state");
+            earlier.CopyTo(encoded, encoded.AsSpan().IndexOf(ProtocolTags.DownloadState));
+            Assert.ThrowsAny<InvalidDataException>(() => DownloadState.Parse(encoded, manifest.InfoHash));
         }
 
         /// <summary>Selects one block of the content.</summary>

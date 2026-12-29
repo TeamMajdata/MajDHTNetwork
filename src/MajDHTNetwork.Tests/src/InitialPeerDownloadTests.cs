@@ -7,6 +7,7 @@ using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using MajDHTNetwork.Node;
 using MajDHTNetwork.Protocol;
 using Xunit;
 using static MajDHTNetwork.Tests.TestSupport;
@@ -196,6 +197,99 @@ namespace MajDHTNetwork.Tests
             }
             await Task.Delay(500, token);
             Assert.Equal(1, peer.Received(Operation.Hello));
+            Assert.Empty(SavedEndpoints(await download.ExportStateAsync(token), manifest));
+        }
+
+        /// <summary>
+        /// A new node that knows nobody completes an interrupted download with nothing but its state, which keeps the endpoint
+        /// of the peer while that is gone.
+        /// </summary>
+        /// <param name="transport">The only transport of the nodes.</param>
+        /// <returns>Completion after the resumed download.</returns>
+        [Theory]
+        [InlineData(DHTTransport.Tcp)]
+        [InlineData(DHTTransport.Udp)]
+        public async Task SavedEndpointsAreEnoughToResume(DHTTransport transport)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = deadline.Token;
+            var content = Crypto.Random(BlockSize * 4);
+            var store = new GatedStore();
+            await using var seed = CreateNode(SmallBlocks(transport), store);
+            await seed.StartAsync(token);
+            var manifest = await seed.PublishAsync(new MemoryStream(content), token);
+            store.Lose(Describe(content, BlockSize).Tree.LeafId(2));
+            var expected = new[] { DHTEndpoint.Observed(transport, Endpoint(seed)) };
+            using var destination = new MemoryStream();
+            byte[] state;
+            await using (var first = CreateNode(SmallBlocks(transport)))
+            {
+                await first.StartAsync(token);
+                await using var download = first.StartDownload(manifest.InfoHash, destination, initialPeers: new[] { Endpoint(seed) });
+                await WaitForBlocksAsync(download, 3, token);
+                state = await download.ExportStateAsync(token);
+            }
+            Assert.Equal(expected, SavedEndpoints(state, manifest));
+            await seed.PublishAsync(new MemoryStream(content), token);
+            destination.Position = 0;
+            await using var second = CreateNode(SmallBlocks(transport));
+            await second.StartAsync(token);
+            await using var resumed = second.StartDownload(manifest.InfoHash, destination, state);
+            await resumed.Completion;
+            Assert.True(BytesEqual(content, destination.ToArray()));
+            Assert.Equal(expected, SavedEndpoints(await resumed.ExportStateAsync(token), manifest));
+        }
+
+        /// <summary>Exporting the state again before any peer answered loses none of the saved endpoints.</summary>
+        /// <returns>Completion after the second export.</returns>
+        [Fact]
+        public async Task SavedEndpointsSurviveSilence()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var token = deadline.Token;
+            var (manifest, tree) = Describe(Crypto.Random(BlockSize * 4), BlockSize);
+            var closed = ClosedEndpoint();
+            var endpoints = new[] { DHTEndpoint.Observed(DHTTransport.Tcp, closed), DHTEndpoint.Observed(DHTTransport.Udp, closed) };
+            var state = DownloadState.Encode(manifest, new Bitfield(manifest.BlockCount), tree, endpoints);
+            await using var client = CreateNode(SmallBlocks(DHTTransport.Tcp));
+            await client.StartAsync(token);
+            await using var download = client.StartDownload(manifest.InfoHash, new MemoryStream(), state);
+            while (download.Manifest == null)
+            {
+                await Task.Delay(10, token);
+            }
+            await Task.Delay(200, token);
+            Assert.Equal(endpoints, SavedEndpoints(await download.ExportStateAsync(token), manifest));
+        }
+
+        /// <summary>An endpoint that both the caller and the state name is contacted once.</summary>
+        /// <returns>Completion after the peer had time for further contacts.</returns>
+        [Fact]
+        public async Task EndpointsNamedTwiceAreContactedOnce()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var token = deadline.Token;
+            var (manifest, tree) = Describe(Crypto.Random(BlockSize * 4), BlockSize);
+            await using var peer = new ScriptedPeer(IPAddress.Loopback);
+            peer.Script((packet, source) =>
+            {
+                using var response = new Wire();
+                if (packet.Kind == (byte)Operation.Have)
+                {
+                    HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), SwarmChanges.None);
+                }
+                return (ResponseStatus.Success, response.ToArray());
+            });
+            var saved = new[] { DHTEndpoint.Observed(DHTTransport.Tcp, peer.Endpoint) };
+            var state = DownloadState.Encode(manifest, new Bitfield(manifest.BlockCount), tree, saved);
+            await using var client = CreateNode(SmallBlocks(DHTTransport.Tcp));
+            await client.StartAsync(token);
+            await using var download = client.StartDownload(manifest.InfoHash, new MemoryStream(), state, new[] { peer.Endpoint, peer.Endpoint });
+            while (peer.Received(Operation.Have) < 2)
+            {
+                await Task.Delay(10, token);
+            }
+            Assert.Equal(1, peer.Received(Operation.Hello));
         }
 
         /// <summary>A node is asked at the named endpoint even if a lookup returns it at an outdated one.</summary>
@@ -285,6 +379,28 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<ArgumentException>(() => client.StartDownload(NodeHash(), new MemoryStream(), initialPeers: many));
             await using var download = client.StartDownload(NodeHash(), new MemoryStream(), initialPeers: many[1..]);
             await Assert.ThrowsAnyAsync<IOException>(() => download.Completion);
+        }
+
+        /// <summary>Reads the endpoints in the state of a download.</summary>
+        /// <param name="state">The encoded state.</param>
+        /// <param name="manifest">The manifest of the content.</param>
+        /// <returns>The endpoints in their order.</returns>
+        private static IReadOnlyList<DHTEndpoint> SavedEndpoints(byte[] state, DHTManifest manifest)
+        {
+            return DownloadState.Parse(state, manifest.InfoHash).Endpoints;
+        }
+
+        /// <summary>Waits until a download wrote some blocks.</summary>
+        /// <param name="download">The download.</param>
+        /// <param name="count">The number of blocks.</param>
+        /// <param name="token">The test deadline.</param>
+        /// <returns>Completion once the blocks are written.</returns>
+        private static async Task WaitForBlocksAsync(DHTDownload download, int count, CancellationToken token)
+        {
+            while (download.CompletedBlocks < count)
+            {
+                await Task.Delay(10, token);
+            }
         }
 
         /// <summary>Creates a node that knows nobody and never learns of anybody through the DHT.</summary>

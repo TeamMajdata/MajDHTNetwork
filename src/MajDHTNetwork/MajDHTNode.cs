@@ -552,7 +552,8 @@ namespace MajDHTNetwork
         /// <param name="initialPeers">
         /// Up to sixteen endpoints of nodes that may serve the content, or null. The download contacts them while it looks for the
         /// swarm in the DHT, and again from time to time as long as they do not take part. One that answers is enough, even if
-        /// this node knows no other node, because the peers of a swarm introduce each other.
+        /// this node knows no other node, because the peers of a swarm introduce each other. A state supplies further endpoints,
+        /// those of the peers that answered the interrupted download.
         /// </param>
         /// <returns>The running download, which the caller disposes.</returns>
         /// <exception cref="ArgumentException">
