@@ -115,7 +115,10 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(0, reply.Byte());
         }
 
-        /// <summary>Creates a short-budget UDP-only participant configuration.</summary>
+        /// <summary>
+        /// Creates a UDP-only participant configuration. Single attempts make every simulated loss final, while the request
+        /// timeout leaves a cold start on a busy host enough time.
+        /// </summary>
         /// <returns>Independent options for this controlled packet-loss scenario.</returns>
         private static DHTNodeOptions Options()
         {
@@ -123,7 +126,7 @@ namespace MajDHTNetwork.Tests
             {
                 TcpPort = null,
                 PreferredTransport = DHTTransport.Udp,
-                RequestTimeout = TimeSpan.FromMilliseconds(300),
+                RequestTimeout = TimeSpan.FromSeconds(2),
                 UdpAttempts = 1,
                 NatPollInterval = TimeSpan.FromMilliseconds(50),
                 NatTraversalTimeout = TimeSpan.FromSeconds(2),

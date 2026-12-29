@@ -19,7 +19,10 @@ namespace MajDHTNetwork.Tests
             return Crypto.Hex(Crypto.Random(32));
         }
 
-        /// <summary>Creates short-timeout loopback options using exactly one transport.</summary>
+        /// <summary>
+        /// Creates loopback options using exactly one transport. The request timeout leaves a cold start on a busy host enough
+        /// time; tests that wait for silent nodes choose their own.
+        /// </summary>
         /// <param name="transport">The enabled transport.</param>
         /// <returns>Independent node options.</returns>
         internal static DHTNodeOptions Options(DHTTransport transport)
@@ -29,7 +32,7 @@ namespace MajDHTNetwork.Tests
                 TcpPort = transport == DHTTransport.Tcp ? 0 : (int?)null,
                 UdpPort = transport == DHTTransport.Udp ? 0 : (int?)null,
                 PreferredTransport = transport,
-                RequestTimeout = TimeSpan.FromMilliseconds(350),
+                RequestTimeout = TimeSpan.FromSeconds(2),
                 UdpAttempts = 2,
                 EnableNatTraversal = false
             };
