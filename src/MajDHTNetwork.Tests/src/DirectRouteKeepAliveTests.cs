@@ -23,6 +23,11 @@ namespace MajDHTNetwork.Tests
     {
         /// <summary>The keepalive interval of the fast scenarios.</summary>
         private static readonly TimeSpan s_keepAlive = TimeSpan.FromMilliseconds(300);
+        /// <summary>
+        /// The keepalive interval of the busy scenario. A route counts as idle after half of it, which is far longer than the
+        /// late timers of an idle virtual machine stretch the pauses between two requests.
+        /// </summary>
+        private static readonly TimeSpan s_busyKeepAlive = TimeSpan.FromSeconds(1);
         /// <summary>The idle time after which a simulated NAT flow stops admitting inbound datagrams.</summary>
         private static readonly TimeSpan s_flowTimeout = TimeSpan.FromSeconds(1);
 
@@ -36,7 +41,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var pair = await PunchedPair.StartAsync(transport, token);
+            await using var pair = await PunchedPair.StartAsync(transport, s_keepAlive, token);
             var leftBefore = SentOver(pair.Left, pair.Right.NodeId, transport);
             var rightBefore = SentOver(pair.Right, pair.Left.NodeId, transport);
             await Task.Delay(TimeSpan.FromMilliseconds(1500), token);
@@ -59,12 +64,12 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var pair = await PunchedPair.StartAsync(transport, token);
+            await using var pair = await PunchedPair.StartAsync(transport, s_busyKeepAlive, token);
             await pair.Left.ReadBlockAsync(pair.RightManifest, pair.HiddenRight, 0, cancellationToken: token);
             var before = SentOver(pair.Left, pair.Right.NodeId, transport);
             var reads = 0;
             var watch = Stopwatch.StartNew();
-            while (watch.Elapsed < TimeSpan.FromMilliseconds(1500))
+            while (watch.Elapsed < s_busyKeepAlive * 3)
             {
                 await pair.Left.ReadBlockAsync(pair.RightManifest, pair.HiddenRight, 0, cancellationToken: token);
                 reads++;
@@ -84,7 +89,7 @@ namespace MajDHTNetwork.Tests
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var token = deadline.Token;
-            await using var pair = await PunchedPair.StartAsync(transport, token);
+            await using var pair = await PunchedPair.StartAsync(transport, s_keepAlive, token);
             Assert.True(pair.Left.HasDirectRoute(pair.Right.NodeId, transport));
             await pair.Right.StopAsync();
             var watch = Stopwatch.StartNew();
@@ -232,13 +237,14 @@ namespace MajDHTNetwork.Tests
 
             /// <summary>Starts three nodes, punches from the left node to the right one and stops the Traversal node.</summary>
             /// <param name="transport">The only transport enabled on every node.</param>
+            /// <param name="keepAlive">The keepalive interval of the punched route.</param>
             /// <param name="token">The test deadline.</param>
             /// <returns>The pair with its punched route.</returns>
-            internal static async Task<PunchedPair> StartAsync(DHTTransport transport, CancellationToken token)
+            internal static async Task<PunchedPair> StartAsync(DHTTransport transport, TimeSpan keepAlive, CancellationToken token)
             {
-                var traversal = new MajDHTNode(Options("127.0.0.1", transport, s_keepAlive));
-                var left = new MajDHTNode(Options("127.0.0.1", transport, s_keepAlive));
-                var right = new MajDHTNode(Options("127.0.0.1", transport, s_keepAlive));
+                var traversal = new MajDHTNode(Options("127.0.0.1", transport, keepAlive));
+                var left = new MajDHTNode(Options("127.0.0.1", transport, keepAlive));
+                var right = new MajDHTNode(Options("127.0.0.1", transport, keepAlive));
                 await Task.WhenAll(traversal.StartAsync(token), left.StartAsync(token), right.StartAsync(token));
                 var rightBytes = Crypto.Random(3001);
                 using var source = new MemoryStream(rightBytes);
