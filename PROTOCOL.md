@@ -446,8 +446,9 @@ request timeout after it was sent.
 
 After an orderly close, the system of the side that closed first keeps the pair of
 endpoints busy for up to some minutes (`TIME_WAIT`). Since connections start at the
-listening port, as described below, that side could not connect to the peer again
-meanwhile. The reference node therefore resets a connection instead, unless the peer
+listening port, as described below, some systems, such as macOS, refuse to connect
+that side to the peer again meanwhile; Linux reuses the pair if the connection had TCP
+timestamps. The reference node therefore resets a connection instead, unless the peer
 may still be waiting for a response: when a request stayed unanswered, when the peer
 answered everything sent before, or when the last frame is older than the request
 timeout. Treat a reset like any other end of the connection.

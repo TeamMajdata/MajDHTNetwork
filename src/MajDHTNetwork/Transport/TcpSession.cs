@@ -397,7 +397,7 @@ namespace MajDHTNetwork.Transport
         /// <summary>
         /// Closes the socket, and resets the connection unless the peer may still be waiting for something this side sent. The
         /// system keeps the endpoints of a connection that this side ended in an orderly way busy for up to some minutes. Since
-        /// every connection starts at the listening port, this node could not connect to the peer again during that time.
+        /// every connection starts at the listening port, some systems refuse to connect to the peer again during that time.
         /// </summary>
         private void CloseSocket()
         {
