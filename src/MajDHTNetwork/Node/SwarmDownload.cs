@@ -44,6 +44,10 @@ namespace MajDHTNetwork.Node
         private readonly object _gate = new object();
         /// <summary>The choice of peers and blocks.</summary>
         private readonly SwarmScheduler _scheduler;
+        /// <summary>The schedule of the contacts with initial peers.</summary>
+        private readonly InitialPeers _initialPeers;
+        /// <summary>Checks whether an initial peer that answered before should be contacted again.</summary>
+        private readonly Predicate<string> _isMissing;
         /// <summary>Measures the time of the download.</summary>
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         /// <summary>Wakes the loop after a change; at most one wake-up is pending.</summary>
@@ -56,6 +60,10 @@ namespace MajDHTNetwork.Node
         private readonly List<BlockLease> _dueLeases = new List<BlockLease>();
         /// <summary>The peers the loop decided to ask, with what to ask for; used by the loop only.</summary>
         private readonly List<(SwarmPeer Peer, HaveMode Mode)> _dueQuestions = new List<(SwarmPeer Peer, HaveMode Mode)>();
+        /// <summary>The initial peers the loop decided to contact; used by the loop only.</summary>
+        private readonly List<InitialPeer> _dueContacts = new List<InitialPeer>();
+        /// <summary>The search that returned the manifest, or null if it was known before.</summary>
+        private ManifestSearch? _search;
         /// <summary>Whether the loop decided to look for further peers; used by the loop only.</summary>
         private bool _isLookupDue;
         /// <summary>The number of peers being asked for their blocks.</summary>
@@ -83,14 +91,18 @@ namespace MajDHTNetwork.Node
         /// <param name="link">The way to the swarm.</param>
         /// <param name="content">The local content that gains every verified block.</param>
         /// <param name="destination">The destination of the blocks.</param>
+        /// <param name="initialPeers">The schedule of the contacts with initial peers, in which the download started at time zero.</param>
         /// <param name="cancellationToken">The operation lifetime, already linked to the node lifetime.</param>
-        internal SwarmDownload(SwarmLink link, LocalContent content, BlockDestination destination, CancellationToken cancellationToken)
+        internal SwarmDownload(SwarmLink link, LocalContent content, BlockDestination destination, InitialPeers initialPeers,
+            CancellationToken cancellationToken)
         {
             _link = link;
             _context = link.Blocks.Context;
             _content = content;
             _destination = destination;
             _scheduler = new SwarmScheduler(destination.CopyWritten(), _context.Options, link.Blocks.PacketLossRate);
+            _initialPeers = initialPeers;
+            _isMissing = _scheduler.IsMissing;
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _token = _cancellation.Token;
         }
@@ -107,17 +119,23 @@ namespace MajDHTNetwork.Node
                 {
                     // The store most likely has everything, so looking for peers can wait until it turns out not to.
                     _lastLookup = TimeSpan.Zero;
+                    _initialPeers.Postpone(TimeSpan.Zero);
                 }
             }
         }
 
-        /// <summary>Uses the peers found while searching for the manifest, together with the answers they gave or still owe.</summary>
-        /// <param name="search">The search that returned the manifest.</param>
+        /// <summary>
+        /// Uses the peers found while searching for the manifest, together with the answers they gave or still owe, and whatever the
+        /// search is still waiting for.
+        /// </summary>
+        /// <param name="search">The search that returned the manifest and whose owner disposes it after the download.</param>
         internal void AddPeers(ManifestSearch search)
         {
             var answers = new List<(SwarmPeer Peer, Task<HaveAnswer> Answer)>();
+            _search = search;
             lock (_gate)
             {
+                _isLookingUp = !search.IsLookupTaken;
                 _lastLookup = TimeSpan.Zero;
                 foreach (var peer in search.Peers)
                 {
@@ -132,6 +150,14 @@ namespace MajDHTNetwork.Node
             foreach (var (peer, answer) in answers)
             {
                 _link.Detached.Track(AwaitAnswerAsync(peer, HaveMode.BlocksAndPeers, answer));
+            }
+            foreach (var contact in search.Contacts)
+            {
+                _link.Detached.Track(AwaitContactAsync(contact.Key, contact.Value));
+            }
+            if (!search.IsLookupTaken)
+            {
+                _link.Detached.Track(AwaitLookupAsync(search.Lookup));
             }
         }
 
@@ -173,6 +199,7 @@ namespace MajDHTNetwork.Node
         {
             _dueLeases.Clear();
             _dueQuestions.Clear();
+            _dueContacts.Clear();
             lock (_gate)
             {
                 if (_fatalFailure != null)
@@ -197,6 +224,7 @@ namespace MajDHTNetwork.Node
                 }
                 _isLookupDue = !_isLookingUp && now >= NextLookupLocked();
                 _isLookingUp |= _isLookupDue;
+                _initialPeers.TakeDue(now, SearchIntervalLocked(), _isMissing, _dueContacts);
                 var wait = NextDeadlineLocked(now) - now;
                 timer.Change(Math.Max(1, (long)Math.Ceiling(wait.TotalMilliseconds)), Timeout.Infinite);
                 return true;
@@ -291,6 +319,7 @@ namespace MajDHTNetwork.Node
             {
                 deadline = Earlier(deadline, NextLookupLocked());
             }
+            deadline = Earlier(deadline, _initialPeers.NextDue(SearchIntervalLocked(), _isMissing));
             if (now < _pausedUntil)
             {
                 return Earlier(deadline, _pausedUntil);
@@ -305,27 +334,31 @@ namespace MajDHTNetwork.Node
             return deadline;
         }
 
-        /// <summary>
-        /// Finds the time of the next lookup, which comes sooner while no remote peer is left; an introduced one that never
-        /// answered does not count.
-        /// </summary>
+        /// <summary>Finds the time of the next lookup.</summary>
         /// <returns>The time of the download.</returns>
         /// <remarks>The caller must hold the lock.</remarks>
         private TimeSpan NextLookupLocked()
         {
-            if (_lastLookup == null)
-            {
-                return TimeSpan.Zero;
-            }
+            return _lastLookup == null ? TimeSpan.Zero : _lastLookup.Value + SearchIntervalLocked();
+        }
+
+        /// <summary>
+        /// Finds the time between two lookups and between two contacts with an initial peer, which is shorter while no remote peer
+        /// is left; an introduced one that never answered does not count.
+        /// </summary>
+        /// <returns>The time between the end of one attempt and the start of the next one.</returns>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private TimeSpan SearchIntervalLocked()
+        {
             var interval = _context.Options.PeerRefreshInterval;
             foreach (var peer in _scheduler.Peers)
             {
                 if (!peer.IsLocal && !peer.IsUnproven)
                 {
-                    return _lastLookup.Value + interval;
+                    return interval;
                 }
             }
-            return _lastLookup.Value + Earlier(interval, _context.Options.HaveRefreshInterval);
+            return Earlier(interval, _context.Options.HaveRefreshInterval);
         }
 
         /// <summary>Selects the earlier of two times or the shorter of two durations.</summary>
@@ -349,9 +382,13 @@ namespace MajDHTNetwork.Node
                 var answer = _link.Swarm.AskAsync(peer.Peer, new HaveRequest(mode, _content.Manifest.InfoHash));
                 _link.Detached.Track(AwaitAnswerAsync(peer, mode, answer));
             }
+            foreach (var initial in _dueContacts)
+            {
+                _link.Detached.Track(AwaitContactAsync(initial, _link.Swarm.ContactAsync(initial)));
+            }
             if (_isLookupDue)
             {
-                _link.Detached.Track(LookUpAsync());
+                _link.Detached.Track(AwaitLookupAsync(_link.Discovery.LookupAsync(FindMode.Peers, _content.Manifest.InfoHash, _token)));
             }
         }
 
@@ -618,15 +655,16 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Looks for further peers of the swarm.</summary>
+        /// <summary>Waits for a lookup of further peers of the swarm.</summary>
+        /// <param name="lookup">The lookup.</param>
         /// <returns>Completion after the peers were added; never faults.</returns>
-        private async Task LookUpAsync()
+        private async Task AwaitLookupAsync(Task<LookupResult> lookup)
         {
             IReadOnlyList<DHTPeer> found = Array.Empty<DHTPeer>();
             Exception? failure = null;
             try
             {
-                var result = await _link.Discovery.LookupAsync(FindMode.Peers, _content.Manifest.InfoHash, _token).ConfigureAwait(false);
+                var result = await lookup.ConfigureAwait(false);
                 found = result.Peers;
             }
             catch (Exception exception)
@@ -642,6 +680,24 @@ namespace MajDHTNetwork.Node
                     _fatalFailure ??= failure;
                 }
                 foreach (var peer in found)
+                {
+                    _scheduler.Add(peer);
+                }
+                WakeLocked();
+            }
+        }
+
+        /// <summary>Waits for an initial peer to answer, and then lets it take part like a peer that a lookup returned.</summary>
+        /// <param name="initial">The endpoint of the initial peer.</param>
+        /// <param name="contact">The peer, or null if nobody answers there; never faults.</param>
+        /// <returns>Completion after the outcome was recorded; never faults.</returns>
+        private async Task AwaitContactAsync(InitialPeer initial, Task<DHTPeer?> contact)
+        {
+            var peer = await contact.ConfigureAwait(false);
+            lock (_gate)
+            {
+                _initialPeers.Record(initial, peer?.NodeId, _clock.Elapsed);
+                if (peer != null)
                 {
                     _scheduler.Add(peer);
                 }
@@ -684,6 +740,7 @@ namespace MajDHTNetwork.Node
                 _isOver = true;
             }
             _cancellation.Cancel();
+            _search?.StopLookup();
             while (true)
             {
                 lock (_gate)

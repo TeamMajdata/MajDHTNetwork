@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 
@@ -38,6 +39,30 @@ namespace MajDHTNetwork.Protocol
         public static IPEndPoint CopyEndpoint(IPEndPoint endpoint)
         {
             return new IPEndPoint(CopyAddress(endpoint.Address), endpoint.Port);
+        }
+
+        /// <summary>Checks and copies endpoints of remote nodes that an application supplied.</summary>
+        /// <param name="endpoints">The endpoints, or null for none.</param>
+        /// <param name="limit">The maximum number of endpoints.</param>
+        /// <param name="name">The name of the option or parameter that holds them.</param>
+        /// <returns>An owned copy.</returns>
+        /// <exception cref="ArgumentException">There are too many endpoints, or one has no unicast address or no port.</exception>
+        internal static List<IPEndPoint> CopyRemoteEndpoints(IEnumerable<IPEndPoint>? endpoints, int limit, string name)
+        {
+            var result = new List<IPEndPoint>();
+            foreach (var endpoint in endpoints ?? Array.Empty<IPEndPoint>())
+            {
+                if (endpoint == null || endpoint.Port < 1 || endpoint.Port > 65535 || !IsUnicast(endpoint.Address))
+                {
+                    throw new ArgumentException("Endpoints of remote nodes require a unicast address and a non-zero port.", name);
+                }
+                if (result.Count == limit)
+                {
+                    throw new ArgumentException("At most " + limit + " endpoints of remote nodes are allowed.", name);
+                }
+                result.Add(CopyEndpoint(endpoint));
+            }
+            return result;
         }
 
         /// <summary>Checks whether an address can identify one remote interface.</summary>

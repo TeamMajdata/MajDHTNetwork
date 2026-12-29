@@ -177,7 +177,7 @@ process.
 | `AnnounceAsync(string infoHash, CancellationToken)` | Announces served content again at once; returns how many nodes accepted it. |
 | `StopProviding(string infoHash)` | Stops serving and announcing content; returns whether it was served. |
 | `DownloadAsync(string infoHash, Stream, CancellationToken)` | Downloads and verifies content and returns its manifest. |
-| `StartDownload(string infoHash, Stream, byte[]? resumeState)` | Starts or resumes a download in the background and returns a `DHTDownload` with its progress and exportable state. |
+| `StartDownload(string infoHash, Stream, byte[]? resumeState, IReadOnlyList<IPEndPoint>? initialPeers)` | Starts or resumes a download in the background, optionally from known peer endpoints, and returns a `DHTDownload` with its progress and exportable state. |
 | `ReadBlockAsync(DHTManifest, DHTPeer, int index, CancellationToken)` | Reads and verifies a single block from one peer. |
 | `RegisterTraversalAsync(DHTPeer traversal, CancellationToken)` | Registers this node with another one, which then introduces peers to it, and keeps the registration alive. |
 | `TryPunchAsync(DHTPeer peer, DHTPeer traversal, DHTTransport, CancellationToken)` | Attempts a direct TCP or UDP route to a peer that is registered with the given node. |
@@ -421,6 +421,28 @@ A node downloads the same infohash only once at a time. A second attempt throws
 
 There are no upload limits besides `MaxConcurrentRequests`, and no choking or
 tit-for-tat as in BitTorrent.
+
+### Starting from known peers
+
+An application that knows where some peers listen, for example from a link that carries
+their addresses with the infohash, passes up to sixteen endpoints to `StartDownload`:
+
+```csharp
+await using var download = node.StartDownload(infoHash, file, initialPeers: new[] { new IPEndPoint(address, port) });
+var manifest = await download.Completion;
+```
+
+The node contacts them while it searches the DHT and uses whatever answers first. One
+reachable peer is enough even if this node knows no other node and has no bootstrap
+endpoints, because the peers of a swarm introduce each other. It needs neither all the
+blocks nor a known identity: the infohash authenticates the content. An endpoint must
+be a unicast IP address with a port, which both transports are tried at; resolve host
+names yourself. Endpoints that do not answer delay nothing. As long as a named peer
+does not take part, the node tries its endpoint again every `PeerRefreshInterval`, or
+every `HaveRefreshInterval` while the download has no peer at all.
+
+This does not replace the DHT, which goes on running at the same time, and a named node
+that answers enters the routing table as usual.
 
 ### Progress and resuming
 

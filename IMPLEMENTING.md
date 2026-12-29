@@ -187,6 +187,9 @@ handshake or UDP cookie already proved the source address.
    mode `BlocksAndPeers` if you go on to download the content.
    The first manifest that matches the infohash (`HaveMessage.ReadResponse` checks this)
    describes the content; the bitfields tell which peer has which block.
+   If the application knows endpoints of such peers, send `Hello` there at the same time,
+   and `Have` to whoever answers. Repeat this while they do not take part: without a DHT
+   nobody else brings a restarted peer back.
 2. Announce this node to the swarm right away, and answer `Have` and `Block` for the
    content from now on with the blocks verified so far.
 3. Request blocks with `Block` (infohash + index) from several peers at once, bounded by

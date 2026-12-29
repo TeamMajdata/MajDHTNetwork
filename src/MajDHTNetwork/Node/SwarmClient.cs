@@ -55,45 +55,73 @@ namespace MajDHTNetwork.Node
             {
                 return local.Manifest;
             }
-            var swarm = await _discovery.LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
             // This node offers no blocks, so nobody should be told about it.
             var request = new HaveRequest(HaveMode.Blocks, infoHash);
-            var search = await FindManifestAsync(request, swarm.Peers, cancellation.Token).ConfigureAwait(false);
+            var nobody = new InitialPeers(Array.Empty<InitialPeer>(), _context.Options.ContactParallelism);
+            await using var search = StartSearch(request, nobody, cancellation.Token);
+            await FindManifestAsync(search, cancellation.Token).ConfigureAwait(false);
             return search.Manifest;
         }
 
-        /// <summary>Asks several peers at once for a manifest and takes the first authentic one.</summary>
-        /// <param name="request">The question, whose infohash authenticates the manifest.</param>
-        /// <param name="peers">The peers to ask, in order.</param>
-        /// <param name="cancellationToken">Cancels waiting for an answer.</param>
-        /// <returns>The search with the manifest, if a peer returned it, and the answers given or still owed by the peers.</returns>
-        /// <exception cref="OperationCanceledException">Waiting was cancelled.</exception>
-        internal async Task<ManifestSearch> FindManifestAsync(HaveRequest request, IReadOnlyList<DHTPeer> peers, CancellationToken cancellationToken)
+        /// <summary>Starts to search a swarm for a manifest.</summary>
+        /// <param name="request">The question for the peers, whose infohash authenticates the manifest.</param>
+        /// <param name="initialPeers">The schedule of the contacts with initial peers.</param>
+        /// <param name="cancellationToken">Cancels the lookup.</param>
+        /// <returns>The search, whose lookup is running.</returns>
+        internal ManifestSearch StartSearch(HaveRequest request, InitialPeers initialPeers, CancellationToken cancellationToken)
         {
-            var search = new ManifestSearch(peers);
-            var pending = new List<Task<HaveAnswer>>();
-            var next = 0;
-            var cancelled = new TaskCompletionSource<HaveAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+            return new ManifestSearch(request, token => _discovery.LookupAsync(FindMode.Peers, request.InfoHash, token), initialPeers, cancellationToken);
+        }
+
+        /// <summary>
+        /// Contacts the initial peers and asks several peers at once for the manifest, those the lookup returns as well as those
+        /// that answered such a contact, until the first authentic one arrives or nobody is left.
+        /// </summary>
+        /// <param name="search">The search, which receives the manifest and keeps the work that is still running.</param>
+        /// <param name="cancellationToken">Cancels waiting.</param>
+        /// <returns>Completion after a peer returned the manifest or none can.</returns>
+        /// <exception cref="OperationCanceledException">Waiting was cancelled.</exception>
+        internal async Task FindManifestAsync(ManifestSearch search, CancellationToken cancellationToken)
+        {
+            var due = new List<InitialPeer>();
+            var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var registration = cancellationToken.Register(() => cancelled.TrySetCanceled(cancellationToken));
             while (search.Manifest == null)
             {
-                while (next < peers.Count && pending.Count < MaxQuestions)
+                due.Clear();
+                // Each endpoint is contacted once; the download repeats this if necessary.
+                search.InitialPeers.TakeDue(TimeSpan.Zero, TimeSpan.MaxValue, nodeId => false, due);
+                foreach (var initial in due)
                 {
-                    var peer = peers[next++];
-                    var question = AskAsync(peer, request);
-                    search.Answers[peer.NodeId] = question;
-                    pending.Add(question);
+                    search.Contacts.Add(initial, ContactAsync(initial));
                 }
+                while (search.NextPeer(MaxQuestions) is DHTPeer peer)
+                {
+                    search.AddQuestion(peer, AskAsync(peer, search.Request));
+                }
+                var pending = search.PendingWork();
                 if (pending.Count == 0)
                 {
-                    break;
+                    return;
                 }
-                var answered = await Task.WhenAny(new List<Task<HaveAnswer>>(pending) { cancelled.Task }).ConfigureAwait(false);
-                var answer = await answered.ConfigureAwait(false);
-                pending.Remove(answered);
-                search.Manifest = answer.Response?.Manifest;
+                pending.Add(cancelled.Task);
+                var completed = await Task.WhenAny(pending).ConfigureAwait(false);
+                await completed.ConfigureAwait(false);
+                search.TakeResults();
             }
-            return search;
+        }
+
+        /// <summary>
+        /// Learns who listens at an endpoint a download was told about, for as long as the node runs, because cancelling the
+        /// request would close a session that other requests share.
+        /// </summary>
+        /// <param name="initial">The endpoint.</param>
+        /// <returns>The peer at the endpoint that answered, or null when nobody did; never faults.</returns>
+        internal Task<DHTPeer?> ContactAsync(InitialPeer initial)
+        {
+            var contact = TryContactAsync(initial);
+            _detached.Track(contact);
+            return contact;
         }
 
         /// <summary>
@@ -134,6 +162,24 @@ namespace MajDHTNetwork.Node
         internal void ReportDeparture(string infoHash, string nodeId)
         {
             _recent.Depart(infoHash, nodeId);
+        }
+
+        /// <summary>Learns who listens at an endpoint a download was told about.</summary>
+        /// <param name="initial">The endpoint.</param>
+        /// <returns>The peer, or null when nobody answered.</returns>
+        private async Task<DHTPeer?> TryContactAsync(InitialPeer initial)
+        {
+            try
+            {
+                var peer = await _discovery.GreetAsync(initial, _context.Lifetime).ConfigureAwait(false);
+                _detached.Track(_discovery.RegisterInBackgroundAsync(peer));
+                return peer;
+            }
+            catch (Exception exception)
+            {
+                _context.Log(LogLevel.Debug, "An initial peer of a download did not answer: ", exception);
+                return null;
+            }
         }
 
         /// <summary>Asks one peer which blocks it serves and reports its failure as a result.</summary>

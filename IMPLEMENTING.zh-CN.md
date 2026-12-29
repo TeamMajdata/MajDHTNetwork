@@ -145,6 +145,8 @@
 1. 查找 swarm（`Find` 模式 `Peers`），同时向多个节点发送 `Have`；若随后要下载内容，则使用模式
    `BlocksAndPeers`。第一份与 infohash 相符的清单
    （由 `HaveMessage.ReadResponse` 核对）描述了内容；位图说明哪个节点拥有哪些块。
+   若应用知道这类节点的端点，则同时向那里发送 `Hello`，再向应答者发送 `Have`。只要它们没有参与下载就重复这一步：没有
+   DHT 时，没有别人能把重启过的节点带回来。
 2. 立即向 swarm 宣告自己，并从此时起用已校验的数据块应答对该内容的 `Have` 与 `Block`。
 3. 同时向多个节点发送 `Block`（infohash + 索引），总并发不超过 `MaxConcurrentBlockRequests`、每个节点
    不超过 `MaxBlockRequestsPerPeer`。优先选择拥有者最少的块（相同时随机），并从丢包率最低、在途请求与

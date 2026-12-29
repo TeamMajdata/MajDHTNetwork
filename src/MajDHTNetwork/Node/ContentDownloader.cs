@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,32 +42,29 @@ namespace MajDHTNetwork.Node
         /// <inheritdoc cref="MajDHTNode.DownloadAsync(string, Stream, CancellationToken)" />
         internal async Task<DHTManifest> DownloadAsync(string infoHash, Stream destination, CancellationToken cancellationToken)
         {
-            await using var download = Start(infoHash, destination, null, cancellationToken);
+            await using var download = Start(new DownloadRequest(infoHash, destination), cancellationToken);
             return await download.Completion.ConfigureAwait(false);
         }
 
-        /// <inheritdoc cref="MajDHTNode.StartDownload(string, Stream, byte[])" />
-        /// <param name="infoHash">The lowercase infohash.</param>
-        /// <param name="destination">The destination.</param>
-        /// <param name="resumeState">The state of an earlier download, or null.</param>
+        /// <summary>Starts a download in the background.</summary>
+        /// <param name="request">What to download.</param>
         /// <param name="cancellationToken">Cancels the download, like disposing it.</param>
-        internal DHTDownload Start(string infoHash, Stream destination, byte[]? resumeState, CancellationToken cancellationToken)
+        /// <returns>The running download, which the caller disposes.</returns>
+        /// <exception cref="InvalidOperationException">The node is not running.</exception>
+        internal DHTDownload Start(DownloadRequest request, CancellationToken cancellationToken)
         {
-            Crypto.ParseHash(infoHash);
-            BlockDestination.Check(destination, resumeState != null);
             _context.EnsureRunning();
-            var resumed = resumeState == null ? null : DownloadState.Parse(resumeState, infoHash);
             return new DHTDownload(async (download, stop) =>
             {
                 using var stopped = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stop);
                 using var cancellation = _context.OperationCancellation(stopped.Token);
                 try
                 {
-                    return await RunAsync(download, infoHash, destination, resumed, cancellation).ConfigureAwait(false);
+                    return await RunAsync(download, request, cancellation).ConfigureAwait(false);
                 }
                 finally
                 {
-                    LeaveUnlessServed(infoHash);
+                    LeaveUnlessServed(request.InfoHash);
                 }
             });
         }
@@ -83,22 +81,21 @@ namespace MajDHTNetwork.Node
 
         /// <summary>Finds the manifest and downloads the content.</summary>
         /// <param name="download">The download to report the progress to.</param>
-        /// <param name="infoHash">The validated infohash.</param>
-        /// <param name="stream">The caller-owned destination.</param>
-        /// <param name="resumed">The state of the earlier download that wrote to the destination, or null.</param>
+        /// <param name="request">What to download.</param>
         /// <param name="cancellation">The lifetime of the operation, cancelled if the download fails.</param>
         /// <returns>The manifest after all blocks were verified and written.</returns>
-        private async Task<DHTManifest> RunAsync(DHTDownload download, string infoHash, Stream stream, DownloadState? resumed,
-            CancellationTokenSource cancellation)
+        private async Task<DHTManifest> RunAsync(DHTDownload download, DownloadRequest request, CancellationTokenSource cancellation)
         {
-            var manifest = resumed?.Manifest ?? _contents.Find(infoHash)?.Manifest;
-            ManifestSearch? search = null;
+            var manifest = request.Resumed?.Manifest ?? _contents.Find(request.InfoHash)?.Manifest;
+            await using var search = manifest == null ? StartSearch(request, cancellation.Token) : null;
+            if (search != null)
+            {
+                await _swarm.Swarm.FindManifestAsync(search, cancellation.Token).ConfigureAwait(false);
+                manifest = search.Manifest;
+            }
             if (manifest == null)
             {
-                var found = await _swarm.Discovery.LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
-                var request = new HaveRequest(HaveMode.BlocksAndPeers, infoHash);
-                search = await _swarm.Swarm.FindManifestAsync(request, found.Peers, cancellation.Token).ConfigureAwait(false);
-                manifest = search.Manifest ?? throw new IOException("No peer that serves the content is currently reachable through the DHT.");
+                throw new IOException("No peer that serves the content is currently reachable.");
             }
             if (manifest.Length > _context.Options.MaxFileSize || manifest.BlockCount > _context.Options.MaxLocalLeaves)
             {
@@ -108,9 +105,9 @@ namespace MajDHTNetwork.Node
             var succeeded = false;
             try
             {
-                var destination = new BlockDestination(stream, manifest);
+                var destination = new BlockDestination(request.Destination, manifest);
                 download.Begin(content, destination);
-                await FillAsync(content, destination, resumed, search, cancellation).ConfigureAwait(false);
+                await FillAsync(content, destination, request, search, cancellation).ConfigureAwait(false);
                 succeeded = true;
             }
             finally
@@ -121,29 +118,53 @@ namespace MajDHTNetwork.Node
             return manifest;
         }
 
+        /// <summary>Starts to search the swarm for the manifest.</summary>
+        /// <param name="request">What to download.</param>
+        /// <param name="cancellationToken">Cancels the lookup of the search.</param>
+        /// <returns>The search.</returns>
+        private ManifestSearch StartSearch(DownloadRequest request, CancellationToken cancellationToken)
+        {
+            var question = new HaveRequest(HaveMode.BlocksAndPeers, request.InfoHash);
+            return _swarm.Swarm.StartSearch(question, CreateInitialPeers(request), cancellationToken);
+        }
+
+        /// <summary>Schedules the contacts with the initial peers of a download.</summary>
+        /// <param name="request">What to download.</param>
+        /// <returns>The schedule, in which every endpoint is due.</returns>
+        private InitialPeers CreateInitialPeers(DownloadRequest request)
+        {
+            var peers = new List<InitialPeer>();
+            foreach (var endpoint in request.InitialPeers)
+            {
+                peers.Add(new InitialPeer(endpoint, _context.Options.PreferredTransport));
+            }
+            return new InitialPeers(peers, _context.Options.ContactParallelism);
+        }
+
         /// <summary>
         /// Fills the destination with every block it lacks, and announces this node to the swarm meanwhile, so that others can ask
         /// it for blocks.
         /// </summary>
         /// <param name="content">The local content that gains the blocks.</param>
         /// <param name="destination">The destination.</param>
-        /// <param name="resumed">The state of the earlier download that wrote to the destination, or null.</param>
+        /// <param name="request">What to download.</param>
         /// <param name="search">The search that returned the manifest, or null if it was known before.</param>
         /// <param name="cancellation">The lifetime of the operation, cancelled if the download fails.</param>
         /// <returns>Completion after the last block was written and this node was announced.</returns>
         /// <exception cref="IOException">No peer supplied a missing block in time, or the store or destination failed.</exception>
         /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
-        private async Task FillAsync(LocalContent content, BlockDestination destination, DownloadState? resumed, ManifestSearch? search,
+        private async Task FillAsync(LocalContent content, BlockDestination destination, DownloadRequest request, ManifestSearch? search,
             CancellationTokenSource cancellation)
         {
             var announcement = _announcer.AnnounceAsync(content.Manifest.InfoHash, publication: true, cancellation.Token);
             try
             {
-                if (resumed != null)
+                if (request.Resumed != null)
                 {
-                    await RestoreAsync(content, destination, resumed, cancellation.Token).ConfigureAwait(false);
+                    await RestoreAsync(content, destination, request.Resumed, cancellation.Token).ConfigureAwait(false);
                 }
-                using var download = new SwarmDownload(_swarm, content, destination, cancellation.Token);
+                var initialPeers = search?.InitialPeers ?? CreateInitialPeers(request);
+                using var download = new SwarmDownload(_swarm, content, destination, initialPeers, cancellation.Token);
                 var held = content.CopyHeld();
                 if (held.HeldCount > 0)
                 {

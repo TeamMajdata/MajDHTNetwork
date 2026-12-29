@@ -549,15 +549,22 @@ namespace MajDHTNetwork
         /// remain open until the download ended.
         /// </param>
         /// <param name="resumeState">The state from <see cref="DHTDownload.ExportStateAsync"/>, or null for a new download.</param>
+        /// <param name="initialPeers">
+        /// Up to sixteen endpoints of nodes that may serve the content, or null. The download contacts them while it looks for the
+        /// swarm in the DHT, and again from time to time as long as they do not take part. One that answers is enough, even if
+        /// this node knows no other node, because the peers of a swarm introduce each other.
+        /// </param>
         /// <returns>The running download, which the caller disposes.</returns>
         /// <exception cref="ArgumentException">
-        /// The infohash is invalid, or the destination is not writable and seekable or, when resuming, not readable.
+        /// The infohash is invalid, the destination is not writable and seekable or, when resuming, not readable, there are too many
+        /// initial peers, or one of them has no unicast address or no port.
         /// </exception>
         /// <exception cref="InvalidOperationException">The node is not running.</exception>
         /// <exception cref="InvalidDataException">The state is damaged or belongs to other content.</exception>
-        public DHTDownload StartDownload(string infoHash, Stream destination, byte[]? resumeState = null)
+        public DHTDownload StartDownload(string infoHash, Stream destination, byte[]? resumeState = null,
+            IReadOnlyList<IPEndPoint>? initialPeers = null)
         {
-            return _downloader.Start(infoHash, destination, resumeState, CancellationToken.None);
+            return _downloader.Start(new DownloadRequest(infoHash, destination, resumeState, initialPeers), CancellationToken.None);
         }
 
         /// <summary>Downloads and authenticates one block directly or over a punched path.</summary>

@@ -23,6 +23,12 @@ namespace MajDHTNetwork
         internal static TimeSpan MaxRepublishInterval { get; } = TimeSpan.FromMinutes(45);
 
         /// <summary>
+        /// Gets how many endpoints of nodes in an unknown state one operation contacts at once: at most sixteen and at most half
+        /// of the outgoing exchange budget, which leaves room for lookups and requests.
+        /// </summary>
+        internal int ContactParallelism => Math.Max(1, Math.Min(16, MaxConcurrentRequests / 2));
+
+        /// <summary>
         /// Gets or sets the initial <see cref="IdentityWorkBits"/> of new option instances. Only test hosts change it, to avoid
         /// searching qualifying identities for every short-lived test node.
         /// </summary>
@@ -169,7 +175,7 @@ namespace MajDHTNetwork
             var copy = (DHTNodeOptions)MemberwiseClone();
             copy.Logger = Logger ?? NullLogger.Instance;
             copy.ListenAddresses = CopyListenAddresses(ListenAddresses);
-            copy.BootstrapEndpoints = CopyBootstrapEndpoints(BootstrapEndpoints);
+            copy.BootstrapEndpoints = NetworkScope.CopyRemoteEndpoints(BootstrapEndpoints, MaxBootstrapEndpoints, nameof(BootstrapEndpoints));
             return copy;
         }
 
@@ -311,32 +317,6 @@ namespace MajDHTNetwork
                     }
                 }
                 result.Add(NetworkScope.CopyAddress(address));
-            }
-            return result;
-        }
-
-        /// <summary>Validates and copies the bootstrap endpoints.</summary>
-        /// <param name="endpoints">The configured endpoints.</param>
-        /// <returns>An owned copy.</returns>
-        /// <exception cref="ArgumentException">An endpoint is invalid or there are too many endpoints.</exception>
-        private static List<IPEndPoint> CopyBootstrapEndpoints(IList<IPEndPoint>? endpoints)
-        {
-            var result = new List<IPEndPoint>();
-            if (endpoints == null)
-            {
-                return result;
-            }
-            if (endpoints.Count > MaxBootstrapEndpoints)
-            {
-                throw new ArgumentException("Configure at most sixteen bootstrap endpoints.");
-            }
-            foreach (var endpoint in endpoints)
-            {
-                if (endpoint == null || endpoint.Port < 1 || endpoint.Port > 65535 || !NetworkScope.IsUnicast(endpoint.Address))
-                {
-                    throw new ArgumentException("Bootstrap endpoints require a unicast address and a non-zero port.");
-                }
-                result.Add(NetworkScope.CopyEndpoint(endpoint));
             }
             return result;
         }

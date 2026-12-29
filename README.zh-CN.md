@@ -161,7 +161,7 @@ await downloader.DownloadAsync(manifest.InfoHash, destination, cancellationToken
 | `AnnounceAsync(string infoHash, CancellationToken)` | 立即重新宣告正在提供的内容；返回接受宣告的节点数。 |
 | `StopProviding(string infoHash)` | 停止提供和宣告某内容；返回此前是否在提供。 |
 | `DownloadAsync(string infoHash, Stream, CancellationToken)` | 下载并校验内容，返回其清单。 |
-| `StartDownload(string infoHash, Stream, byte[]? resumeState)` | 在后台开始或恢复下载，返回可查看进度、可导出状态的 `DHTDownload`。 |
+| `StartDownload(string infoHash, Stream, byte[]? resumeState, IReadOnlyList<IPEndPoint>? initialPeers)` | 在后台开始或恢复下载，可指定已知节点的端点，返回可查看进度、可导出状态的 `DHTDownload`。 |
 | `ReadBlockAsync(DHTManifest, DHTPeer, int index, CancellationToken)` | 从一个节点读取并校验单个数据块。 |
 | `RegisterTraversalAsync(DHTPeer traversal, CancellationToken)` | 向另一个节点登记，由它把其他节点引荐给本节点，并保持登记有效。 |
 | `TryPunchAsync(DHTPeer peer, DHTPeer traversal, DHTTransport, CancellationToken)` | 尝试与登记在指定节点上的对端建立 TCP 或 UDP 直连。 |
@@ -369,6 +369,24 @@ infohash，与由谁发布无关。
 同一节点同一时间只能下载一次同一个 infohash，重复下载会抛出 `InvalidOperationException`。
 
 除 `MaxConcurrentRequests` 外没有上传限制，也没有 BitTorrent 的 choking 或 tit-for-tat。
+
+### 从已知节点开始
+
+如果应用知道某些节点在哪里监听（例如链接中随 infohash 一起带有它们的地址），可以把最多十六个端点交给
+`StartDownload`：
+
+```csharp
+await using var download = node.StartDownload(infoHash, file, initialPeers: new[] { new IPEndPoint(address, port) });
+var manifest = await download.Completion;
+```
+
+节点在查找 DHT 的同时联系它们，谁先应答就先用谁。即使本节点不认识其他任何节点、也没有引导端点，只要有一个可访问
+的节点就够了，因为 swarm 中的节点会互相介绍。它不必拥有全部数据块，也不必事先知道其身份：内容由 infohash 认证。
+端点必须是单播 IP 地址加端口，两种传输都会在该端口尝试；域名请自行解析。没有应答的端点不会拖慢下载。只要给出的
+节点没有参与下载，本节点就每隔 `PeerRefreshInterval` 再次尝试其端点；下载没有任何节点时，间隔改为
+`HaveRefreshInterval`。
+
+这不会取代 DHT，后者仍同时运行；应答过的节点也会照常进入路由表。
 
 ### 进度与断点续传
 

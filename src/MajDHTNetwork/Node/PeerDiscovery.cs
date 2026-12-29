@@ -133,6 +133,35 @@ namespace MajDHTNetwork.Node
             _context.Log(LogLevel.Information, "Bootstrap authentication and neighbor discovery completed.");
         }
 
+        /// <summary>Learns who listens at an endpoint a download was told about, and admits the node to the routing table.</summary>
+        /// <param name="initial">The endpoint.</param>
+        /// <param name="cancellationToken">Cancels the exchange.</param>
+        /// <returns>The node at the endpoint that answered.</returns>
+        /// <exception cref="IOException">Neither transport answered.</exception>
+        /// <exception cref="OperationCanceledException">The exchange was cancelled.</exception>
+        internal Task<DHTPeer> GreetAsync(InitialPeer initial, CancellationToken cancellationToken)
+        {
+            return _hello.HelloAsync(initial.Endpoint, initial.First, cancellationToken);
+        }
+
+        /// <summary>
+        /// Registers this node with another one that just answered, as when joining through it, so that others can reach this node
+        /// through NAT.
+        /// </summary>
+        /// <param name="peer">The other node.</param>
+        /// <returns>Completion after the attempt; never faults.</returns>
+        internal async Task RegisterInBackgroundAsync(DHTPeer peer)
+        {
+            try
+            {
+                await _assistants.RegisterBootstrapAssistantAsync(peer, _context.Lifetime).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                _context.Log(LogLevel.Debug, "The registration with an initial peer ended: ", exception);
+            }
+        }
+
         /// <summary>Runs the initial bootstrap without failing node startup.</summary>
         /// <returns>Completion after the attempt.</returns>
         internal async Task BootstrapInBackgroundAsync()

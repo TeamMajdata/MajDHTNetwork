@@ -102,7 +102,11 @@ namespace MajDHTNetwork.Tests
             var peer = AddComplete(scheduler);
             var lease = scheduler.TryLease()!.Value;
             scheduler.Return(lease);
+            Assert.False(scheduler.IsMissing(peer.NodeId));
+            scheduler.Drop(peer);
+            Assert.True(scheduler.IsMissing(peer.NodeId));
             scheduler.Ban(peer);
+            Assert.False(scheduler.IsMissing(peer.NodeId));
             scheduler.SetBlocks(peer, Bitfield.Full(BlockCount));
             Assert.Null(scheduler.Add(peer.Peer));
             Assert.Null(scheduler.Introduce(peer.Peer, IntroducerId));

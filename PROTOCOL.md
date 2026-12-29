@@ -370,8 +370,15 @@ on the destination, punching fails and the requester uses other peers.
 A requester looks up the swarm of an infohash with Find mode 1 and sends Have to
 several of its peers at once. The first manifest that matches the infohash
 describes the content; all answers together tell which peer has which block. The
-rest is up to the requester, because every block is verified on its own. The
-reference node
+rest is up to the requester, because every block is verified on its own.
+
+A lookup is not the only way into a swarm. An application may know endpoints of nodes
+that serve the content, like the peer addresses in a magnet link of BitTorrent. The
+requester learns the contact listening there with Hello and sends it Have like any
+other peer; the infohash authenticates the answer, whoever gives it. One such node is
+enough even without a DHT, because its peer list leads to the others.
+
+The reference node
 
 - announces itself when it starts downloading and serves each block as soon as it
   verified and stored it;
@@ -381,6 +388,9 @@ reference node
   requested, and discards the slower answer instead of cancelling the request;
 - repeats Have every two seconds to peers that lack blocks, and the lookup every 30
   seconds, or after two seconds if it has no peer left;
+- contacts up to 16 endpoints named by the application while the first lookup runs, and
+  repeats this like the lookup as long as the node there does not take part, unless it
+  sent false data;
 - asks every peer in mode 1 at first and every 30 seconds, including peers that have
   every block, which it does not drop if they fail to answer this question;
 - ignores a peer that sent a false block or manifest for the rest of the download,

@@ -26,13 +26,6 @@ namespace MajDHTNetwork.Node
         private readonly HelloClient _hello;
         /// <summary>The maximum contacts in a routing snapshot: the largest possible routing table.</summary>
         private const int MaxSnapshotContacts = 4096;
-        /// <summary>The maximum saved contacts contacted at once while a snapshot is restored.</summary>
-        private const int MaxRestoreParallelism = 16;
-        /// <summary>
-        /// Gets how many saved contacts a restoration contacts at once: at most <see cref="MaxRestoreParallelism"/> and at most
-        /// half of the outgoing exchange budget, which leaves room for a background bootstrap and lookups.
-        /// </summary>
-        private int RestoreParallelism => Math.Max(1, Math.Min(MaxRestoreParallelism, _context.Options.MaxConcurrentRequests / 2));
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
@@ -82,7 +75,7 @@ namespace MajDHTNetwork.Node
                 return 0;
             }
             var restored = 0;
-            await BoundedParallel.ForEachAsync(contacts, RestoreParallelism, async contact =>
+            await BoundedParallel.ForEachAsync(contacts, _context.Options.ContactParallelism, async contact =>
             {
                 if (await RestoreContactAsync(contact, cancellation.Token).ConfigureAwait(false))
                 {

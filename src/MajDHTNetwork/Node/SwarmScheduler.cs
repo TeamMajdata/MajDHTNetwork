@@ -95,6 +95,14 @@ namespace MajDHTNetwork.Node
             return _peers.TryGetValue(nodeId, out var peer) ? peer : null;
         }
 
+        /// <summary>Checks whether a node may join the download but does not take part.</summary>
+        /// <param name="nodeId">The node identifier.</param>
+        /// <returns>Whether the node is neither a peer of the download nor banned.</returns>
+        internal bool IsMissing(string nodeId)
+        {
+            return !_peers.ContainsKey(nodeId) && !_banned.Contains(nodeId);
+        }
+
         /// <summary>Checks whether a peer that another peer named may be added.</summary>
         /// <param name="peer">The peer.</param>
         /// <returns>
