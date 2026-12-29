@@ -19,6 +19,11 @@ namespace MajDHTNetwork.Transport
         private readonly TcpSessionCache _owner;
         /// <summary>The owned accepted or actively connecting socket.</summary>
         private readonly TcpClient _client;
+        /// <summary>
+        /// The stream of the connection, set before it is ready. The client refuses to return it once the peer reset the
+        /// connection, whereas using it then fails like any other transfer.
+        /// </summary>
+        private NetworkStream? _stream;
         /// <summary>The linked connection lifetime, also enforcing an idle timeout.</summary>
         private readonly CancellationTokenSource _lifetime;
         /// <summary>The stable token, valid even after the source is disposed.</summary>
@@ -117,9 +122,10 @@ namespace MajDHTNetwork.Transport
                 }
                 _token.ThrowIfCancellationRequested();
                 _client.NoDelay = true;
+                var stream = _client.GetStream();
+                _stream = stream;
                 Touch();
                 _ready.TrySetResult(true);
-                var stream = _client.GetStream();
                 while (!_token.IsCancellationRequested)
                 {
                     var frame = await StreamFraming.ReadFrameAsync(stream, _readPrefix, _token).ConfigureAwait(false);
@@ -351,7 +357,7 @@ namespace MajDHTNetwork.Transport
                 }
                 // The peer may receive a part of the frame before the write completes.
                 var number = Interlocked.Increment(ref _sentFrames);
-                await StreamFraming.WriteFrameAsync(_client.GetStream(), _writePrefix, packet, lifetime.Token).ConfigureAwait(false);
+                await StreamFraming.WriteFrameAsync(_stream!, _writePrefix, packet, lifetime.Token).ConfigureAwait(false);
                 Touch();
                 return number;
             }

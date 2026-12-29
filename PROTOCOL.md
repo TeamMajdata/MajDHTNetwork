@@ -448,10 +448,11 @@ After an orderly close, the system of the side that closed first keeps the pair 
 endpoints busy for up to some minutes (`TIME_WAIT`). Since connections start at the
 listening port, as described below, some systems, such as macOS, refuse to connect
 that side to the peer again meanwhile; Linux reuses the pair if the connection had TCP
-timestamps. The reference node therefore resets a connection instead, unless the peer
-may still be waiting for a response: when a request stayed unanswered, when the peer
-answered everything sent before, or when the last frame is older than the request
-timeout. Treat a reset like any other end of the connection.
+timestamps. The reference node therefore resets a connection right after it ended the
+stream, unless the peer may still be waiting for a response: when a request stayed
+unanswered, when the peer answered everything sent before, or when the last frame is
+older than the request timeout. A reset alone could get lost, because it is sent only
+once. Treat it like any other end of the connection.
 
 A dual-stack node binds one IPv6-only listener and one IPv4 listener on the same
 configured port numbers. The listener and outgoing sockets of an address family

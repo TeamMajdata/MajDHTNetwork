@@ -45,7 +45,7 @@ namespace MajDHTNetwork.Transport
         /// Closes a TCP connection by resetting it, so that the system does not keep its pair of endpoints busy afterwards. The
         /// peer may lose what it has not read yet.
         /// </summary>
-        /// <param name="client">The client that owns the socket and may have been disposed already.</param>
+        /// <param name="client">The client that owns the socket and may have been disposed already; the caller disposes it.</param>
         internal static void Reset(TcpClient client)
         {
             try
@@ -54,13 +54,15 @@ namespace MajDHTNetwork.Transport
                 if (socket != null)
                 {
                     socket.LingerState = new LingerOption(true, 0);
-                    // Disposing the client instead would announce an orderly end first.
+                    // The system sends a reset only once, and a peer that missed it would wait for responses in vain. It has a
+                    // second chance to notice when the end of the stream is announced first.
+                    socket.Shutdown(SocketShutdown.Send);
                     socket.Dispose();
                 }
             }
             catch (Exception exception) when (exception is SocketException || exception is ObjectDisposedException)
             {
-                // The connection has ended already.
+                // The connection has ended already or was never established.
             }
         }
     }

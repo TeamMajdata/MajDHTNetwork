@@ -2,6 +2,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -26,7 +27,7 @@ namespace MajDHTNetwork.Tests
         /// <summary>The bit that a response adds to its request.</summary>
         private const byte ResponseBit = 0x80;
 
-        /// <summary>A peer that left one request unanswered can be reached again at once.</summary>
+        /// <summary>A peer that left one request unanswered can be reached again within moments.</summary>
         /// <param name="isBusy">Whether the peer keeps sending requests over the same connection meanwhile.</param>
         /// <returns>Completion after the second request was answered.</returns>
         [Theory]
@@ -35,7 +36,21 @@ namespace MajDHTNetwork.Tests
         public async Task SilencePreventsNoLaterConnection(bool isBusy)
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            var token = deadline.Token;
+            // The end of a busy connection may coincide with a transfer in either direction, so several pairs try it.
+            var pairs = new Task[isBusy ? 8 : 1];
+            for (var index = 0; index < pairs.Length; index++)
+            {
+                pairs[index] = ReconnectAfterSilenceAsync(isBusy, deadline.Token);
+            }
+            await Task.WhenAll(pairs);
+        }
+
+        /// <summary>Leaves one request unanswered until the requester closes the connection, and lets it send another one.</summary>
+        /// <param name="isBusy">Whether the silent peer keeps sending requests over the same connection meanwhile.</param>
+        /// <param name="token">The test deadline.</param>
+        /// <returns>Completion after the second request was answered.</returns>
+        private static async Task ReconnectAfterSilenceAsync(bool isBusy, CancellationToken token)
+        {
             var asked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             await using var server = Start(TimeSpan.FromSeconds(20), async (request, lifetime) =>
@@ -64,7 +79,20 @@ namespace MajDHTNetwork.Tests
             }
             await unanswered;
             await closed.Task.WaitAsync(token);
-            await ExchangeAsync(client, server, Answered, token);
+            var clock = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    await ExchangeAsync(client, server, Answered, token);
+                    return;
+                }
+                catch (IOException) when (clock.Elapsed < TimeSpan.FromSeconds(2))
+                {
+                    // The peer may notice the end a moment before this side has released the socket.
+                    await Task.Delay(20, token);
+                }
+            }
         }
 
         /// <summary>A peer whose idle session made room for another one can be reached again at once.</summary>
@@ -105,7 +133,7 @@ namespace MajDHTNetwork.Tests
         /// resets it, which leaves nothing behind in the system, once the request timeout is over.
         /// </summary>
         /// <param name="isOverdue">Whether the responder stops after its request timeout.</param>
-        /// <returns>Completion after the requester observed the end of the connection.</returns>
+        /// <returns>Completion after the requester observed how the connection ended.</returns>
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -129,7 +157,9 @@ namespace MajDHTNetwork.Tests
                 await stream.ReadExactlyAsync(received, token);
                 await Task.Delay(timeout * 2, token);
                 server.Stop();
-                await Assert.ThrowsAnyAsync<IOException>(() => stream.ReadAsync(prefix, token).AsTask());
+                await Task.Delay(100, token);
+                // After an orderly end, the requester could still send.
+                await Assert.ThrowsAnyAsync<IOException>(() => stream.WriteAsync(prefix, token).AsTask());
                 return;
             }
             // The response is on its way, but the requester is slow to read it.
