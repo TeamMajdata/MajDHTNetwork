@@ -85,7 +85,8 @@ and requires the DLL, XML documentation, README, protocol document and license.
 | `src/AttackSurfaceTests.cs`, `src/ScriptedPeer.cs` | Scripted malicious peers: Hello envelopes that name a recipient, hints that name another node's endpoint, copied hints, failover from an offline provider and malformed contacts. |
 | `src/SybilResistanceTests.cs` | Identity proof-of-work enforcement for senders and referrals, routing admission only after verification at the observed source, per-network routing and announcement limits, and disjoint lookups that still find a peer hidden behind Sybil referrals. |
 | `src/TestDefaults.cs` | Module initializer that disables the default identity work for short-lived test nodes; Sybil tests set `IdentityWorkBits` explicitly. |
-| `src/IdentityPuzzleTests.cs`, `src/IdentityPuzzleCollection.cs` | Exclusive check that floods of uncached identities beyond the per-second Argon2id budget are not evaluated. |
+| `src/EvaluationBudgetTests.cs` | The per-window evaluation budget at given times: its limit, the exact window end, and idle time that is not saved up. |
+| `src/IdentityPuzzleTests.cs`, `src/IdentityPuzzleCollection.cs` | Exclusive check that uncached identities beyond the per-second Argon2id budget are not evaluated until a later contact, on hosts of any speed. |
 | `src/StopProvidingTests.cs` | Local `StopProviding`, after which blocks are refused and peers are no longer named. |
 | `src/ContentFallbackTests.cs`, `src/LeafImportTests.cs` | Importing a local copy for a known manifest, publishing from persisted leaves without reading blocks, rejected imports, the configurable local leaf quota, and pull-through serving through `IDHTContentFallback`, including declining and failing fallbacks. |
 | `src/MemoryTests.cs`, `src/ContentStoreTests.cs` | Span APIs, borrowed/owned memory, owned frame views, immutable snapshots and bounded cache eviction. |

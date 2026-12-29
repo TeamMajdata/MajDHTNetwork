@@ -36,10 +36,8 @@ namespace MajDHTNetwork.Protocol
         private static readonly Queue<string> s_order = new Queue<string>();
         /// <summary>Measures the evaluation budget window.</summary>
         private static readonly Stopwatch s_clock = Stopwatch.StartNew();
-        /// <summary>The start of the current one-second budget window, in stopwatch ticks.</summary>
-        private static long s_windowStart;
-        /// <summary>The uncached evaluations performed in the current window.</summary>
-        private static int s_windowCount;
+        /// <summary>The process-wide budget of uncached evaluations.</summary>
+        private static readonly EvaluationBudget s_budget = new EvaluationBudget(EvaluationsPerSecond, TimeSpan.FromSeconds(1));
 
         /// <summary>Computes the work of a node digest without caching or rate limiting.</summary>
         /// <param name="nodeHash">The 32-byte node digest.</param>
@@ -74,18 +72,11 @@ namespace MajDHTNetwork.Protocol
                 {
                     return cached;
                 }
-                var now = s_clock.ElapsedTicks;
-                if (now - s_windowStart >= Stopwatch.Frequency)
-                {
-                    s_windowStart = now;
-                    s_windowCount = 0;
-                }
-                if (s_windowCount >= EvaluationsPerSecond)
-                {
-                    // A flood of fresh identities cannot exhaust the CPU; the identity is evaluated again on a later contact.
-                    return 0;
-                }
-                s_windowCount++;
+            }
+            if (!TryTakeEvaluation())
+            {
+                // A flood of fresh identities cannot exhaust the CPU; the identity is evaluated again on a later contact.
+                return 0;
             }
             var work = Evaluate(nodeHash);
             lock (s_gate)
@@ -101,6 +92,16 @@ namespace MajDHTNetwork.Protocol
                 }
             }
             return work;
+        }
+
+        /// <summary>Takes one uncached evaluation from the process-wide budget.</summary>
+        /// <returns>Whether the evaluation may run; false once the budget of this second is spent.</returns>
+        internal static bool TryTakeEvaluation()
+        {
+            lock (s_gate)
+            {
+                return s_budget.TryTake(s_clock.Elapsed);
+            }
         }
 
         /// <summary>Records the known work of an identity, for example one this process generated.</summary>
