@@ -218,7 +218,8 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>
         /// A Sybil node answers lookups with many unreachable referrals closer to the target than the honest holder; a single
-        /// path spends its budget on them, while a disjoint honest path still reaches the holder.
+        /// path spends its budget on them, while a disjoint honest path still reaches the holder. The Sybil node is nearer than
+        /// the honest gateway and queries run one at a time, so that its referrals always arrive first on a shared path.
         /// </summary>
         /// <param name="paths">The number of disjoint lookup paths.</param>
         /// <param name="expectFound">Whether the content must be found.</param>
@@ -237,10 +238,11 @@ namespace MajDHTNetwork.Tests
             var manifest = await holder.PublishAsync(source, cancellationToken: token);
             await holder.JoinAsync(gateway.LocalPeer, token);
             var fakes = CloserContacts(manifest.InfoHash, holder.NodeId, 16, ClosedPort());
-            await using var sybil = new ScriptedPeer(IPAddress.Parse("127.0.0.5"));
+            await using var sybil = new ScriptedPeer(IPAddress.Parse("127.0.0.5"), CloserIdentity(manifest.InfoHash, gateway.NodeId));
             sybil.Script((packet, origin) => packet.Kind == (byte)Operation.Find ? ((byte)0, FindReply(fakes)) : ((byte)0, Array.Empty<byte>()));
             var clientOptions = Options(DHTTransport.Tcp);
             clientOptions.MaxLookupQueries = 16;
+            clientOptions.LookupParallelism = 1;
             clientOptions.DisjointLookupPaths = paths;
             var table = new AllowListRoutingTable(sybil.Peer.NodeId, gateway.NodeId);
             await using var client = new MajDHTNode(clientOptions, routingTable: table);
@@ -284,18 +286,30 @@ namespace MajDHTNetwork.Tests
         /// <returns>The contacts.</returns>
         private static List<DHTPeer> CloserContacts(string target, string reference, int count, int port)
         {
-            var targetBytes = Crypto.ParseHash(target);
-            var referenceBytes = Crypto.ParseHash(reference);
             var result = new List<DHTPeer>();
             while (result.Count < count)
+            {
+                result.Add(DHTPeer.Create(CloserIdentity(target, reference), IPAddress.Parse("127.0.0.9"), port, 0));
+            }
+            return result;
+        }
+
+        /// <summary>Creates an identity whose identifier is closer to a target than a reference node.</summary>
+        /// <param name="target">The routing target.</param>
+        /// <param name="reference">The node the identity must be closer than.</param>
+        /// <returns>The identity.</returns>
+        private static DHTIdentity CloserIdentity(string target, string reference)
+        {
+            var targetBytes = Crypto.ParseHash(target);
+            var referenceBytes = Crypto.ParseHash(reference);
+            while (true)
             {
                 var identity = new DHTIdentity();
                 if (Closer(Crypto.ParseHash(identity.NodeId), referenceBytes, targetBytes))
                 {
-                    result.Add(DHTPeer.Create(identity, IPAddress.Parse("127.0.0.9"), port, 0));
+                    return identity;
                 }
             }
-            return result;
         }
 
         /// <summary>Checks whether one identifier is closer to a target than another by XOR distance.</summary>
