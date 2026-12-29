@@ -137,6 +137,76 @@ namespace MajDHTNetwork.Tests
             Assert.Equal(1, Volatile.Read(ref incomingCount));
         }
 
+        /// <summary>
+        /// Keeps the connection for a waiting request when the request ahead of it is cancelled, and sends the waiting one only
+        /// after the late response arrived, so that it cannot be mistaken for the response to the waiting request.
+        /// </summary>
+        /// <returns>Completion after the waiting request received its own response on the original connection.</returns>
+        [Fact]
+        public async Task CancelledTcpRequestKeepsTheConnectionForWaitingRequests()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = deadline.Token;
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var endpoint = (IPEndPoint)listener.LocalEndpoint;
+            var localIdentity = new DHTIdentity();
+            var remoteIdentity = new DHTIdentity();
+            var remote = DHTPeer.Create(remoteIdentity, IPAddress.Loopback, endpoint.Port, 0);
+            await using var transport = CreateTcpTransport(TimeSpan.FromSeconds(20));
+            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, transport.TcpPort, 0);
+            using var cancellation = new CancellationTokenSource();
+            var cancelled = Request(local, Operation.Ping, 1);
+            var cancelledExchange = transport.ExchangeAtAsync(DHTTransport.Tcp, endpoint, cancelled.Seal(localIdentity, remote), cancellation.Token);
+            using var connection = await listener.AcceptTcpClientAsync(token);
+
+            // Further active opens cannot succeed; the waiting request must use this accepted connection.
+            listener.Stop();
+            var stream = connection.GetStream();
+            AssertRequest(remoteIdentity, local, cancelled, await ReadTcpFrameAsync(stream, token));
+            var waiting = Request(local, Operation.Ping, 2);
+            var waitingExchange = transport.ExchangeAtAsync(DHTTransport.Tcp, endpoint, waiting.Seal(localIdentity, remote), token);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledExchange);
+
+            var next = ReadTcpFrameAsync(stream, token);
+            await Task.Delay(100, token);
+            Assert.False(next.IsCompleted, "The next request must wait for the late response.");
+            await WriteTcpFrameAsync(stream, Response(cancelled, remote).Seal(remoteIdentity, local), token);
+            AssertRequest(remoteIdentity, local, waiting, await next);
+            await WriteTcpFrameAsync(stream, Response(waiting, remote).Seal(remoteIdentity, local), token);
+            AssertResponse(localIdentity, remote, waiting, await waitingExchange);
+        }
+
+        /// <summary>Closes the connection when the peer leaves a cancelled request unanswered for the request timeout.</summary>
+        /// <returns>Completion after the peer observed the end of the connection.</returns>
+        [Fact]
+        public async Task CancelledTcpRequestWithoutResponseClosesTheConnection()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = deadline.Token;
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var endpoint = (IPEndPoint)listener.LocalEndpoint;
+            var localIdentity = new DHTIdentity();
+            var remote = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, endpoint.Port, 0);
+            await using var transport = CreateTcpTransport(TimeSpan.FromSeconds(2));
+            var local = DHTPeer.Create(localIdentity, IPAddress.Loopback, transport.TcpPort, 0);
+            using var cancellation = new CancellationTokenSource();
+            var request = Request(local, Operation.Ping, 1);
+            var exchange = transport.ExchangeAtAsync(DHTTransport.Tcp, endpoint, request.Seal(localIdentity, remote), cancellation.Token);
+            using var connection = await listener.AcceptTcpClientAsync(token);
+            var stream = connection.GetStream();
+            await ReadTcpFrameAsync(stream, token);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange);
+
+            // The idle limit of a session is far longer than this deadline, so only the missing response can close it.
+            await Assert.ThrowsAnyAsync<IOException>(() => ReadTcpFrameAsync(stream, token).WaitAsync(TimeSpan.FromSeconds(15), token));
+        }
+
         /// <summary>Routes reversed UDP replies by request digest and discards a reply carrying an unrelated digest.</summary>
         /// <returns>Completion after two concurrent authenticated exchanges from the listener's source port.</returns>
         [Fact]
@@ -251,6 +321,20 @@ namespace MajDHTNetwork.Tests
                 MaxConcurrentRequests = 4,
                 EnableNatTraversal = false
             };
+        }
+
+        /// <summary>Creates a running TCP client that serves no requests.</summary>
+        /// <param name="requestTimeout">The time a peer has to answer.</param>
+        /// <returns>A caller-owned bound transport.</returns>
+        private static SocketTransport CreateTcpTransport(TimeSpan requestTimeout)
+        {
+            var options = ClientOptions(DHTTransport.Tcp);
+            options.RequestTimeout = requestTimeout;
+            var transport = new SocketTransport(options.Snapshot(),
+                (bytes, token) => Task.FromException<ReadOnlyMemory<byte>>(new InvalidOperationException("Unexpected incoming TCP request.")));
+            transport.Bind();
+            transport.Run();
+            return transport;
         }
 
         /// <summary>Creates a running UDP client that fails unsolicited application dispatch.</summary>

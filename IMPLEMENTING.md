@@ -196,7 +196,8 @@ handshake or UDP cookie already proved the source address.
    length, position, proof depth and root), write it to its place, store it and keep its
    proof (`MerkleTree.Add`), so it can be served to others.
 5. Once every available block is requested, request the remaining ones from a second peer
-   as well. Discard the slower answer; cancelling a request would close its TCP session.
+   as well. Discard the slower answer; after a cancelled request, its TCP session
+   has to wait for the late answer before it can carry the next one.
 6. Repeat `Have` to incomplete peers every `HaveRefreshInterval` and the lookup every
    `PeerRefreshInterval`. A peer that asks for the blocks of the same content is a
    candidate too.

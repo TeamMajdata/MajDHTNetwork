@@ -143,6 +143,8 @@ namespace MajDHTNetwork.Transport
                             if (response && _response != null && isExpectedKind)
                             {
                                 taken = _response.TrySetResult(frame);
+                                // The peer owes nothing any more, even when the exchange was cancelled just before.
+                                _response = null;
                             }
                         }
                         if (!response)
@@ -183,6 +185,10 @@ namespace MajDHTNetwork.Transport
         }
 
         /// <summary>Serializes one outgoing request while the independent reader serves incoming frames.</summary>
+        /// <remarks>
+        /// Other requests may wait for the same connection, so cancelling a request that was sent does not close it. The next
+        /// request is sent once the late response was discarded.
+        /// </remarks>
         /// <param name="packet">The encrypted request.</param>
         /// <param name="cancellationToken">The caller and exchange budget.</param>
         /// <returns>The opaque response in the pooled frame it arrived in; the caller authenticates it and releases the frame.</returns>
@@ -192,8 +198,10 @@ namespace MajDHTNetwork.Transport
         {
             Interlocked.Increment(ref _outgoing);
             var entered = false;
+            long? sentAt = null;
             var delivered = false;
             TaskCompletionSource<PooledBuffer>? response = null;
+            TaskCompletionSource<PooledBuffer>? late = null;
             try
             {
                 await _exchangeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -212,6 +220,7 @@ namespace MajDHTNetwork.Transport
                     _response = response;
                 }
                 await SendAsync(packet, cancellationToken).ConfigureAwait(false);
+                sentAt = Stopwatch.GetTimestamp();
                 // Cancelling the slot directly avoids the extra completion source and race task of a generic wait.
                 using var cancellation = cancellationToken.Register(
                     static state => ((TaskCompletionSource<PooledBuffer>)state!).TrySetCanceled(), response);
@@ -219,18 +228,32 @@ namespace MajDHTNetwork.Transport
                 delivered = true;
                 return frame;
             }
+            catch (OperationCanceledException) when (sentAt.HasValue)
+            {
+                late = ExpectLateResponse();
+                throw;
+            }
+            catch (OperationCanceledException) when (entered && response == null && Volatile.Read(ref _outgoing) > 1)
+            {
+                // Nothing was sent while the connection was being established, so the waiting requests can still use it.
+                throw;
+            }
             catch
             {
                 if (entered)
                 {
-                    // Closing prevents a delayed response from occupying a later request's slot.
+                    // The frame may be incomplete, or the connection failed.
                     Stop();
                 }
                 throw;
             }
             finally
             {
-                if (entered)
+                if (late != null)
+                {
+                    _owner.Context.Tasks.Track(DiscardLateResponseAsync(late, sentAt!.Value));
+                }
+                else if (entered)
                 {
                     lock (_responseSync)
                     {
@@ -245,6 +268,58 @@ namespace MajDHTNetwork.Transport
                     _exchangeGate.Release();
                 }
                 Interlocked.Decrement(ref _outgoing);
+            }
+        }
+
+        /// <summary>Reserves the response slot for the response that a cancelled exchange no longer waits for.</summary>
+        /// <returns>The reserved slot, or null when the response has already arrived or the connection has closed.</returns>
+        private TaskCompletionSource<PooledBuffer>? ExpectLateResponse()
+        {
+            lock (_responseSync)
+            {
+                if (IsClosed || _response == null)
+                {
+                    return null;
+                }
+                var late = new TaskCompletionSource<PooledBuffer>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _response = late;
+                return late;
+            }
+        }
+
+        /// <summary>
+        /// Holds back the next request until the response to a cancelled one was discarded, so that it cannot be mistaken for
+        /// the response to the next one, and closes the connection when the peer stays silent for the request timeout.
+        /// </summary>
+        /// <param name="late">The slot reserved for the late response.</param>
+        /// <param name="sentAt">
+        /// The timestamp at which the request was sent; the time it waited before that says nothing about the peer.
+        /// </param>
+        /// <returns>Completion after the next request may be sent or the connection was closed.</returns>
+        private async Task DiscardLateResponseAsync(TaskCompletionSource<PooledBuffer> late, long sentAt)
+        {
+            var silence = TimeSpan.FromSeconds((double)(Stopwatch.GetTimestamp() - sentAt) / Stopwatch.Frequency);
+            var remaining = _owner.Context.Options.RequestTimeout - silence;
+            try
+            {
+                using var patience = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+                using var expiry = patience.Token.Register(
+                    static state => ((TaskCompletionSource<PooledBuffer>)state!).TrySetCanceled(), late);
+                var frame = await late.Task.ConfigureAwait(false);
+                frame.Dispose();
+            }
+            catch (Exception exception) when (exception is OperationCanceledException || exception is IOException)
+            {
+                Stop();
+            }
+            finally
+            {
+                lock (_responseSync)
+                {
+                    _response = null;
+                    _expectedKind = null;
+                }
+                _exchangeGate.Release();
             }
         }
 

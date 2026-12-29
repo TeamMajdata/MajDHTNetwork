@@ -367,8 +367,11 @@ The visible response bit only selects dispatch; the node still authenticates
 the sender, operation and request ID before accepting a result. Both peers can
 send requests concurrently, including during TCP simultaneous open. Cached
 sessions are bounded by MaxConcurrentRequests and expire after an idle period
-of at least 30 seconds or four request timeouts. Request cancellation closes
-its session so a delayed response cannot satisfy the next outbound request.
+of at least 30 seconds or four request timeouts. Other requests may wait for the
+same session, so cancelling a request does not close it: the session discards the
+late response before it sends the next request, so that the response cannot
+satisfy that request. A session closes when a request stays unanswered for the
+request timeout after it was sent.
 
 A dual-stack node binds one IPv6-only listener and one IPv4 listener on the same
 configured port numbers. The listener and outgoing sockets of an address family

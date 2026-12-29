@@ -91,6 +91,89 @@ namespace MajDHTNetwork.Tests
             await context.Tasks.DrainAsync().WaitAsync(deadline.Token);
         }
 
+        /// <summary>
+        /// Abandons a connection attempt when its only request is cancelled, but continues it while another request waits.
+        /// </summary>
+        /// <returns>Completion after the waiting request was sent as the first one.</returns>
+        [Fact]
+        public async Task CancelledRequestLeavesTheConnectionAttemptToWaitingRequests()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var shutdown = new CancellationTokenSource();
+            using var listener = StartListener();
+            var context = CreateContext(4, shutdown.Token);
+            var cache = CreateCache(context);
+            var endpoint = (IPEndPoint)listener.LocalEndpoint;
+            // The attempts do not begin before RunAsync, so every request below is made while its session is connecting.
+            var abandoned = new TcpSession(cache, 1, new TcpClient(AddressFamily.InterNetwork), endpoint, false, TimeSpan.FromSeconds(5));
+            var shared = new TcpSession(cache, 2, new TcpClient(AddressFamily.InterNetwork), endpoint, false, TimeSpan.FromSeconds(5));
+            using var cancellation = new CancellationTokenSource();
+            var only = abandoned.ExchangeAsync(new byte[] { 1 }, cancellation.Token);
+            var first = shared.ExchangeAsync(new byte[] { 2 }, cancellation.Token);
+            var waiting = shared.ExchangeAsync(new byte[] { 3 }, deadline.Token);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => only);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+            Assert.True(abandoned.IsClosed);
+            Assert.False(shared.IsClosed);
+            context.Tasks.Track(shared.RunAsync());
+            using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+            var frame = new byte[5];
+            await peer.GetStream().ReadExactlyAsync(frame, deadline.Token);
+            Assert.Equal(new byte[] { 0, 0, 0, 1, 3 }, frame);
+
+            shared.Stop();
+            await Assert.ThrowsAnyAsync<IOException>(() => waiting);
+            await context.Tasks.DrainAsync().WaitAsync(deadline.Token);
+        }
+
+        /// <summary>
+        /// Gives the peer the whole request timeout from the moment a request was sent, so a request that is cancelled after
+        /// waiting longer than that for its turn does not close the connection.
+        /// </summary>
+        /// <returns>Completion after the request behind the cancelled one was sent.</returns>
+        [Fact]
+        public async Task WaitingForTheConnectionDoesNotCountAsSilenceOfThePeer()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var shutdown = new CancellationTokenSource();
+            using var listener = StartListener();
+            var options = new DHTNodeOptions { RequestTimeout = TimeSpan.FromSeconds(1) };
+            var context = new SocketTransportContext(options, NullLogger.Instance, shutdown.Token);
+            var cache = CreateCache(context);
+            var session = await ConnectAsync(cache, listener, deadline.Token);
+            using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+            var stream = peer.GetStream();
+            using var cancellation = new CancellationTokenSource();
+            var slow = session.ExchangeAsync(new byte[] { 1 }, deadline.Token);
+            var cancelled = session.ExchangeAsync(new byte[] { 2 }, cancellation.Token);
+            var last = session.ExchangeAsync(new byte[] { 3 }, deadline.Token);
+            var frame = new byte[5];
+            await stream.ReadExactlyAsync(frame, deadline.Token);
+            await Task.Delay(options.RequestTimeout + TimeSpan.FromMilliseconds(200), deadline.Token);
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 1, 11 }, deadline.Token);
+            (await slow).Dispose();
+            await stream.ReadExactlyAsync(frame, deadline.Token);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+            Assert.False(session.IsClosed);
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 1, 12 }, deadline.Token);
+
+            await stream.ReadExactlyAsync(frame, deadline.Token);
+            Assert.Equal(new byte[] { 0, 0, 0, 1, 3 }, frame);
+            await stream.WriteAsync(new byte[] { 0, 0, 0, 1, 13 }, deadline.Token);
+            using (var response = await last)
+            {
+                Assert.Equal(new byte[] { 13 }, response.Memory.ToArray());
+            }
+
+            cache.StopAll();
+            await context.Tasks.DrainAsync().WaitAsync(deadline.Token);
+        }
+
         /// <summary>Starts a loopback listener whose backlog completes connections without accepting them.</summary>
         /// <returns>The caller-disposed listener.</returns>
         private static TcpListener StartListener()
