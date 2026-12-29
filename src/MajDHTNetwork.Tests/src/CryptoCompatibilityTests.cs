@@ -131,13 +131,14 @@ namespace MajDHTNetwork.Tests
         public async Task ContactCacheReusesVerifiedContactsUntilTheyExpire()
         {
             var identity = new DHTIdentity();
+            // The expiry is rounded down to whole seconds, so a lease of one second could end at once.
             var shortLived = DHTContact.Create(identity, Array.Empty<DHTTraversalNode>(),
-                TimeSpan.FromSeconds(1));
+                TimeSpan.FromSeconds(2));
             var encoded = shortLived.Encoded.ToArray();
             var first = DHTContact.Parse(encoded);
             Assert.Same(first, DHTContact.Parse((byte[])encoded.Clone()));
             Assert.NotSame(first, new DHTContact(encoded));
-            await Task.Delay(TimeSpan.FromMilliseconds(1200), TestContext.Current.CancellationToken);
+            await Task.Delay(TimeSpan.FromMilliseconds(2200), TestContext.Current.CancellationToken);
             Assert.ThrowsAny<InvalidDataException>(() => DHTContact.Parse(encoded));
         }
 
