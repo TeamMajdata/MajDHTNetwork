@@ -94,6 +94,12 @@ namespace MajDHTNetwork
         /// </summary>
         public TimeSpan MaintenanceInterval { get; set; } = TimeSpan.FromMinutes(5);
         /// <summary>
+        /// Gets or sets how long after the last lookup in a routing distance bucket maintenance looks up a random target in it,
+        /// from one second to 24 hours, so that an idle node keeps knowing nodes at every distance. One maintenance pass
+        /// refreshes at most eight buckets.
+        /// </summary>
+        public TimeSpan BucketRefreshInterval { get; set; } = TimeSpan.FromMinutes(15);
+        /// <summary>
         /// Gets or sets how long after content was last announced maintenance announces it again, from one second to 45 minutes.
         /// Other nodes forget an announcement after an hour, and a reannouncement also reaches nodes that joined near the
         /// infohash since. Content is reannounced on the first maintenance pass after its interval, while no publication is
@@ -216,13 +222,14 @@ namespace MajDHTNetwork
             return hasInvalidStall || hasInvalidHave || hasInvalidPeers;
         }
 
-        /// <summary>Checks the maintenance and republish intervals.</summary>
+        /// <summary>Checks the maintenance, bucket refresh and republish intervals.</summary>
         /// <returns>Whether any of these times is out of range.</returns>
         private bool HasInvalidMaintenanceTimes()
         {
             var hasInvalidMaintenance = IsOutside(MaintenanceInterval, TimeSpan.FromSeconds(1), TimeSpan.FromHours(1));
             var hasInvalidRepublish = IsOutside(RepublishInterval, TimeSpan.FromSeconds(1), MaxRepublishInterval);
-            return hasInvalidMaintenance || hasInvalidRepublish;
+            var hasInvalidRefresh = IsOutside(BucketRefreshInterval, TimeSpan.FromSeconds(1), TimeSpan.FromHours(24));
+            return hasInvalidMaintenance || hasInvalidRefresh || hasInvalidRepublish;
         }
 
         /// <summary>Checks the NAT traversal, registration and keepalive times.</summary>

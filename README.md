@@ -209,6 +209,7 @@ process.
 | `RequestTimeout` | `5 s` |
 | `UdpAttempts` | `3` within one `RequestTimeout` |
 | `MaintenanceInterval` | `5 min` |
+| `BucketRefreshInterval` | `15 min` (1 s–24 h; how long a routing distance bucket may go without a lookup before maintenance refreshes it) |
 | `RepublishInterval` | `30 min` (1 s–45 min accepted) |
 | `EnableNatTraversal` | `true` (register with other nodes and punch; the node introduces others either way) |
 | `NatTraversalTimeout` | `5 s` |

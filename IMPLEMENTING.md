@@ -262,6 +262,11 @@ Traversal sessions and starts reannouncing the content that was last announced a
 publications in progress until the last announcement is 45 minutes old, well inside the
 hour for which other nodes remember it.
 
+Each pass also looks up a random identifier in up to eight distance buckets that had no
+lookup for `BucketRefreshInterval`, from the farthest bucket down to that of the k-th
+nearest known node. Without it an idle node knows its neighborhood only and starts every
+distant lookup from a few old contacts. These lookups run apart from the loop as well.
+
 ## The protocol API in detail
 
 ### `Wire`: canonical encoding

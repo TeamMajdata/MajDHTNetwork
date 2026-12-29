@@ -475,7 +475,15 @@ since, and once more five seconds after its hints changed.
 
 Maintenance renews the contact, prunes lapsed announcements, retries the configured
 bootstrap endpoints while the routing table is empty, looks up the local node ID,
-replaces lapsed Traversal sessions and reannounces local content. The implementation
-does not perform per-bucket random refresh or live-bucket eviction probing; use
-multiple independently trusted bootstrap endpoints when resilience to partitions or
-hostile peers is required.
+replaces lapsed Traversal sessions, refreshes buckets and reannounces local content.
+
+As in BEP 5, a bucket is refreshed by looking up a random identifier in it once it had
+no lookup for `BucketRefreshInterval` (default 15 minutes), or none at all yet. Only
+the node's own lookups count; requests of others do not keep a bucket fresh. The
+buckets nearer than the k nearest known nodes are left out, because the lookup of the
+local node ID covers them. One maintenance pass refreshes at most eight buckets, the
+longest neglected ones first.
+
+The implementation does not probe the contacts of a full bucket before it turns a new
+one away; use multiple independently trusted bootstrap endpoints when resilience to
+partitions or hostile peers is required.

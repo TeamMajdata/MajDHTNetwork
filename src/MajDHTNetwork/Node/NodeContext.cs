@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System;
+using System.Diagnostics;
 using System.Threading;
 using MajDHTNetwork.Protocol;
 
@@ -12,6 +13,8 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The source of the node shutdown token.</summary>
         private readonly CancellationTokenSource _lifetime = new CancellationTokenSource();
+        /// <summary>Measures the time since the node was created.</summary>
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
         /// <summary>Tracks whether this single-use node has started.</summary>
         private volatile bool _started;
         /// <summary>Tracks whether the node has stopped permanently.</summary>
@@ -26,6 +29,8 @@ namespace MajDHTNetwork.Node
         internal CancellationToken Lifetime => _lifetime.Token;
         /// <summary>Gets the node's stable public identity fingerprint.</summary>
         internal string NodeId => Identity.NodeId;
+        /// <summary>Gets the time since the node was created, which never runs backwards.</summary>
+        internal TimeSpan Uptime => _clock.Elapsed;
         /// <summary>Gets whether the node has started.</summary>
         internal bool IsStarted => _started;
         /// <summary>Gets whether the node has stopped permanently.</summary>

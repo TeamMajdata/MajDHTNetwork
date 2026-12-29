@@ -19,7 +19,7 @@ namespace MajDHTNetwork
         /// <summary>Protects the routing entries and count.</summary>
         private readonly object _gate = new object();
         /// <summary>The sparse distance buckets; empty buckets allocate no lists.</summary>
-        private readonly List<Entry>?[] _buckets = new List<Entry>?[256];
+        private readonly List<Entry>?[] _buckets = new List<Entry>?[XorDistance.BucketCount];
         /// <summary>The maximum contacts from one globally routed network in a bucket.</summary>
         private readonly int _maxPerNetworkInBucket;
         /// <summary>The maximum contacts from one globally routed network in the whole table.</summary>
@@ -72,28 +72,14 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Computes the most significant differing bit without temporary identifier arrays.</summary>
+        /// <summary>Finds the distance bucket of a node.</summary>
         /// <param name="id">The remote node digest.</param>
         /// <returns>The distance bucket, or minus one for self.</returns>
         /// <exception cref="InvalidOperationException">The table has not been initialized.</exception>
         private int Bucket(ReadOnlySpan<byte> id)
         {
             var self = _self ?? throw new InvalidOperationException("The routing table has not been initialized.");
-            for (var i = 0; i < id.Length; i++)
-            {
-                var difference = id[i] ^ self[i];
-                if (difference == 0)
-                {
-                    continue;
-                }
-                var bit = 7;
-                while ((difference & (1 << bit)) == 0)
-                {
-                    bit--;
-                }
-                return ((31 - i) * 8) + bit;
-            }
-            return -1;
+            return XorDistance.Bucket(self, id);
         }
 
         /// <summary>

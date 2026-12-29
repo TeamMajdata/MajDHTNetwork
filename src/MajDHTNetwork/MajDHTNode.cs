@@ -170,7 +170,8 @@ namespace MajDHTNetwork
             var traversal = new TraversalService(_context, hosted, _punches);
             var content = new ContentService(link, _peers, swarms, _contents, blocks);
             _dispatcher = new RequestDispatcher(link, _peers, content, traversal);
-            _maintenance = new NodeMaintenance(_context, _contact, swarms, _discovery, _reannouncer, _assistants);
+            var refresher = new BucketRefresher(_context, _peers, _discovery);
+            _maintenance = new NodeMaintenance(_context, _contact, swarms, _discovery, refresher, _reannouncer, _assistants);
         }
 
         /// <summary>

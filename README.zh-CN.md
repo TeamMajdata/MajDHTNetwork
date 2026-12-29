@@ -193,6 +193,7 @@ await downloader.DownloadAsync(manifest.InfoHash, destination, cancellationToken
 | `RequestTimeout` | `5 秒` |
 | `UdpAttempts` | `3`，合计不超过一个 `RequestTimeout` |
 | `MaintenanceInterval` | `5 分钟` |
+| `BucketRefreshInterval` | `15 分钟`（允许 1 秒–24 小时；一个路由距离桶多久没有被查找过，维护流程就刷新它） |
 | `RepublishInterval` | `30 分钟`（允许 1 秒–45 分钟） |
 | `EnableNatTraversal` | `true`（向其他节点登记并打洞；无论是否开启都会为他人牵线） |
 | `NatTraversalTimeout` | `5 秒` |

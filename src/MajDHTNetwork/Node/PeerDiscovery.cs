@@ -35,6 +35,9 @@ namespace MajDHTNetwork.Node
         /// <summary>The queries of ended lookups that still wait for their silent nodes, whose verdict the routing table needs.</summary>
         private readonly List<LookupQuery> _stragglers = new List<LookupQuery>();
 
+        /// <summary>Gets the record of when each distance bucket last had a lookup.</summary>
+        internal BucketActivity Buckets { get; }
+
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="hello">The requests for contacts of which only an endpoint is known.</param>
@@ -53,6 +56,7 @@ namespace MajDHTNetwork.Node
             _assistants = assistants;
             _requests = requests;
             _slots = slots;
+            Buckets = new BucketActivity(context.NodeId, context.Options.BucketRefreshInterval);
         }
 
         /// <inheritdoc cref="MajDHTNode.BootstrapAsync(CancellationToken)" />
@@ -184,6 +188,10 @@ namespace MajDHTNetwork.Node
         internal async Task<LookupResult> LookupAsync(FindMode mode, string target, CancellationToken cancellationToken)
         {
             var seeds = _peers.RoutedPeers(target, _context.Options.BucketSize);
+            if (seeds.Count > 0)
+            {
+                Buckets.Record(target, _context.Uptime);
+            }
             var pathCount = Math.Max(1, Math.Min(_context.Options.DisjointLookupPaths, seeds.Count));
             var pathSeeds = new List<DHTPeer>[pathCount];
             for (var path = 0; path < pathCount; path++)
