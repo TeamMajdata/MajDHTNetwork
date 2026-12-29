@@ -53,8 +53,8 @@ namespace MajDHTNetwork.Tests
             {
                 await badClient.ConnectAsync(IPAddress.Loopback, contact.TcpPort(), token);
                 await badClient.GetStream().WriteAsync(new byte[] { 255, 255, 255, 255 }, token);
-                var buffer = new byte[1];
-                Assert.True(await badClient.GetStream().ReadAsync(buffer, token) == 0, "Oversized TCP frame must be rejected without allocation.");
+                // The node has sent nothing that could get lost, so it resets the connection.
+                await Assert.ThrowsAnyAsync<IOException>(() => badClient.GetStream().ReadAsync(new byte[1], token).AsTask());
             }
             await using var observer = new MajDHTNode(Options(DHTTransport.Tcp));
             await observer.StartAsync(token);

@@ -54,6 +54,12 @@ namespace MajDHTNetwork.Transport
         private int _connected;
         /// <summary>The idempotent connection close marker.</summary>
         private int _closed;
+        /// <summary>The number of frames this side began to send.</summary>
+        private long _sentFrames;
+        /// <summary>The number of those frames that the peer has read, because it answered the last one of them.</summary>
+        private long _confirmedFrames;
+        /// <summary>Whether the connection failed, so that nobody relies on what it still carries.</summary>
+        private volatile bool _hasFailed;
         /// <summary>Gets the unique transport-owned session identifier.</summary>
         internal long Id { get; }
         /// <summary>Gets the pinned remote endpoint, never supplied directly to a user handler.</summary>
@@ -99,7 +105,7 @@ namespace MajDHTNetwork.Transport
         /// <returns>Completion after socket closure and response-slot cleanup.</returns>
         internal async Task RunAsync()
         {
-            using var registration = _token.Register(_client.Dispose);
+            using var registration = _token.Register(CloseSocket);
             Exception failure = new IOException("The TCP session closed.");
             try
             {
@@ -219,12 +225,13 @@ namespace MajDHTNetwork.Transport
                     _expectedKind = kind.HasValue ? (byte?)(kind.Value | 0x80) : null;
                     _response = response;
                 }
-                await SendAsync(packet, cancellationToken).ConfigureAwait(false);
+                var number = await SendAsync(packet, cancellationToken).ConfigureAwait(false);
                 sentAt = Stopwatch.GetTimestamp();
                 // Cancelling the slot directly avoids the extra completion source and race task of a generic wait.
                 using var cancellation = cancellationToken.Register(
                     static state => ((TaskCompletionSource<PooledBuffer>)state!).TrySetCanceled(), response);
                 var frame = await response.Task.ConfigureAwait(false);
+                Interlocked.Exchange(ref _confirmedFrames, number);
                 delivered = true;
                 return frame;
             }
@@ -240,9 +247,13 @@ namespace MajDHTNetwork.Transport
             }
             catch
             {
-                if (entered)
+                if (response != null)
                 {
                     // The frame may be incomplete, or the connection failed.
+                    Abort();
+                }
+                else if (entered)
+                {
                     Stop();
                 }
                 throw;
@@ -298,8 +309,7 @@ namespace MajDHTNetwork.Transport
         /// <returns>Completion after the next request may be sent or the connection was closed.</returns>
         private async Task DiscardLateResponseAsync(TaskCompletionSource<PooledBuffer> late, long sentAt)
         {
-            var silence = TimeSpan.FromSeconds((double)(Stopwatch.GetTimestamp() - sentAt) / Stopwatch.Frequency);
-            var remaining = _owner.Context.Options.RequestTimeout - silence;
+            var remaining = _owner.Context.Options.RequestTimeout - ElapsedSince(sentAt);
             try
             {
                 using var patience = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
@@ -310,7 +320,7 @@ namespace MajDHTNetwork.Transport
             }
             catch (Exception exception) when (exception is OperationCanceledException || exception is IOException)
             {
-                Stop();
+                Abort();
             }
             finally
             {
@@ -326,10 +336,10 @@ namespace MajDHTNetwork.Transport
         /// <summary>Writes a complete frame without interleaving simultaneous requests and responses.</summary>
         /// <param name="packet">The encrypted request or response.</param>
         /// <param name="cancellationToken">The frame lifetime.</param>
-        /// <returns>Completion after the frame is written.</returns>
+        /// <returns>The number of frames sent so far including this one, after it is written.</returns>
         /// <exception cref="IOException">The connection has closed or writing fails.</exception>
         /// <exception cref="OperationCanceledException">The frame or connection is cancelled.</exception>
-        internal async Task SendAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken)
+        internal async ValueTask<long> SendAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken)
         {
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _token);
             await _sendGate.WaitAsync(lifetime.Token).ConfigureAwait(false);
@@ -339,8 +349,11 @@ namespace MajDHTNetwork.Transport
                 {
                     throw new IOException("The TCP session has closed.");
                 }
+                // The peer may receive a part of the frame before the write completes.
+                var number = Interlocked.Increment(ref _sentFrames);
                 await StreamFraming.WriteFrameAsync(_client.GetStream(), _writePrefix, packet, lifetime.Token).ConfigureAwait(false);
                 Touch();
+                return number;
             }
             finally
             {
@@ -370,8 +383,39 @@ namespace MajDHTNetwork.Transport
             if (Interlocked.Exchange(ref _closed, 1) == 0)
             {
                 _lifetime.Cancel();
-                _client.Dispose();
+                CloseSocket();
             }
+        }
+
+        /// <summary>Closes a connection whose peer is silent or that can no longer carry complete frames.</summary>
+        private void Abort()
+        {
+            _hasFailed = true;
+            Stop();
+        }
+
+        /// <summary>
+        /// Closes the socket, and resets the connection unless the peer may still be waiting for something this side sent. The
+        /// system keeps the endpoints of a connection that this side ended in an orderly way busy for up to some minutes. Since
+        /// every connection starts at the listening port, this node could not connect to the peer again during that time.
+        /// </summary>
+        private void CloseSocket()
+        {
+            var hasPeerReadAll = Interlocked.Read(ref _sentFrames) == Interlocked.Read(ref _confirmedFrames);
+            var hasPeerGivenUp = ElapsedSince(LastActivity) >= _owner.Context.Options.RequestTimeout;
+            if (_hasFailed || hasPeerReadAll || hasPeerGivenUp)
+            {
+                SocketSetup.Reset(_client);
+            }
+            _client.Dispose();
+        }
+
+        /// <summary>Measures the time since a timestamp.</summary>
+        /// <param name="timestamp">The earlier monotonic timestamp.</param>
+        /// <returns>The elapsed time.</returns>
+        private static TimeSpan ElapsedSince(long timestamp)
+        {
+            return TimeSpan.FromSeconds((double)(Stopwatch.GetTimestamp() - timestamp) / Stopwatch.Frequency);
         }
     }
 }

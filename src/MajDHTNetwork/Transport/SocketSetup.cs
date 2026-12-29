@@ -1,3 +1,4 @@
+using System;
 using System.Net.Sockets;
 
 #nullable enable
@@ -38,6 +39,29 @@ namespace MajDHTNetwork.Transport
         {
             socket.ExclusiveAddressUse = false;
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        }
+
+        /// <summary>
+        /// Closes a TCP connection by resetting it, so that the system does not keep its pair of endpoints busy afterwards. The
+        /// peer may lose what it has not read yet.
+        /// </summary>
+        /// <param name="client">The client that owns the socket and may have been disposed already.</param>
+        internal static void Reset(TcpClient client)
+        {
+            try
+            {
+                var socket = client.Client;
+                if (socket != null)
+                {
+                    socket.LingerState = new LingerOption(true, 0);
+                    // Disposing the client instead would announce an orderly end first.
+                    socket.Dispose();
+                }
+            }
+            catch (Exception exception) when (exception is SocketException || exception is ObjectDisposedException)
+            {
+                // The connection has ended already.
+            }
         }
     }
 }

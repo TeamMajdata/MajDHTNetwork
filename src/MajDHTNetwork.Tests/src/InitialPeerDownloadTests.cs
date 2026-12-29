@@ -165,6 +165,26 @@ namespace MajDHTNetwork.Tests
             Assert.True(BytesEqual(content, destination.ToArray()));
         }
 
+        /// <summary>The only peer goes on serving the other blocks after a request for one block timed out over TCP.</summary>
+        /// <returns>Completion after all blocks but the held one arrived.</returns>
+        [Fact]
+        public async Task TimeoutsDoNotCutOffTheOnlyPeer()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var token = deadline.Token;
+            var content = Crypto.Random(BlockSize * 4);
+            var store = new GatedStore();
+            store.Hold(Describe(content, BlockSize).Tree.LeafId(2));
+            var options = SmallBlocks(DHTTransport.Tcp);
+            options.RequestTimeout = TimeSpan.FromMilliseconds(300);
+            await using var seed = CreateNode(SmallBlocks(DHTTransport.Tcp), store);
+            await using var client = CreateNode(options);
+            await Task.WhenAll(seed.StartAsync(token), client.StartAsync(token));
+            var manifest = await seed.PublishAsync(new MemoryStream(content), token);
+            await using var download = client.StartDownload(manifest.InfoHash, new MemoryStream(), initialPeers: new[] { Endpoint(seed) });
+            await WaitForBlocksAsync(download, 3, token);
+        }
+
         /// <summary>A node that sent a false block is not contacted again, although it was named by the caller.</summary>
         /// <returns>Completion after further contacts would have been due.</returns>
         [Fact]
