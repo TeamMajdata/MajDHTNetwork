@@ -26,7 +26,10 @@ namespace MajDHTNetwork.Tests
             await using var server = new MajDHTNode(Options(DHTTransport.Udp), identity);
             await server.StartAsync(token);
             await using var proxy = new LossyUdpProxy(new IPEndPoint(IPAddress.Loopback, server.LocalPeer.UdpPort()));
-            await using var client = new MajDHTNode(Options(DHTTransport.Udp));
+            var options = Options(DHTTransport.Udp);
+            // Both attempts share this time and the lost response uses up the first one, so a cold start must fit into the second.
+            options.RequestTimeout = TimeSpan.FromSeconds(2);
+            await using var client = new MajDHTNode(options);
             await client.StartAsync(token);
             Assert.Null(client.GetPeerStatistics(server.NodeId));
             await client.JoinAsync(DHTPeer.Create(identity, IPAddress.Loopback, 0, proxy.Port), token);
