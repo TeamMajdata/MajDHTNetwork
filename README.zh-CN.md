@@ -565,7 +565,7 @@ await using var node = new MajDHTNode(options, identity, store,
   仅刷新已知联系人时传入 null。节点不应答时调用 `ReportFailure`，并丢弃 `Closest`
   返回的过期、重复以及本节点自身的条目。默认的 `KademliaDHTRoutingTable` 维护 256 个 XOR
   距离桶，每桶最多 `BucketSize` 个联系人；联系人连续失败三次后被移除，桶满时只替换有失败记录的联系人，
-  新的观测会合并进联系人的端点；同一公网网络在每个桶中最多两个、整张表最多十个。
+  并为每桶另外保留同样数量的已验证联系人，用来填补空出的位置；新的观测会合并进联系人的端点；同一公网网络在每个桶中最多两个、整张表最多十个。
 - **`IDHTRouteSelector`** 决定如何访问目标节点。它返回按顺序排列的直连尝试（端点与传输），
   以及直连全部失败后依次经哪些 Traversal 节点打洞。`DHTRouteContext` 提供首选传输、是否启用 NAT 穿透以及丢包统计。
   同一个路径选择实现可以在多个节点间共享。

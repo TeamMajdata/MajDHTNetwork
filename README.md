@@ -701,7 +701,8 @@ await using var node = new MajDHTNode(options, identity, store,
   it calls `ReportFailure` when a node does not answer, and discards expired, duplicate
   and local peers that `Closest` returns. The default `KademliaDHTRoutingTable` keeps
   256 XOR buckets of `BucketSize` contacts. It removes a contact after three failures in
-  a row, replaces only failing contacts in a full bucket, merges new observations into a
+  a row, replaces only failing contacts in a full bucket, keeps as many further verified
+  contacts per bucket to fill places that become free, merges new observations into a
   contact's endpoints, and admits at most two contacts per globally routed network in a
   bucket and ten in the table.
 - **`IDHTRouteSelector`** decides how a destination is reached. It returns the

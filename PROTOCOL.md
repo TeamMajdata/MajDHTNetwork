@@ -448,7 +448,12 @@ lookups tolerate that they do not answer others. Responses over punched routes a
 hosted registrations never admit a contact; they refresh a known one.
 
 A contact that fails three requests in a row is removed; one answer resets the
-count. A full bucket admits a new contact only in place of one with failures. A
+count. A full bucket admits a new contact only in place of one with failures. While
+none has failed, it keeps up to k verified contacts as replacements, the oldest of
+which make room for newer ones. The most recently verified replacement takes the place
+of a contact that is removed or expires; as it may have gone offline meanwhile, its
+first failure removes it again unless it answered before. Replacements are neither
+queried nor referred to others, and the limits below apply to them too. A
 bucket admits at most two contacts and the table at most ten whose admission
 addresses share one globally routed IPv4 /24 or IPv6 /32. A higher contact
 sequence replaces the stored contact; a new observation of a known contact merges
@@ -484,6 +489,6 @@ buckets nearer than the k nearest known nodes are left out, because the lookup o
 local node ID covers them. One maintenance pass refreshes at most eight buckets, the
 longest neglected ones first.
 
-The implementation does not probe the contacts of a full bucket before it turns a new
-one away; use multiple independently trusted bootstrap endpoints when resilience to
+The implementation does not probe the contacts of a full bucket to make room for a new
+one; use multiple independently trusted bootstrap endpoints when resilience to
 partitions or hostile peers is required.

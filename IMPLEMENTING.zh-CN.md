@@ -415,7 +415,7 @@ private async Task<byte[]> RequestAsync(DHTPeer peer, DHTTransport transport, IP
 
 | 状态 | 原因 | 可复用的类型 |
 | --- | --- | --- |
-| 路由表 | 应答 `Find` 与作为查找种子；只在你自己观测到的端点上准入联系人：应答了你的那个端点，或其请求的源端点（前提是它随后应答了发往该处的 Ping）；每个桶中每个全球网络最多两个联系人，整表最多十个 | `KademliaDHTRoutingTable`、`XorDistanceComparer`、`NetworkScope` |
+| 路由表 | 应答 `Find` 与作为查找种子；只在你自己观测到的端点上准入联系人：应答了你的那个端点，或其请求的源端点（前提是它随后应答了发往该处的 Ping）；每个桶中每个全球网络最多两个联系人，整表最多十个；桶满时保留一些已验证的联系人，用来替换失效的联系人 | `KademliaDHTRoutingTable`、`XorDistanceComparer`、`NetworkScope` |
 | swarm 索引 | 应答 `Find` 模式 `Peers`；宣告一小时后失效；每个 infohash 最多 64 个节点、每个公网网络最多三个；限制 infohash 数量 | `NetworkScope.NetworkKey`、`IsDiversityLimited`、`Crypto.Shuffle` |
 | 本地内容 | 应答 `Have` 与 `Block`；提供前校验 | `DHTManifest`、`Bitfield`、`MerkleTree`、`IDHTContentStore`、`MemoryDHTContentStore` |
 | 重放缓存 | 合并重传，两分钟内拒绝内容不同的重复请求 ID | 用 `Crypto.Hash` 计算 `packet.Body` 的摘要 |

@@ -525,7 +525,7 @@ contact observed at that endpoint; for a hint, check its node ID too.
 
 | State | Why | Reusable types |
 | --- | --- | --- |
-| Routing table | `Find` answers and lookup seeds; admit a contact only at an endpoint you observed yourself, the one that answered you or the source of its request once it answered a Ping there; keep at most two contacts per global network in a bucket and ten in total | `KademliaDHTRoutingTable`, `XorDistanceComparer`, `NetworkScope` |
+| Routing table | `Find` answers and lookup seeds; admit a contact only at an endpoint you observed yourself, the one that answered you or the source of its request once it answered a Ping there; keep at most two contacts per global network in a bucket and ten in total; keep some verified contacts that found their bucket full to replace failing ones | `KademliaDHTRoutingTable`, `XorDistanceComparer`, `NetworkScope` |
 | Swarm index | Serve `Find` mode `Peers`; forget announcements after an hour; at most 64 peers per infohash, three per global network; limit the infohashes | `NetworkScope.NetworkKey`, `IsDiversityLimited`, `Crypto.Shuffle` |
 | Local content | Serve `Have` and `Block`; verify before serving | `DHTManifest`, `Bitfield`, `MerkleTree`, `IDHTContentStore`, `MemoryDHTContentStore` |
 | Replay cache | Coalesce retransmissions, reject reused request IDs with different content for two minutes | hash of `packet.Body` with `Crypto.Hash` |
