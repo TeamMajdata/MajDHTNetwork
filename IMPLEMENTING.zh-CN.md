@@ -160,6 +160,10 @@
    并且不再接受失败过的节点。
 8. 忽略发送过错误块的节点；移除拒绝过三个块或不可达的节点；`DownloadStallTimeout` 内没有收到新块时失败。
 
+撤下内容、放弃下载或关闭节点时，向最近五分钟内与你交换过 `Have` 的节点各发送一次 `Leave`。不要为它打洞，也不要
+久等。内容撤下后仍在进行的下载改用模式 `Blocks` 询问，否则对方又会开始介绍你。服务端只在给出的 infohash 下忘记
+发送方自己，并把它移出正在进行的下载。
+
 `StartDownload` 还能导出状态：清单、已写入目标流的块位图，以及认证这些块的 Merkle 节点。这是参考节点的本地
 格式，不属于协议。
 
@@ -227,6 +231,7 @@ Traversal 节点协调直连，从不承载登记者之间的流量。每个节�
 | `FindMessage` | `FindMode` + 目标摘要（`FindRequest`） | 最近节点与 swarm 节点两个 `PeerList`（`FindResponse`）；每个对等节点都带有应答方观测到的端点 |
 | `AnnounceMessage` | infohash | 空 |
 | `HaveMessage` | `HaveMode` + infohash（`HaveRequest`） | 清单 + `Bitfield` + 其他 swarm 节点的 `PeerList`（`HaveResponse`），模式 `Blocks` 时列表为空；`ReadResponse(reader, infoHash)` 仅在清单与该 infohash 相符时返回 |
+| `LeaveMessage` | 1 到 256 个 infohash | 空 |
 | `BlockMessage` | infohash + 索引（`BlockRequest`） | 原始块 + 证明（`BlockResponse`）；`ReadResponse(reader, manifest, index)` 校验后才返回 |
 | `TraversalMessage` | 先 `ReadAction`，再用 `Register` 或 `Introduce` 的读取器 | 可选的或确定的 `TraversalIntroduction` |
 | `PunchMessage` | 原始 16 字节票据 | 空 |
@@ -349,6 +354,12 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
             case Operation.Announce:
                 Index(AnnounceMessage.ReadRequest(request), DHTPeer.Observed(packet.Sender, transport, source));
                 break;
+            case Operation.Leave:
+                foreach (var infoHash in LeaveMessage.ReadRequest(request))
+                {
+                    Forget(infoHash, packet.Sender.NodeId);       // 从索引、最近接触的节点与下载中移除
+                }
+                break;
             case Operation.Have:
             {
                 var have = HaveMessage.ReadRequest(request);
@@ -447,6 +458,7 @@ private async Task<byte[]> RequestAsync(DHTPeer peer, DHTTransport transport, IP
 - 只把 `Announce` 的已认证发送方以观测到的源端点登记为 swarm 节点，一小时后忘记它，并为索引设置配额；从 `Have`
   听说来的节点绝不进入该索引或路由表；
 - 以短于一小时的间隔重复自己的宣告；
+- 收到 `Leave` 时，在给出的 infohash 下忘记已认证的发送方；拒绝该操作的节点仍然兼容，只是会继续介绍已离开的节点；
 - 只声明自己能够提供的块；Merkle 某层末尾没有配对的节点，在证明中以该节点本身作为兄弟；
 - 绝不宣告自己的端点，只在自己观测到的端点上把联系人纳入路由，以自己观测到的端点推荐对等节点，
   并限制每个全球网络的联系人数；

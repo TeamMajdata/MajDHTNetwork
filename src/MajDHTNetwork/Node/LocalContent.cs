@@ -20,8 +20,10 @@ namespace MajDHTNetwork.Node
         private Bitfield _blocks;
         /// <summary>The authentication tree.</summary>
         private MerkleTree _tree;
-        /// <summary>Receives the peers that ask for the blocks of the content while it is being downloaded, otherwise null.</summary>
-        private Action<DHTPeer>? _visitorHandler;
+        /// <summary>Learns about the peers that contact this node while it downloads the content, otherwise null.</summary>
+        private ISwarmObserver? _observer;
+        /// <summary>Whether this node stopped serving the content.</summary>
+        private volatile bool _isWithdrawn;
 
         /// <summary>Gets the manifest.</summary>
         internal DHTManifest Manifest { get; }
@@ -37,6 +39,11 @@ namespace MajDHTNetwork.Node
         /// fails; guarded by the state lock.
         /// </summary>
         internal bool IsPartial { get; set; }
+        /// <summary>
+        /// Gets whether this node stopped serving the content for good. A download of it may still be running, but no longer
+        /// takes part in the swarm.
+        /// </summary>
+        internal bool IsWithdrawn => _isWithdrawn;
 
         /// <summary>Creates content all of whose blocks are held.</summary>
         /// <param name="manifest">The manifest.</param>
@@ -124,13 +131,19 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Sets who learns about the peers that ask for the blocks of the content.</summary>
-        /// <param name="handler">The handler, or null when nobody needs to know any more.</param>
-        internal void ReportVisitors(Action<DHTPeer>? handler)
+        /// <summary>Records that this node stopped serving the content.</summary>
+        internal void Withdraw()
+        {
+            _isWithdrawn = true;
+        }
+
+        /// <summary>Sets who learns about the peers of the swarm that contact this node.</summary>
+        /// <param name="observer">The observer, or null when nobody needs to know any more.</param>
+        internal void ReportPeers(ISwarmObserver? observer)
         {
             lock (_gate)
             {
-                _visitorHandler = handler;
+                _observer = observer;
             }
         }
 
@@ -138,12 +151,24 @@ namespace MajDHTNetwork.Node
         /// <param name="peer">The peer at the endpoint observed for it.</param>
         internal void Visited(DHTPeer peer)
         {
-            Action<DHTPeer>? handler;
+            FindObserver()?.PeerVisited(peer);
+        }
+
+        /// <summary>Takes note that a peer no longer serves the content.</summary>
+        /// <param name="nodeId">The node identifier of the authenticated peer.</param>
+        internal void Left(string nodeId)
+        {
+            FindObserver()?.PeerLeft(nodeId);
+        }
+
+        /// <summary>Gets the observer, which must be called without holding the lock.</summary>
+        /// <returns>The observer, or null.</returns>
+        private ISwarmObserver? FindObserver()
+        {
             lock (_gate)
             {
-                handler = _visitorHandler;
+                return _observer;
             }
-            handler?.Invoke(peer);
         }
 
         /// <summary>Finds the storage identifier of a held block.</summary>

@@ -139,6 +139,44 @@ namespace MajDHTNetwork.Tests
             Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(mismatchedReader, manifest.InfoHash));
         }
 
+        /// <summary>Round-trips Leave requests and rejects empty, oversized and incomplete ones.</summary>
+        [Fact]
+        public void LeaveRequestsNameSeveralInfohashes()
+        {
+            var infoHashes = new List<string>();
+            while (infoHashes.Count < LeaveMessage.MaxInfoHashes)
+            {
+                infoHashes.Add(NodeHash());
+            }
+            foreach (var count in new[] { 1, infoHashes.Count })
+            {
+                using var request = new Wire();
+                LeaveMessage.WriteRequest(request, infoHashes.GetRange(0, count));
+                using var reader = new Wire(request.WrittenMemory);
+                Assert.Equal(infoHashes.GetRange(0, count), LeaveMessage.ReadRequest(reader));
+                using var shortened = new Wire(request.WrittenMemory.Slice(0, request.WrittenMemory.Length - 1));
+                Assert.ThrowsAny<InvalidDataException>(() => LeaveMessage.ReadRequest(shortened));
+                request.PutByte(0);
+                using var trailing = new Wire(request.WrittenMemory);
+                Assert.ThrowsAny<InvalidDataException>(() => LeaveMessage.ReadRequest(trailing));
+            }
+            using var body = new Wire();
+            Assert.ThrowsAny<ArgumentException>(() => LeaveMessage.WriteRequest(body, Array.Empty<string>()));
+            infoHashes.Add(NodeHash());
+            Assert.ThrowsAny<ArgumentException>(() => LeaveMessage.WriteRequest(body, infoHashes));
+            foreach (var count in new[] { -1, 0, LeaveMessage.MaxInfoHashes + 1 })
+            {
+                using var invalid = new Wire();
+                invalid.PutLong(count);
+                for (var index = 0; index < count; index++)
+                {
+                    invalid.PutDigest(infoHashes[index]);
+                }
+                using var reader = new Wire(invalid.WrittenMemory);
+                Assert.ThrowsAny<InvalidDataException>(() => LeaveMessage.ReadRequest(reader));
+            }
+        }
+
         /// <summary>Round-trips both Have modes and rejects unknown ones.</summary>
         [Fact]
         public void HaveRequestsCarryTheirMode()

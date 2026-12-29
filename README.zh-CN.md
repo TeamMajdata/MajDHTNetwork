@@ -245,7 +245,7 @@ await downloader.DownloadAsync(manifest.InfoHash, destination, cancellationToken
 | `Packet` | 一条请求或响应：`Packet(sender, requestId, kind, body)`、`Seal(identity, recipient)`、`SealHello(identity)`、`Open(identity, envelope)`、`Sender`、`RequestId`、`Kind`、`Body`、`RequestIdLength`。 |
 | `ResponseStatus` | 每个响应体的状态包装：`WriteSuccess`、`WriteRejection`、`ReadResult`（对方拒绝时抛出 `RequestRejectedException`）。 |
 | `FindMessage`、`FindMode`、`FindRequest`、`FindResponse`、`PeerList` | Find 请求与结果的编解码，对等节点列表有界且逐个独立校验，每一项都是签名联系人加上应答方观测到的端点。 |
-| `AnnounceMessage`、`HaveMessage`、`HaveMode`、`HaveRequest`、`HaveResponse`、`Bitfield` | Announce 与 Have 的编解码；`HaveMessage.ReadResponse` 核对清单与所请求的 infohash、位图与清单是否一致。 |
+| `AnnounceMessage`、`LeaveMessage`、`HaveMessage`、`HaveMode`、`HaveRequest`、`HaveResponse`、`Bitfield` | Announce、Leave 与 Have 的编解码；`HaveMessage.ReadResponse` 核对清单与所请求的 infohash、位图与清单是否一致。 |
 | `BlockMessage`、`BlockRequest`、`BlockResponse` | Block 的编解码；`BlockMessage.ReadResponse` 按请求方的清单校验块长度、位置与 Merkle 证明。 |
 | `TraversalMessage`、`TraversalAction`、`TraversalIntroduction`、`PunchMessage`、`ObservedEndpoint` | 登记、引荐与打洞的编解码，用于穿过 NAT 建立直连。 |
 | `MerkleTree` | 带域分隔的叶子与父节点哈希：`Leaf`、`AppendLeaf`、`Root`、`Count`、`LeafId`、`WriteProof`、`Proof`、`Verify`、`VerifyLocal`；`MerkleTree(DHTManifest)` 从空树开始，用 `Add` 逐块学习。 |
@@ -330,8 +330,8 @@ infohash，与由谁发布无关。
 网络中没有名称，也没有版本。需要它们的应用应自行维护名称到 infohash 的映射并认证该映射。更新文件时，发布
 新内容并分发新的 infohash；旧 infohash 仍然代表旧内容。
 
-`StopProviding(infoHash)` 使本节点停止提供和宣告某内容，其他节点会在一小时内忘记它的宣告。没有办法从整个
-网络中撤下内容：与 BitTorrent 相同，其他节点会继续保留并提供自己的副本。
+`StopProviding(infoHash)` 使本节点停止提供和宣告某内容，并在后台告知最近交换过数据块的节点；其他节点会在一小时内
+忘记它的宣告。没有办法从整个网络中撤下内容：与 BitTorrent 相同，其他节点会继续保留并提供自己的副本。
 
 ### 提供已有内容
 
@@ -611,7 +611,8 @@ UDP 在处理请求前必须先通过无状态源地址 Cookie 校验。固定 6
 
 `StartAsync` 只绑定一次监听器，其可选令牌是生命周期令牌。`StopAsync`、`DisposeAsync` 与
 `Dispose` 是幂等的，会取消出站套接字工作并排空入站处理器与维护流程。已停止的实例不能重启。
-在异步宿主中请使用异步释放。公共操作会把显式取消与节点生命周期关联起来。调用方的流以及传入
+节点停止前会先告知最近一起共享内容的节点，使它们不再把别人引向自己；这最多花费一秒，没有这样的节点时不花时间，
+取消生命周期令牌则会跳过它。在异步宿主中请使用异步释放。公共操作会把显式取消与节点生命周期关联起来。调用方的流以及传入
 的身份/存储仍归调用方所有。忽略取消令牌的自定义存储或流可能延迟关闭。
 
 下载成功意味着每个数据块都已校验并写入。失败可能留下部分输出与缓存块；请借助 `FileSystem`

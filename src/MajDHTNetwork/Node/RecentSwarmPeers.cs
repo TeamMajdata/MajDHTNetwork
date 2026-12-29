@@ -55,6 +55,22 @@ namespace MajDHTNetwork.Node
             return peers;
         }
 
+        /// <summary>Lists the peers of a swarm that may be naming this node, because they exchanged a Have message with it.</summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <returns>The peers in random order; those only reached over a punched path have no endpoints.</returns>
+        internal List<DHTPeer> Contacts(string infoHash)
+        {
+            return _index.Peers(infoHash, SwarmIndex.MaxPeersPerSwarm);
+        }
+
+        /// <summary>Stops naming a peer.</summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <param name="nodeId">The node identifier of the peer.</param>
+        internal void Remove(string infoHash, string nodeId)
+        {
+            _index.Remove(infoHash, nodeId);
+        }
+
         /// <summary>Removes lapsed peers.</summary>
         /// <remarks>The caller must hold the state lock.</remarks>
         internal void PruneLocked()

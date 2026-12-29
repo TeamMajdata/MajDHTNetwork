@@ -22,7 +22,7 @@ namespace MajDHTNetwork.Node
     /// request to a peer is never cancelled, because that would close a session that other requests share. When the download
     /// ends first, the answer is discarded.
     /// </remarks>
-    internal sealed class SwarmDownload : IDisposable
+    internal sealed class SwarmDownload : ISwarmObserver, IDisposable
     {
         /// <summary>The most peers asked at once for the blocks they have.</summary>
         private const int MaxQuestions = SwarmClient.MaxQuestions;
@@ -141,7 +141,7 @@ namespace MajDHTNetwork.Node
         /// <exception cref="OperationCanceledException">The download was cancelled.</exception>
         internal async Task RunAsync()
         {
-            _content.ReportVisitors(AddVisitor);
+            _content.ReportPeers(this);
             using var timer = new Timer(ignored => Wake(), null, Timeout.Infinite, Timeout.Infinite);
             try
             {
@@ -154,7 +154,7 @@ namespace MajDHTNetwork.Node
             }
             finally
             {
-                _content.ReportVisitors(null);
+                _content.ReportPeers(null);
                 await EndAsync().ConfigureAwait(false);
             }
         }
@@ -230,6 +230,11 @@ namespace MajDHTNetwork.Node
         {
             foreach (var peer in _scheduler.Peers)
             {
+                if (_content.IsWithdrawn)
+                {
+                    // Asking for other peers would claim that this node still takes part in the swarm.
+                    peer.NextExchange = TimeSpan.MaxValue;
+                }
                 if (isSelected(peer) && now >= peer.NextContact && CanAskLocked(peer))
                 {
                     BeginQuestionLocked(peer);
@@ -623,14 +628,27 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Adds a peer that asked this node for the blocks of the content, because it takes part in the swarm too.</summary>
-        /// <param name="peer">The peer at the endpoint observed for it.</param>
-        private void AddVisitor(DHTPeer peer)
+        /// <inheritdoc />
+        public void PeerVisited(DHTPeer peer)
         {
             lock (_gate)
             {
                 if (_scheduler.Add(peer, SwarmScheduler.MaxPeersWithVisitors) != null)
                 {
+                    WakeLocked();
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public void PeerLeft(string nodeId)
+        {
+            lock (_gate)
+            {
+                var peer = _scheduler.Find(nodeId);
+                if (peer != null)
+                {
+                    _scheduler.Drop(peer);
                     WakeLocked();
                 }
             }

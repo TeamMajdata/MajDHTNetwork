@@ -67,7 +67,7 @@ namespace MajDHTNetwork.Tests
                 "A failed authentication must zero the ciphertext region instead of leaving partial plaintext.");
             var forged = message.Seal(new DHTIdentity(), recipient);
             Assert.ThrowsAny<CryptographicException>(() => Packet.Open(remote, forged));
-            foreach (var kind in new byte[] { 0, 9, 10 })
+            foreach (var kind in new byte[] { 0, 10, 11 })
             {
                 var unassigned = new Packet(sender, Crypto.Random(16), kind, Array.Empty<byte>()).Seal(identity, recipient);
                 Assert.ThrowsAny<InvalidDataException>(() => Packet.Open(remote, unassigned));

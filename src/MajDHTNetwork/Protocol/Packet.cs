@@ -218,7 +218,7 @@ namespace MajDHTNetwork.Protocol
             var nonce = reader.Bytes(Crypto.NonceLength);
             reader.End();
             var operation = (Operation)(kind & 0x7f);
-            var isKnownOperation = operation >= Operation.Ping && operation <= Operation.Hello;
+            var isKnownOperation = operation >= Operation.Ping && operation <= Operation.Leave;
             var hasValidLengths = publicKey.Length == Crypto.AgreementKeyLength && nonce.Length == Crypto.NonceLength
                 && cipher.Length >= Crypto.TagLength;
             if (!Crypto.IsHash(recipient.Span) || !isKnownOperation || !hasValidLengths)

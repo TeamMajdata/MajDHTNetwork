@@ -89,6 +89,7 @@ and requires the DLL, XML documentation, README, protocol document and license.
 | `src/TestDefaults.cs` | Module initializer that disables the default identity work for short-lived test nodes; Sybil tests set `IdentityWorkBits` explicitly. |
 | `src/EvaluationBudgetTests.cs` | The per-window evaluation budget at given times: its limit, the exact window end, and idle time that is not saved up. |
 | `src/IdentityPuzzleTests.cs`, `src/IdentityPuzzleCollection.cs` | Exclusive check that uncached identities beyond the per-second Argon2id budget are not evaluated until a later contact, on hosts of any speed. |
+| `src/SwarmDepartureTests.cs` | Nodes that withdraw content, stop a download or stop altogether and are no longer named; that nobody can speak for others, and that stopping never waits long. |
 | `src/StopProvidingTests.cs` | Local `StopProviding`, after which blocks are refused and peers are no longer named. |
 | `src/ContentFallbackTests.cs`, `src/LeafImportTests.cs` | Importing a local copy for a known manifest, publishing from persisted leaves without reading blocks, rejected imports, the configurable local leaf quota, and pull-through serving through `IDHTContentFallback`, including declining and failing fallbacks. |
 | `src/MemoryTests.cs`, `src/ContentStoreTests.cs` | Span APIs, borrowed/owned memory, owned frame views, immutable snapshots and bounded cache eviction. |

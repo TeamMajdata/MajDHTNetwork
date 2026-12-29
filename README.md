@@ -263,7 +263,7 @@ its constructor, and how to build an independent node step by step.
 | `Packet` | One request or response: `Packet(sender, requestId, kind, body)`, `Seal(identity, recipient)`, `SealHello(identity)`, `Open(identity, envelope)`, `Sender`, `RequestId`, `Kind`, `Body`, `RequestIdLength`. |
 | `ResponseStatus` | The status wrapper of every response body: `WriteSuccess`, `WriteRejection`, `ReadResult`, which throws `RequestRejectedException` for a rejection. |
 | `FindMessage`, `FindMode`, `FindRequest`, `FindResponse`, `PeerList` | Find request and result codecs with bounded, independently verified peer lists: each entry is a signed contact with the responder's observed endpoints. |
-| `AnnounceMessage`, `HaveMessage`, `HaveMode`, `HaveRequest`, `HaveResponse`, `Bitfield` | Announce and Have codecs; `HaveMessage.ReadResponse` checks the manifest against the requested infohash and the bitfield against the manifest. |
+| `AnnounceMessage`, `LeaveMessage`, `HaveMessage`, `HaveMode`, `HaveRequest`, `HaveResponse`, `Bitfield` | Announce, Leave and Have codecs; `HaveMessage.ReadResponse` checks the manifest against the requested infohash and the bitfield against the manifest. |
 | `BlockMessage`, `BlockRequest`, `BlockResponse` | Block codec; `BlockMessage.ReadResponse` verifies block length, position and Merkle proof against the requester's manifest. |
 | `TraversalMessage`, `TraversalAction`, `TraversalIntroduction`, `PunchMessage`, `ObservedEndpoint` | Registration, introduction and punch codecs for direct connections through NAT. |
 | `MerkleTree` | Domain-separated leaf and parent hashing: `Leaf`, `AppendLeaf`, `Root`, `Count`, `LeafId`, `WriteProof`, `Proof`, `Verify`, `VerifyLocal`; `MerkleTree(DHTManifest)` starts empty and learns blocks with `Add`. |
@@ -361,8 +361,9 @@ names to infohashes itself and authenticates that mapping. To update a file, pub
 the new content and distribute its new infohash; the old infohash keeps meaning the
 old content.
 
-`StopProviding(infoHash)` stops this node from serving and announcing content. Other
-nodes forget its announcement within an hour. Nothing withdraws content from the
+`StopProviding(infoHash)` stops this node from serving and announcing content. It tells
+the peers it recently exchanged blocks with in the background; other nodes forget its
+announcement within an hour. Nothing withdraws content from the
 network: other nodes keep the copies they serve, as in BitTorrent.
 
 ### Serving existing content
@@ -771,7 +772,10 @@ allocation abuse but does not make a public endpoint immune to traffic floods.
 `StartAsync` binds listeners once. Its optional token is a lifetime token.
 `StopAsync`, `DisposeAsync` and `Dispose` are idempotent, cancel outgoing socket
 work and drain incoming handlers and maintenance. A stopped instance cannot be
-restarted. Use asynchronous disposal in an async host. Public operations link
+restarted. Before a node stops, it tells the peers it recently shared content with, so
+that they do not refer others to it; this takes at most one second and no time if there
+are none. Cancelling the lifetime token skips it. Use asynchronous disposal in an async
+host. Public operations link
 explicit cancellation to the node lifetime. Caller streams and a supplied
 identity/store remain caller-owned. A custom store or stream that ignores its
 cancellation token can delay shutdown.

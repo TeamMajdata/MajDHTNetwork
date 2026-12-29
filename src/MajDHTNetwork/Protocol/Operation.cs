@@ -20,6 +20,8 @@ namespace MajDHTNetwork.Protocol
         /// <summary>Confirms an introduced direct path.</summary>
         Punch = 7,
         /// <summary>Learns an unknown endpoint's signed contact; the request is signed but not encrypted.</summary>
-        Hello = 8
+        Hello = 8,
+        /// <summary>Tells that the sender no longer serves some infohashes.</summary>
+        Leave = 9
     }
 }

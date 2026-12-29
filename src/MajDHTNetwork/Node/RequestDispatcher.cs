@@ -124,6 +124,9 @@ namespace MajDHTNetwork.Node
                     // The answer needs no body: its envelope carries this node's signed contact.
                     request.End();
                     return;
+                case Operation.Leave:
+                    _content.DispatchLeave(packet, request);
+                    return;
                 default:
                     throw new InvalidDataException("Unsupported operation.");
             }

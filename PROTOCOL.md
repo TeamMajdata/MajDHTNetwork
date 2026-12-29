@@ -191,6 +191,7 @@ long-lived TCP session.
 | Traversal (6) | byte action, action-specific fields | see traversal |
 | Punch (7) | raw 16-byte introduction ticket | empty |
 | Hello (8) | empty | empty; response envelope supplies the contact |
+| Leave (9) | integer count (1..256), that many digests infohash | empty |
 
 Every node serves every operation.
 
@@ -235,6 +236,18 @@ at all. The responder leaves out itself, the requester and contacts that expire
 within five minutes, because a requester with a slightly faster clock would have to
 reject the whole answer. The quotas of announced peers apply, but the two sets are
 separate: Find never returns a peer that is only known from Have.
+
+**Leave** tells that the sender no longer serves some infohashes. It speaks for its
+authenticated sender only. The receiver removes the sender from the peers it returns
+for these infohashes in Find and Have answers, and from its own running downloads of
+them; infohashes under which it does not know the sender are ignored. A node sends
+Leave when it withdraws content, when a download ends without the content, and when it
+stops. The recipients are the peers it exchanged a Have with during the last five
+minutes, because they may be naming it, and only those that a direct or already punched
+path reaches. The reference node sends each message once and waits at most one second
+for the answers when it stops. Leave is a courtesy: a peer that misses it stops naming
+the sender five minutes after their last exchange. Nodes that merely hold an
+announcement are not told and forget it after an hour.
 
 **Block** returns one block with its proof. The server reauthenticates stored
 bytes before responding and rejects a block it does not have. A receiver verifies

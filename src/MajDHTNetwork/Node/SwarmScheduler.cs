@@ -87,6 +87,14 @@ namespace MajDHTNetwork.Node
             return added;
         }
 
+        /// <summary>Finds a peer of the download.</summary>
+        /// <param name="nodeId">The node identifier.</param>
+        /// <returns>The peer, or null when it does not take part or was dropped.</returns>
+        internal SwarmPeer? Find(string nodeId)
+        {
+            return _peers.TryGetValue(nodeId, out var peer) ? peer : null;
+        }
+
         /// <summary>Checks whether a peer that another peer named may be added.</summary>
         /// <param name="peer">The peer.</param>
         /// <returns>

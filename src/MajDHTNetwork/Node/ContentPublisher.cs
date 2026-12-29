@@ -20,18 +20,23 @@ namespace MajDHTNetwork.Node
         private readonly ContentAnnouncer _announcer;
         /// <summary>The caller-owned content store.</summary>
         private readonly IDHTContentStore _store;
+        /// <summary>The messages that this node left a swarm.</summary>
+        private readonly SwarmDeparture _departure;
 
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="contents">The content this node serves.</param>
         /// <param name="announcer">The announcement of served content.</param>
         /// <param name="store">The caller-owned content store.</param>
-        internal ContentPublisher(NodeContext context, LocalContentTable contents, ContentAnnouncer announcer, IDHTContentStore store)
+        /// <param name="departure">The messages that this node left a swarm.</param>
+        internal ContentPublisher(NodeContext context, LocalContentTable contents, ContentAnnouncer announcer, IDHTContentStore store,
+            SwarmDeparture departure)
         {
             _context = context;
             _contents = contents;
             _announcer = announcer;
             _store = store;
+            _departure = departure;
         }
 
         /// <inheritdoc cref="MajDHTNode.PublishAsync(Stream, CancellationToken)" />
@@ -113,6 +118,7 @@ namespace MajDHTNetwork.Node
             var removed = _contents.Remove(infoHash);
             if (removed)
             {
+                _departure.Leave(infoHash);
                 _context.Log(LogLevel.Information, "Stopped providing content.");
             }
             return removed;

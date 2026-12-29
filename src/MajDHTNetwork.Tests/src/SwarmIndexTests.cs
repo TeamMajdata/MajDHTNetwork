@@ -97,6 +97,24 @@ namespace MajDHTNetwork.Tests
             Assert.Single(index.Peers(next, 16));
         }
 
+        /// <summary>Forgets a peer that leaves one swarm, and the swarm with its last peer.</summary>
+        [Fact]
+        public void RemovedPeersFreeTheirRoom()
+        {
+            var index = Create(maxSwarms: 1, TimeSpan.FromMinutes(1));
+            var infoHash = NodeHash();
+            var first = Announce(index, infoHash, "10.0.0.1");
+            var second = Announce(index, infoHash, "10.0.0.2");
+            index.Remove(NodeHash(), first.NodeId);
+            index.Remove(infoHash, NodeHash());
+            Assert.Equal(2, index.Peers(infoHash, 16).Count);
+            index.Remove(infoHash, first.NodeId);
+            Assert.Equal(second.NodeId, Assert.Single(index.Peers(infoHash, 16)).NodeId);
+            index.Remove(infoHash, second.NodeId);
+            Assert.Empty(index.Peers(infoHash, 16));
+            Announce(index, NodeHash(), "10.0.0.3");
+        }
+
         /// <summary>Creates an index of a node that was never started.</summary>
         /// <param name="maxSwarms">The maximum number of infohashes.</param>
         /// <param name="lifetime">The announcement lifetime.</param>

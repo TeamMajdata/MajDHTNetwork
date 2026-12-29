@@ -18,6 +18,15 @@ namespace MajDHTNetwork.Node
             Recent = new RecentSwarmPeers(context, RecentSwarmPeers.ContactLifetime);
         }
 
+        /// <summary>Forgets a peer that no longer serves content.</summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <param name="nodeId">The node identifier of the authenticated peer.</param>
+        internal void Remove(string infoHash, string nodeId)
+        {
+            Announced.Remove(infoHash, nodeId);
+            Recent.Remove(infoHash, nodeId);
+        }
+
         /// <summary>Removes lapsed peers.</summary>
         /// <remarks>The caller must hold the state lock.</remarks>
         internal void PruneLocked()

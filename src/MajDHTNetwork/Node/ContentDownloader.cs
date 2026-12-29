@@ -60,8 +60,25 @@ namespace MajDHTNetwork.Node
             {
                 using var stopped = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stop);
                 using var cancellation = _context.OperationCancellation(stopped.Token);
-                return await RunAsync(download, infoHash, destination, resumed, cancellation).ConfigureAwait(false);
+                try
+                {
+                    return await RunAsync(download, infoHash, destination, resumed, cancellation).ConfigureAwait(false);
+                }
+                finally
+                {
+                    LeaveUnlessServed(infoHash);
+                }
             });
+        }
+
+        /// <summary>Tells the peers of a swarm that this node does not take part any more, unless it goes on serving the content.</summary>
+        /// <param name="infoHash">The infohash of a download that ended.</param>
+        private void LeaveUnlessServed(string infoHash)
+        {
+            if (_contents.Find(infoHash) == null)
+            {
+                _swarm.Departure.Leave(infoHash);
+            }
         }
 
         /// <summary>Finds the manifest and downloads the content.</summary>

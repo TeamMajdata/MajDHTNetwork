@@ -51,6 +51,8 @@ namespace MajDHTNetwork
         private readonly SwarmClient _swarm;
         /// <summary>The requests that may outlive the operation that sent them.</summary>
         private readonly DetachedWork _detached;
+        /// <summary>The messages that this node left a swarm.</summary>
+        private readonly SwarmDeparture _departure;
         /// <summary>The authenticated block transfers.</summary>
         private readonly BlockDownloader _downloads;
         /// <summary>The verified content downloads.</summary>
@@ -161,12 +163,13 @@ namespace MajDHTNetwork
             _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants, hello);
             _announcer = new ContentAnnouncer(_context, _contents, _discovery, requests);
             _reannouncer = new ContentReannouncer(_context, _contents, _announcer);
-            _publisher = new ContentPublisher(_context, _contents, _announcer, store);
             _detached = new DetachedWork(_context);
+            _departure = new SwarmDeparture(_context, _contents, swarms.Recent, requests, _detached);
+            _publisher = new ContentPublisher(_context, _contents, _announcer, store, _departure);
             _swarm = new SwarmClient(_context, _contents, _discovery, requests, swarms.Recent, _detached);
             var blocks = new LocalBlockReader(_context, _contents, store, contentFallback);
             _downloads = new BlockDownloader(link, requests, _contents, blocks, store);
-            _downloader = new ContentDownloader(link, _contents, _announcer, new SwarmLink(_discovery, _swarm, _downloads, _detached));
+            _downloader = new ContentDownloader(link, _contents, _announcer, new SwarmLink(_discovery, _swarm, _downloads, _detached, _departure));
             var traversal = new TraversalService(_context, hosted, _punches);
             var content = new ContentService(link, _peers, swarms, _contents, blocks);
             _dispatcher = new RequestDispatcher(link, _peers, content, traversal);
@@ -227,7 +230,10 @@ namespace MajDHTNetwork
             }
         }
 
-        /// <summary>Stops listeners, cancels pending node work and drains incoming handlers.</summary>
+        /// <summary>
+        /// Stops listeners, cancels pending node work and drains incoming handlers. Before that, the node tells peers it recently
+        /// exchanged blocks of the same content with that it leaves, and waits for them for at most one second.
+        /// </summary>
         /// <returns>Completion after transport and maintenance shutdown.</returns>
         public async Task StopAsync()
         {
@@ -237,6 +243,10 @@ namespace MajDHTNetwork
                 if (_context.IsStopped)
                 {
                     return;
+                }
+                if (_context.IsRunning)
+                {
+                    await _departure.LeaveAllAsync().ConfigureAwait(false);
                 }
                 _context.Stop();
                 _externalCancellation.Dispose();
@@ -489,9 +499,9 @@ namespace MajDHTNetwork
         }
 
         /// <summary>
-        /// Stops serving content: requests for it are refused and maintenance no longer announces it. Other nodes forget this
-        /// node's announcement within an hour, and downloaders turn to other peers meanwhile. Stored blocks remain in the
-        /// caller-owned store.
+        /// Stops serving content: requests for it are refused, maintenance no longer announces it, and the peers that recently
+        /// asked for its blocks are told in the background. Other nodes forget this node's announcement within an hour, and
+        /// downloaders turn to other peers meanwhile. Stored blocks remain in the caller-owned store.
         /// </summary>
         /// <param name="infoHash">The lowercase infohash.</param>
         /// <returns>Whether this node was serving the content.</returns>

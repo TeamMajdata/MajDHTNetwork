@@ -209,6 +209,12 @@ handshake or UDP cookie already proved the source address.
 8. Ignore a peer that sent a false block, drop one that refused three blocks or that
    cannot be reached, and fail once no block arrived for `DownloadStallTimeout`.
 
+When you withdraw content, give up a download or stop, send `Leave` once to the peers you
+exchanged a `Have` with during the last five minutes. Do not punch for it and do not wait
+long. A download that goes on after its content was withdrawn asks in mode `Blocks`, or
+the peers would start to name you again. The server side forgets the sender, and nobody
+else, under the given infohashes, and drops it from a running download.
+
 `StartDownload` additionally exports a state: the manifest, a bitfield of the blocks
 written to the destination and the Merkle nodes that authenticate them. This is a local
 format of the reference node, not part of the protocol.
@@ -303,6 +309,7 @@ borrow it. A failed authentication zeroes the ciphertext region before throwing
 | `FindMessage` | `FindMode` + target digest (`FindRequest`) | nearest nodes and swarm peers, two `PeerList`s (`FindResponse`); every peer carries the responder's observed endpoints |
 | `AnnounceMessage` | infohash | empty |
 | `HaveMessage` | `HaveMode` + infohash (`HaveRequest`) | manifest + `Bitfield` + `PeerList` of other swarm peers (`HaveResponse`), which is empty in mode `Blocks`; `ReadResponse(reader, infoHash)` returns them only if the manifest has that infohash |
+| `LeaveMessage` | 1 to 256 infohashes | empty |
 | `BlockMessage` | infohash + index (`BlockRequest`) | raw block + proof (`BlockResponse`); `ReadResponse(reader, manifest, index)` returns them only after verifying the block |
 | `TraversalMessage` | `ReadAction` then the `Register` or `Introduce` reader | an optional or a definite `TraversalIntroduction` |
 | `PunchMessage` | the raw 16-byte ticket | empty |
@@ -450,6 +457,12 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
             case Operation.Announce:
                 Index(AnnounceMessage.ReadRequest(request), DHTPeer.Observed(packet.Sender, transport, source));
                 break;
+            case Operation.Leave:
+                foreach (var infoHash in LeaveMessage.ReadRequest(request))
+                {
+                    Forget(infoHash, packet.Sender.NodeId);       // from the index, the recent peers and downloads
+                }
+                break;
             case Operation.Have:
             {
                 var have = HaveMessage.ReadRequest(request);
@@ -566,6 +579,8 @@ A node is compatible with MajDHT v2 reference nodes when it:
   source, forgets them after an hour and bounds the index with quotas; peers known from
   `Have` never enter this index or the routing table on hearsay;
 - repeats its own announcements more often than once an hour;
+- on `Leave`, forgets the authenticated sender under the given infohashes; a node that
+  rejects the operation keeps naming peers that are gone, but stays compatible;
 - offers only blocks it can serve, and proves an unpaired last node of a Merkle level with
   that node itself;
 - never announces its own endpoints, admits routing contacts only at endpoints it

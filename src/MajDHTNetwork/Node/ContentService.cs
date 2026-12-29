@@ -10,7 +10,7 @@ using MajDHTNetwork.Protocol;
 
 namespace MajDHTNetwork.Node
 {
-    /// <summary>Answers the lookup, announcement, bitfield and block requests of peers.</summary>
+    /// <summary>Answers the lookup, announcement, departure, bitfield and block requests of peers.</summary>
     internal sealed class ContentService
     {
         /// <summary>The options, identity, state lock and lifetime shared by the node.</summary>
@@ -68,6 +68,19 @@ namespace MajDHTNetwork.Node
         {
             var infoHash = AnnounceMessage.ReadRequest(request);
             _swarms.Announced.Announce(infoHash, DHTPeer.Observed(packet.Sender, transport, source), source.Address);
+        }
+
+        /// <summary>Stops naming the sender as a peer of the given swarms, also to a running download of the content.</summary>
+        /// <param name="packet">The authenticated request, which can only speak for its sender.</param>
+        /// <param name="request">The operation arguments.</param>
+        /// <exception cref="InvalidDataException">The request is malformed.</exception>
+        internal void DispatchLeave(Packet packet, Wire request)
+        {
+            foreach (var infoHash in LeaveMessage.ReadRequest(request))
+            {
+                _swarms.Remove(infoHash, packet.Sender.NodeId);
+                _contents.Find(infoHash)?.Left(packet.Sender.NodeId);
+            }
         }
 
         /// <summary>

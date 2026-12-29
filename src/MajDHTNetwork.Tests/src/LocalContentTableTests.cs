@@ -61,6 +61,26 @@ namespace MajDHTNetwork.Tests
             Assert.Same(newer, table.Find(manifest.InfoHash));
         }
 
+        /// <summary>Stops serving everything at once, and tells running downloads that they no longer take part in their swarm.</summary>
+        [Fact]
+        public void EverythingCanBeWithdrawn()
+        {
+            var table = Create(maxLeaves: 5);
+            var (served, servedTree) = Describe(Crypto.Random(2000), 1024);
+            table.Register(served, servedTree);
+            var download = table.StartDownload(Describe(Crypto.Random(3000), 1024).Manifest);
+            Assert.False(download.IsWithdrawn);
+            var withdrawn = table.RemoveAll();
+            Assert.Equal(2, withdrawn.Count);
+            Assert.Contains(served.InfoHash, withdrawn);
+            Assert.Contains(download.Manifest.InfoHash, withdrawn);
+            Assert.True(download.IsWithdrawn);
+            Assert.Null(table.Find(served.InfoHash));
+            Assert.Empty(table.RemoveAll());
+            table.EndDownload(download, succeeded: false);
+            table.StartDownload(Describe(Crypto.Random(5000), 1024).Manifest);
+        }
+
         /// <summary>Creates the table of a node that was never started.</summary>
         /// <param name="maxLeaves">The leaf quota.</param>
         /// <returns>The empty table.</returns>

@@ -119,6 +119,21 @@ namespace MajDHTNetwork.Node
             }
         }
 
+        /// <summary>Stops serving all content.</summary>
+        /// <returns>The infohashes of the content that was served.</returns>
+        internal List<string> RemoveAll()
+        {
+            lock (_context.Gate)
+            {
+                var infoHashes = new List<string>(_contents.Keys);
+                foreach (var infoHash in infoHashes)
+                {
+                    RemoveLocked(_contents[infoHash]);
+                }
+                return infoHashes;
+            }
+        }
+
         /// <summary>Adds content within the leaf quota.</summary>
         /// <param name="content">The content, which must not be served yet.</param>
         /// <exception cref="IOException">The Merkle leaf quota is exhausted.</exception>
@@ -140,6 +155,7 @@ namespace MajDHTNetwork.Node
         {
             _contents.Remove(content.Manifest.InfoHash);
             _leaves -= content.Manifest.BlockCount;
+            content.Withdraw();
         }
 
         /// <summary>Records that a remote node just accepted an announcement.</summary>

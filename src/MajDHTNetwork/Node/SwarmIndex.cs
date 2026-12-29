@@ -97,6 +97,20 @@ namespace MajDHTNetwork.Node
             }
         }
 
+        /// <summary>Forgets the claim of a peer.</summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <param name="nodeId">The node identifier of the peer.</param>
+        internal void Remove(string infoHash, string nodeId)
+        {
+            lock (_context.Gate)
+            {
+                if (_swarms.TryGetValue(infoHash, out var swarm) && swarm.Remove(nodeId) && swarm.Count == 0)
+                {
+                    _swarms.Remove(infoHash);
+                }
+            }
+        }
+
         /// <summary>Selects live peers of a swarm at random, so that every answer names different peers of a large swarm.</summary>
         /// <param name="infoHash">The infohash.</param>
         /// <param name="count">The maximum number of peers.</param>
