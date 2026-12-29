@@ -24,7 +24,7 @@ namespace MajDHTNetwork.Node
         internal void Remove(string infoHash, string nodeId)
         {
             Announced.Remove(infoHash, nodeId);
-            Recent.Remove(infoHash, nodeId);
+            Recent.Depart(infoHash, nodeId);
         }
 
         /// <summary>Removes lapsed peers.</summary>

@@ -202,14 +202,14 @@ namespace MajDHTNetwork.Node
             tree.VerifyLocal(Manifest, index, block);
         }
 
-        /// <summary>Writes the manifest, the held blocks and other peers of the swarm as a Have result.</summary>
+        /// <summary>Writes the manifest, the held blocks and the news about other peers of the swarm as a Have result.</summary>
         /// <param name="response">The result encoder.</param>
-        /// <param name="peers">The other peers to name.</param>
-        internal void WriteHave(Wire response, IReadOnlyList<DHTPeer> peers)
+        /// <param name="changes">What to tell about other peers.</param>
+        internal void WriteHave(Wire response, SwarmChanges changes)
         {
             lock (_gate)
             {
-                HaveMessage.WriteResponse(response, Manifest, _blocks, peers);
+                HaveMessage.WriteResponse(response, Manifest, _blocks, changes);
             }
         }
 

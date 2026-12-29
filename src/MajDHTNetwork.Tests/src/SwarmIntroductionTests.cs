@@ -66,17 +66,18 @@ namespace MajDHTNetwork.Tests
             await reader.JoinAsync(seed.LocalPeer, token);
             Assert.NotNull(await reader.GetManifestAsync(manifest.InfoHash, token));
             var first = await participant.HaveAsync(seed.LocalPeer, Exchange(manifest), token);
-            Assert.Empty(first.Peers);
+            Assert.Empty(first.Changes.Present);
             var second = await asker.HaveAsync(seed.LocalPeer, Exchange(manifest), token);
-            var named = Assert.Single(second.Peers);
+            var named = Assert.Single(second.Changes.Present);
             Assert.Equal(participant.NodeId, named.NodeId);
             Assert.True(named.SameEndpoints(participant.LocalPeer), "A peer must be named at the endpoint it sent from.");
-            Assert.Empty((await reader.HaveAsync(seed.LocalPeer, new HaveRequest(HaveMode.Blocks, manifest.InfoHash), token)).Peers);
+            var withoutPeers = await reader.HaveAsync(seed.LocalPeer, new HaveRequest(HaveMode.Blocks, manifest.InfoHash), token);
+            Assert.Empty(withoutPeers.Changes.Present);
             Assert.Equal(seed.NodeId, Assert.Single(await reader.FindPeersAsync(manifest.InfoHash, token)).NodeId);
 
             await reader.DownloadAsync(manifest.InfoHash, new MemoryStream(), token);
             var third = await asker.HaveAsync(reader.LocalPeer, Exchange(manifest), token);
-            Assert.Contains(third.Peers, peer => peer.NodeId == seed.NodeId && peer.SameEndpoints(seed.LocalPeer));
+            Assert.Contains(third.Changes.Present, peer => peer.NodeId == seed.NodeId && peer.SameEndpoints(seed.LocalPeer));
         }
 
         /// <summary>Many introduced nodes that never answer neither delay a download nor become known beyond it.</summary>
@@ -96,7 +97,7 @@ namespace MajDHTNetwork.Tests
                 using var response = new Wire();
                 if (packet.Kind == (byte)Operation.Have)
                 {
-                    HaveMessage.WriteResponse(response, manifest, blocks, silent.Peers);
+                    HaveMessage.WriteResponse(response, manifest, blocks, new SwarmChanges(silent.Peers, Array.Empty<string>()));
                     // Each answer offers one block more, so the download needs several while the silent nodes are being asked.
                     blocks.Set(Math.Min(blocks.HeldCount, blocks.Count - 1), true);
                 }
@@ -119,7 +120,7 @@ namespace MajDHTNetwork.Tests
             await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(clock.Elapsed < options.RequestTimeout, "The download must not wait for the silent nodes.");
             Assert.True(BytesEqual(content, destination.ToArray()));
-            Assert.True(silent.WereAsked, "The download must have tried the introduced nodes.");
+            Assert.True(silent.AskedCount > 0, "The download must have tried the introduced nodes.");
             var known = new HashSet<string>();
             foreach (var peer in client.KnownPeers)
             {
@@ -150,7 +151,7 @@ namespace MajDHTNetwork.Tests
                 {
                     return (1, Array.Empty<byte>());
                 }
-                HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), silent.Peers);
+                HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), new SwarmChanges(silent.Peers, Array.Empty<string>()));
                 return (0, response.ToArray());
             });
             var options = SmallBlocks(DHTTransport.Tcp);
@@ -172,6 +173,57 @@ namespace MajDHTNetwork.Tests
             await download;
             Assert.True(clock.Elapsed < options.RequestTimeout, "The lookup must not wait for the silent nodes.");
             Assert.True(BytesEqual(content, destination.ToArray()));
+        }
+
+        /// <summary>A download does not try introduced nodes any more once everybody who introduced them lists them as departed.</summary>
+        /// <param name="hasOtherIntroducer">Whether somebody else named the nodes as well, so that they are tried after all.</param>
+        /// <returns>Completion after the remaining nodes were tried or would have been.</returns>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task DepartedIntroductionsAreNotTried(bool hasOtherIntroducer)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var token = deadline.Token;
+            var (manifest, _) = Describe(Crypto.Random(BlockSize * 4), BlockSize);
+            using var silent = new SilentNodes(PeerList.MaxPeers);
+            var departed = new List<string>();
+            foreach (var peer in silent.Peers)
+            {
+                departed.Add(peer.NodeId);
+            }
+            await using var introducer = new ScriptedPeer(IPAddress.Loopback);
+            await using var other = new ScriptedPeer(IPAddress.Loopback);
+            var named = new SwarmChanges(silent.Peers, Array.Empty<string>());
+            var retracted = new SwarmChanges(Array.Empty<DHTPeer>(), departed);
+            introducer.Script((packet, source) =>
+            {
+                // The nodes are taken back once the download heard of them from everybody.
+                var last = hasOtherIntroducer ? other : introducer;
+                return AnswerHave(packet, manifest, last.Received(Operation.Have) > 2 ? retracted : named);
+            });
+            other.Script((packet, source) => AnswerHave(packet, manifest, other.Received(Operation.Have) == 1 ? named : SwarmChanges.None));
+            var options = SmallBlocks(DHTTransport.Tcp);
+            options.RequestTimeout = TimeSpan.FromSeconds(1);
+            options.HaveRefreshInterval = TimeSpan.FromMilliseconds(50);
+            options.PeerRefreshInterval = TimeSpan.FromMilliseconds(50);
+            await using var client = new MajDHTNode(options);
+            await client.StartAsync(token);
+            await AnnounceAsync(introducer, client, manifest, token);
+            if (hasOtherIntroducer)
+            {
+                await AnnounceAsync(other, client, manifest, token);
+            }
+            await using var download = client.StartDownload(manifest.InfoHash, new MemoryStream());
+            while (introducer.Received(Operation.Have) < 6)
+            {
+                await Task.Delay(10, token);
+            }
+            var asked = silent.AskedCount;
+            Assert.InRange(asked, 1, PeerList.MaxPeers - 1);
+            // By then the questions to the first silent nodes have failed and made room for others.
+            await Task.Delay(options.RequestTimeout * 2, token);
+            Assert.Equal(hasOtherIntroducer, silent.AskedCount > asked);
         }
 
         /// <summary>A peer with every block is asked for others from time to time and keeps sending blocks when it refuses.</summary>
@@ -196,7 +248,7 @@ namespace MajDHTNetwork.Tests
                     {
                         return (1, Array.Empty<byte>());
                     }
-                    HaveMessage.WriteResponse(response, manifest, Bitfield.Full(manifest.BlockCount), Array.Empty<DHTPeer>());
+                    HaveMessage.WriteResponse(response, manifest, Bitfield.Full(manifest.BlockCount), SwarmChanges.None);
                 }
                 else if (packet.Kind == (byte)Operation.Block)
                 {
@@ -249,13 +301,28 @@ namespace MajDHTNetwork.Tests
                 // The second question uses the path that the first one punched.
                 await incomplete.HaveAsync(concealed, Exchange(manifest), token);
             }
-            var named = Assert.Single((await client.HaveAsync(incomplete.LocalPeer, Exchange(manifest), token)).Peers);
+            var named = Assert.Single((await client.HaveAsync(incomplete.LocalPeer, Exchange(manifest), token)).Changes.Present);
             Assert.Equal(hidden.NodeId, named.NodeId);
             Assert.Empty(named.Endpoints);
             await client.JoinAsync(incomplete.LocalPeer, token);
             using var destination = new MemoryStream();
             await client.DownloadAsync(manifest.InfoHash, destination, token);
             Assert.True(BytesEqual(content, destination.ToArray()));
+        }
+
+        /// <summary>Answers a question for blocks with an empty bitfield, and other requests with an empty result.</summary>
+        /// <param name="packet">The request.</param>
+        /// <param name="manifest">The manifest.</param>
+        /// <param name="changes">What to tell about other peers.</param>
+        /// <returns>The status and the result.</returns>
+        private static (byte Status, byte[] Body) AnswerHave(Packet packet, DHTManifest manifest, SwarmChanges changes)
+        {
+            using var response = new Wire();
+            if (packet.Kind == (byte)Operation.Have)
+            {
+                HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), changes);
+            }
+            return (ResponseStatus.Success, response.ToArray());
         }
 
         /// <summary>Asks for the blocks and other peers of a swarm.</summary>

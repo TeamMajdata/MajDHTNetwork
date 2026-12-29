@@ -263,7 +263,7 @@ its constructor, and how to build an independent node step by step.
 | `Packet` | One request or response: `Packet(sender, requestId, kind, body)`, `Seal(identity, recipient)`, `SealHello(identity)`, `Open(identity, envelope)`, `Sender`, `RequestId`, `Kind`, `Body`, `RequestIdLength`. |
 | `ResponseStatus` | The status wrapper of every response body: `WriteSuccess`, `WriteRejection`, `ReadResult`, which throws `RequestRejectedException` for a rejection. |
 | `FindMessage`, `FindMode`, `FindRequest`, `FindResponse`, `PeerList` | Find request and result codecs with bounded, independently verified peer lists: each entry is a signed contact with the responder's observed endpoints. |
-| `AnnounceMessage`, `LeaveMessage`, `HaveMessage`, `HaveMode`, `HaveRequest`, `HaveResponse`, `Bitfield` | Announce, Leave and Have codecs; `HaveMessage.ReadResponse` checks the manifest against the requested infohash and the bitfield against the manifest. |
+| `AnnounceMessage`, `LeaveMessage`, `HaveMessage`, `HaveMode`, `HaveRequest`, `HaveResponse`, `SwarmChanges`, `Bitfield` | Announce, Leave and Have codecs; `HaveMessage.ReadResponse` checks the manifest against the requested infohash and the bitfield against the manifest. |
 | `BlockMessage`, `BlockRequest`, `BlockResponse` | Block codec; `BlockMessage.ReadResponse` verifies block length, position and Merkle proof against the requester's manifest. |
 | `TraversalMessage`, `TraversalAction`, `TraversalIntroduction`, `PunchMessage`, `ObservedEndpoint` | Registration, introduction and punch codecs for direct connections through NAT. |
 | `MerkleTree` | Domain-separated leaf and parent hashing: `Leaf`, `AppendLeaf`, `Root`, `Count`, `LeafId`, `WriteProof`, `Proof`, `Verify`, `VerifyLocal`; `MerkleTree(DHTManifest)` starts empty and learns blocks with `Add`. |
@@ -407,7 +407,8 @@ position, and the position is behind the content afterwards. The method throws
   BitTorrent, so a download also finds peers that no lookup returns. A node that takes
   part in a download is therefore named to others; one that only calls
   `GetManifestAsync` is not. Named peers serve the current download only and enter the
-  routing table once they answered this node themselves.
+  routing table once they answered this node themselves. Peers also tell each other who
+  left or stopped answering, so the others do not go on trying it.
 - **Bad and lost peers.** A peer that sends a false block is ignored for the rest of
   the download. One that refuses three blocks or cannot be reached is dropped until it
   is found again.

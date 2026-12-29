@@ -17,8 +17,8 @@ namespace MajDHTNetwork.Tests
 
         /// <summary>Gets the nodes.</summary>
         internal IReadOnlyList<DHTPeer> Peers => _peers;
-        /// <summary>Gets whether anybody connected to one of the nodes.</summary>
-        internal bool WereAsked => _listeners.Exists(listener => listener.Pending());
+        /// <summary>Gets the number of nodes to which anybody connected.</summary>
+        internal int AskedCount => _listeners.FindAll(listener => listener.Pending()).Count;
 
         /// <summary>Starts the listeners.</summary>
         /// <param name="count">The number of nodes.</param>

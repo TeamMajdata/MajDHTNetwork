@@ -256,7 +256,7 @@ namespace MajDHTNetwork.Tests
                 case Operation.Have:
                     RequireContent(HaveMessage.ReadRequest(request).InfoHash);
                     // A node that knows no other peers of the swarm names none, whatever the mode is.
-                    HaveMessage.WriteResponse(result, Manifest, Bitfield.Full(Manifest.BlockCount), Array.Empty<DHTPeer>());
+                    HaveMessage.WriteResponse(result, Manifest, Bitfield.Full(Manifest.BlockCount), SwarmChanges.None);
                     return;
                 case Operation.Block:
                 {

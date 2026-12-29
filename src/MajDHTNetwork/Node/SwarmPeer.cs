@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -16,6 +17,10 @@ namespace MajDHTNetwork.Node
         internal bool IsLocal { get; }
         /// <summary>Gets whether only another peer of the swarm named this one, at endpoints that may be false.</summary>
         internal bool IsIntroduced { get; }
+        /// <summary>
+        /// Gets the node identifiers of the peers that named this one and did not take it back since; empty unless it is introduced.
+        /// </summary>
+        internal HashSet<string> Introducers { get; } = new HashSet<string>(StringComparer.Ordinal);
         /// <summary>Gets whether the peer is merely introduced and has not answered yet.</summary>
         internal bool IsUnproven => IsIntroduced && Blocks == null;
         /// <summary>Gets whether the peer claims to have every block.</summary>

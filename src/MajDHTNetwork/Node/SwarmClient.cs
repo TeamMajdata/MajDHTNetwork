@@ -114,7 +114,7 @@ namespace MajDHTNetwork.Node
         /// <param name="peer">The peer.</param>
         /// <param name="request">The question.</param>
         /// <param name="cancellationToken">The request lifetime.</param>
-        /// <returns>The authenticated manifest, the blocks the peer claims to serve and the peers it names.</returns>
+        /// <returns>The authenticated manifest, the blocks the peer claims to serve and its claims about other peers.</returns>
         /// <exception cref="System.IO.IOException">The peer is unreachable or does not serve the content.</exception>
         /// <exception cref="System.IO.InvalidDataException">The answer is malformed or describes other content.</exception>
         internal async Task<HaveResponse> HaveAsync(DHTPeer peer, HaveRequest request, CancellationToken cancellationToken)
@@ -126,6 +126,14 @@ namespace MajDHTNetwork.Node
             var answer = HaveMessage.ReadResponse(reader, request.InfoHash);
             _recent.Record(request.InfoHash, response.ProvenPeer(), response.Address);
             return answer;
+        }
+
+        /// <summary>Stops naming a peer that failed a download, and tells others that it departed.</summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <param name="nodeId">The node identifier of the peer.</param>
+        internal void ReportDeparture(string infoHash, string nodeId)
+        {
+            _recent.Depart(infoHash, nodeId);
         }
 
         /// <summary>Asks one peer which blocks it serves and reports its failure as a result.</summary>

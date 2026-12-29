@@ -108,18 +108,53 @@ namespace MajDHTNetwork.Node
             return !hasFailed && hasRoom && !_peers.ContainsKey(peer.NodeId) && HasNetworkRoom(peer);
         }
 
-        /// <summary>Adds a peer that another peer named, if <see cref="CanIntroduce"/> allows it.</summary>
+        /// <summary>
+        /// Adds a peer that another peer named, if <see cref="CanIntroduce"/> allows it. Otherwise the other peer is at most noted
+        /// as one more introducer.
+        /// </summary>
         /// <param name="peer">The peer at the endpoints the other one claims.</param>
+        /// <param name="introducerId">The node identifier of the other peer.</param>
         /// <returns>The added peer, or null.</returns>
-        internal SwarmPeer? Introduce(DHTPeer peer)
+        internal SwarmPeer? Introduce(DHTPeer peer, string introducerId)
         {
+            AddIntroducer(peer.NodeId, introducerId);
             if (!CanIntroduce(peer))
             {
                 return null;
             }
             var added = new SwarmPeer(peer, isLocal: false, isIntroduced: true) { Turn = ++_turns };
+            added.Introducers.Add(introducerId);
             _peers.Add(peer.NodeId, added);
             return added;
+        }
+
+        /// <summary>Notes that one more peer named a peer that was introduced and is still unproven; others need no introducer.</summary>
+        /// <param name="nodeId">The node identifier of the named peer.</param>
+        /// <param name="introducerId">The node identifier of the peer that named it.</param>
+        internal void AddIntroducer(string nodeId, string introducerId)
+        {
+            var peer = Find(nodeId);
+            if (peer != null && peer.IsUnproven)
+            {
+                peer.Introducers.Add(introducerId);
+            }
+        }
+
+        /// <summary>
+        /// Takes back the introduction of a peer. This only removes a peer that never answered, is not being asked and has no
+        /// other introducer, because the claim that somebody departed is as unreliable as an introduction. It does not count as a
+        /// failure, so the peer may be introduced again.
+        /// </summary>
+        /// <param name="nodeId">The node identifier of the peer that is said to have departed.</param>
+        /// <param name="introducerId">The node identifier of the peer that says so.</param>
+        internal void Retract(string nodeId, string introducerId)
+        {
+            var peer = Find(nodeId);
+            var isLastIntroducer = peer != null && peer.Introducers.Remove(introducerId) && peer.Introducers.Count == 0;
+            if (isLastIntroducer && peer!.IsUnproven && !peer.IsBeingAsked)
+            {
+                _peers.Remove(nodeId);
+            }
         }
 
         /// <summary>Adds this node as the source of the blocks it already stores.</summary>

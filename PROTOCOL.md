@@ -187,7 +187,7 @@ long-lived TCP session.
 | Find (2) | byte mode, digest target | peer list nearest nodes, peer list swarm peers |
 | Announce (3) | digest infohash | empty |
 | Block (4) | digest infohash, integer block index | bytes raw block, bytes proof (its sibling digests in one run) |
-| Have (5) | byte mode, digest infohash | bytes manifest, bytes bitfield, peer list swarm peers |
+| Have (5) | byte mode, digest infohash | bytes manifest, bytes bitfield, peer list swarm peers, integer count (0..50), that many digests departed node ID |
 | Traversal (6) | byte action, action-specific fields | see traversal |
 | Punch (7) | raw 16-byte introduction ticket | empty |
 | Hello (8) | empty | empty; response envelope supplies the contact |
@@ -224,7 +224,7 @@ downloads the content itself answers with the blocks it verified so far. It may
 also ask the sender of a Have in return, because that sender takes part in the
 swarm.
 
-Have mode 0 asks for nothing else, and the peer list is empty. Mode 1 also asks for
+Have mode 0 asks for nothing else, and both lists are empty. Mode 1 also asks for
 other peers of the swarm, like the peer exchange of BEP 11, and declares that the
 requester takes part in the swarm and may be named to others. Other modes are
 rejected. The list holds at most 20,000 bytes of peers. A node names only peers it
@@ -236,6 +236,15 @@ at all. The responder leaves out itself, the requester and contacts that expire
 within five minutes, because a requester with a slightly faster clock would have to
 reject the whole answer. The quotas of announced peers apply, but the two sets are
 separate: Find never returns a peer that is only known from Have.
+
+The second list holds the node IDs of at most 50 peers that the responder may have
+named during the last five minutes and no longer does, the latest one first, like the
+dropped peers of BEP 11. A peer gets there when it sends Leave, or when it fails a
+download of the responder: it became unreachable, refused to serve the content or sent
+false data. The responder never lists the requester, a peer it did not know or a
+departure it was merely told of, and it removes a peer from the list as soon as they
+exchange a Have again, so nobody is in both lists. A node that only uploads does not
+notice when a peer disappears, and simply stops naming it after five minutes.
 
 **Leave** tells that the sender no longer serves some infohashes. It speaks for its
 authenticated sender only. The receiver removes the sender from the peers it returns
@@ -393,6 +402,13 @@ false names can do:
   after 256 failures no more are accepted at all; a lookup can still return it;
 - a lookup result or a request from the same node replaces a named peer that did not
   answer yet.
+
+The departed peers are hearsay as well: otherwise one malicious peer could talk a
+download out of all others. The reference node therefore only lets a responder take
+back what it said itself. It removes a named peer that never answered and is not being
+asked once everybody who named it lists it as departed. This is no failure, so the peer
+may be named again. Peers that answered, that a lookup returned or that asked this node
+stay.
 
 A node that only wants the manifest uses mode 0, so nobody is told about it.
 

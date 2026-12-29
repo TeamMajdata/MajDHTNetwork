@@ -124,19 +124,57 @@ namespace MajDHTNetwork.Tests
             blocks.Set(1, true);
             using var response = new Wire();
             var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 2001, 0);
-            HaveMessage.WriteResponse(response, manifest, blocks, new[] { peer });
+            HaveMessage.WriteResponse(response, manifest, blocks, new SwarmChanges(new[] { peer }, Array.Empty<string>()));
             using var reader = new Wire(response.WrittenMemory);
             var result = HaveMessage.ReadResponse(reader, manifest.InfoHash);
             Assert.Equal(manifest.InfoHash, result.Manifest.InfoHash);
             Assert.True(result.Blocks.HeldCount == 1 && result.Blocks.Has(1), "The bitfield must round trip.");
-            Assert.Equal(peer.NodeId, Assert.Single(result.Peers).NodeId);
-            Assert.True(result.Peers[0].SameEndpoints(peer), "Peers must round trip with their observed endpoints.");
+            Assert.Equal(peer.NodeId, Assert.Single(result.Changes.Present).NodeId);
+            Assert.True(result.Changes.Present[0].SameEndpoints(peer), "Peers must round trip with their observed endpoints.");
             using var otherReader = new Wire(response.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(otherReader, NodeHash()));
             using var mismatched = new Wire();
-            HaveMessage.WriteResponse(mismatched, manifest, new Bitfield(9), Array.Empty<DHTPeer>());
+            HaveMessage.WriteResponse(mismatched, manifest, new Bitfield(9), SwarmChanges.None);
             using var mismatchedReader = new Wire(mismatched.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(mismatchedReader, manifest.InfoHash));
+        }
+
+        /// <summary>Writes the leading departed peers of a Have result and rejects results with invalid ones.</summary>
+        [Fact]
+        public void HaveResultsListDepartedPeers()
+        {
+            var manifest = Describe(Crypto.Random(2500), 1024).Manifest;
+            var blocks = new Bitfield(manifest.BlockCount);
+            var departed = new List<string>();
+            while (departed.Count <= HaveMessage.MaxDeparted)
+            {
+                departed.Add(NodeHash());
+            }
+            foreach (var count in new[] { 0, 1, HaveMessage.MaxDeparted, HaveMessage.MaxDeparted + 1 })
+            {
+                using var response = new Wire();
+                HaveMessage.WriteResponse(response, manifest, blocks, new SwarmChanges(Array.Empty<DHTPeer>(), departed.GetRange(0, count)));
+                using var reader = new Wire(response.WrittenMemory);
+                var result = HaveMessage.ReadResponse(reader, manifest.InfoHash);
+                Assert.Empty(result.Changes.Present);
+                Assert.Equal(departed.GetRange(0, Math.Min(count, HaveMessage.MaxDeparted)), result.Changes.Departed);
+                using var shortened = new Wire(response.WrittenMemory.Slice(0, response.WrittenMemory.Length - 1));
+                Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(shortened, manifest.InfoHash));
+            }
+            foreach (var count in new[] { -1, HaveMessage.MaxDeparted + 1 })
+            {
+                using var invalid = new Wire();
+                invalid.Put(manifest.Encoded);
+                invalid.Put(blocks.Bytes);
+                PeerList.Write(invalid, Array.Empty<DHTPeer>(), HaveMessage.PeersBudget);
+                invalid.PutLong(count);
+                for (var index = 0; index < count; index++)
+                {
+                    invalid.PutDigest(departed[index]);
+                }
+                using var reader = new Wire(invalid.WrittenMemory);
+                Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(reader, manifest.InfoHash));
+            }
         }
 
         /// <summary>Round-trips Leave requests and rejects empty, oversized and incomplete ones.</summary>
@@ -222,8 +260,10 @@ namespace MajDHTNetwork.Tests
                 }
                 peers.Add(new DHTPeer(DHTContact.Create(new DHTIdentity(), hints), endpoints));
             }
+            var departed = new string[HaveMessage.MaxDeparted];
+            Array.Fill(departed, NodeHash());
             using var result = new Wire();
-            HaveMessage.WriteResponse(result, manifest, Bitfield.Full(manifest.BlockCount), peers);
+            HaveMessage.WriteResponse(result, manifest, Bitfield.Full(manifest.BlockCount), new SwarmChanges(peers, departed));
             using var body = new Wire();
             ResponseStatus.WriteSuccess(body, result.WrittenSpan);
             var identity = new DHTIdentity();
@@ -232,11 +272,15 @@ namespace MajDHTNetwork.Tests
             using var reader = new Wire(result.WrittenMemory);
             var decoded = HaveMessage.ReadResponse(reader, manifest.InfoHash);
             Assert.True(decoded.Blocks.IsComplete);
-            Assert.Equal(PeerList.MaxPeers, decoded.Peers.Count);
+            Assert.Equal(PeerList.MaxPeers, decoded.Changes.Present.Count);
+            Assert.Equal(departed, decoded.Changes.Departed);
             var perPeer = 8 + peers[0].Contact.Encoded.Length + PeerList.MaxEndpointsLength;
             Assert.InRange(PeerList.MaxPeers * perPeer, 1, HaveMessage.PeersBudget);
             // A peer of the largest size the protocol permits must not break the envelope either.
-            var permitted = manifest.Encoded.Length + ((DHTManifest.MaxBlocks + 7) / 8) + HaveMessage.PeersBudget;
+            using var departedLength = new Wire();
+            departedLength.PutLong(departed.Length);
+            Array.ForEach(departed, nodeId => departedLength.PutDigest(nodeId));
+            var permitted = manifest.Encoded.Length + ((DHTManifest.MaxBlocks + 7) / 8) + HaveMessage.PeersBudget + departedLength.WrittenMemory.Length;
             Assert.InRange(permitted + (2 * DHTContact.MaxEncodedLength), 1, Wire.MaxPacket);
         }
 

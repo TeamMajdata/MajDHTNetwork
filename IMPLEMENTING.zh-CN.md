@@ -157,7 +157,8 @@
    询问同一内容的节点也是候选。
 7. 首次询问以及之后每隔 `PeerRefreshInterval`，以模式 `BlocksAndPeers` 询问每个节点，已拥有全部数据块的节点也不
    例外。它介绍的节点只是本次下载中不可信的候选：核对身份工作量，为查找结果留出名额，限制对从未应答者的并发询问，
-   并且不再接受失败过的节点。
+   并且不再接受失败过的节点。已离开列表只用于忘记这类候选，而且要等所有介绍过它的节点都列出它；绝不因该列表移除应答过
+   你的节点。
 8. 忽略发送过错误块的节点；移除拒绝过三个块或不可达的节点；`DownloadStallTimeout` 内没有收到新块时失败。
 
 撤下内容、放弃下载或关闭节点时，向最近五分钟内与你交换过 `Have` 的节点各发送一次 `Leave`。不要为它打洞，也不要
@@ -230,7 +231,7 @@ Traversal 节点协调直连，从不承载登记者之间的流量。每个节�
 | `Ping`、`Hello`（无类） | 空请求体；用 `reader.End()` 读取 | 空；响应信封携带联系人 |
 | `FindMessage` | `FindMode` + 目标摘要（`FindRequest`） | 最近节点与 swarm 节点两个 `PeerList`（`FindResponse`）；每个对等节点都带有应答方观测到的端点 |
 | `AnnounceMessage` | infohash | 空 |
-| `HaveMessage` | `HaveMode` + infohash（`HaveRequest`） | 清单 + `Bitfield` + 其他 swarm 节点的 `PeerList`（`HaveResponse`），模式 `Blocks` 时列表为空；`ReadResponse(reader, infoHash)` 仅在清单与该 infohash 相符时返回 |
+| `HaveMessage` | `HaveMode` + infohash（`HaveRequest`） | 清单 + `Bitfield` + `SwarmChanges`（`HaveResponse`）：其他 swarm 节点的 `PeerList` 与已离开节点的 ID，模式 `Blocks` 时为 `SwarmChanges.None`；`ReadResponse(reader, infoHash)` 仅在清单与该 infohash 相符时返回 |
 | `LeaveMessage` | 1 到 256 个 infohash | 空 |
 | `BlockMessage` | infohash + 索引（`BlockRequest`） | 原始块 + 证明（`BlockResponse`）；`ReadResponse(reader, manifest, index)` 校验后才返回 |
 | `TraversalMessage` | 先 `ReadAction`，再用 `Register` 或 `Introduce` 的读取器 | 可选的或确定的 `TraversalIntroduction` |
@@ -365,7 +366,7 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
                 var have = HaveMessage.ReadRequest(request);
                 var content = LocalContent(have.InfoHash);   // 未知内容抛出 IOException
                 // 始终可以不介绍任何节点；可以介绍哪些节点见“需要维护的状态”。
-                HaveMessage.WriteResponse(result, content.Manifest, content.Blocks, Array.Empty<DHTPeer>());
+                HaveMessage.WriteResponse(result, content.Manifest, content.Blocks, SwarmChanges.None);
                 break;
             }
             case Operation.Block:
@@ -434,7 +435,7 @@ private async Task<byte[]> RequestAsync(DHTPeer peer, DHTTransport transport, IP
 | --- | --- | --- |
 | 路由表 | 应答 `Find` 与作为查找种子；只在你自己观测到的端点上准入联系人：应答了你的那个端点，或其请求的源端点（前提是它随后应答了发往该处的 Ping）；每个桶中每个全球网络最多两个联系人，整表最多十个；桶满时保留一些已验证的联系人，用来替换失效的联系人 | `KademliaDHTRoutingTable`、`XorDistanceComparer`、`NetworkScope` |
 | swarm 索引 | 应答 `Find` 模式 `Peers`；宣告一小时后失效；每个 infohash 最多 64 个节点、每个公网网络最多三个；限制 infohash 数量 | `NetworkScope.NetworkKey`、`IsDiversityLimited`、`Crypto.Shuffle` |
-| 最近接触的 swarm 节点（可选） | 应答 `Have` 模式 `BlocksAndPeers` 时介绍节点：只限五分钟内以该模式询问过你、或应答过你的 `Have` 的节点，使用你观测到的端点，略去请求方与即将到期的联系人；数量限制与 swarm 索引相同，但分开保存 | `PeerList`、`DHTPeer.Observed` |
+| 最近接触的 swarm 节点（可选） | 应答 `Have` 模式 `BlocksAndPeers` 时介绍节点：只限五分钟内以该模式询问过你、或应答过你的 `Have` 的节点，使用你观测到的端点，略去请求方与即将到期的联系人；数量限制与 swarm 索引相同，但分开保存。其中发来 `Leave` 或在你的下载中失败的节点，记为已离开并保留五分钟，直到它再次与你交换 `Have` | `SwarmChanges`、`PeerList`、`DHTPeer.Observed` |
 | 本地内容 | 应答 `Have` 与 `Block`；提供前校验 | `DHTManifest`、`Bitfield`、`MerkleTree`、`IDHTContentStore`、`MemoryDHTContentStore` |
 | 重放缓存 | 合并重传，两分钟内拒绝内容不同的重复请求 ID | 用 `Crypto.Hash` 计算 `packet.Body` 的摘要 |
 | 穿透状态（可选） | 每个传输的登记及其观测端点、引荐队列、票据 | `TraversalMessage`、`TraversalIntroduction` |

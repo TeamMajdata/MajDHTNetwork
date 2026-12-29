@@ -434,6 +434,7 @@ namespace MajDHTNetwork.Node
         private void RecordFailedTransfer(BlockLease lease, Exception failure, CancellationToken lifetime)
         {
             var isExpected = PeerExchange.IsPeerFailure(failure) || lifetime.IsCancellationRequested;
+            var hasDeparted = false;
             lock (_gate)
             {
                 if (lease.Peer.IsLocal)
@@ -452,10 +453,15 @@ namespace MajDHTNetwork.Node
                 else
                 {
                     _scheduler.Return(lease);
-                    RecordPeerFailureLocked(lease.Peer, failure);
+                    // An unexpected failure ends the download, but says nothing about the peer.
+                    hasDeparted = RecordPeerFailureLocked(lease.Peer, failure) && isExpected;
                 }
                 _lastPeerFailure = failure;
                 WakeLocked();
+            }
+            if (hasDeparted)
+            {
+                _link.Swarm.ReportDeparture(_content.Manifest.InfoHash, lease.Peer.NodeId);
             }
             LogPeerFailure(failure);
         }
@@ -468,6 +474,7 @@ namespace MajDHTNetwork.Node
         private async Task AwaitAnswerAsync(SwarmPeer peer, HaveMode mode, Task<HaveAnswer> answer)
         {
             var outcome = await answer.ConfigureAwait(false);
+            var hasDeparted = false;
             lock (_gate)
             {
                 EndQuestionLocked(peer);
@@ -477,9 +484,13 @@ namespace MajDHTNetwork.Node
                 }
                 else
                 {
-                    RecordFailedQuestionLocked(peer, outcome.Failure!);
+                    hasDeparted = RecordFailedQuestionLocked(peer, outcome.Failure!);
                 }
                 WakeLocked();
+            }
+            if (hasDeparted)
+            {
+                _link.Swarm.ReportDeparture(_content.Manifest.InfoHash, peer.NodeId);
             }
             if (outcome.Failure != null)
             {
@@ -487,7 +498,7 @@ namespace MajDHTNetwork.Node
             }
             else if (mode == HaveMode.BlocksAndPeers)
             {
-                AddIntroduced(outcome.Response!.Value.Peers);
+                ApplyChanges(outcome.Response!.Value.Changes, peer.NodeId);
             }
         }
 
@@ -513,31 +524,38 @@ namespace MajDHTNetwork.Node
         /// </summary>
         /// <param name="peer">The peer.</param>
         /// <param name="failure">The failure.</param>
+        /// <returns>Whether the peer takes no further part, so that this node should stop naming it.</returns>
         /// <remarks>The caller must hold the lock.</remarks>
-        private void RecordFailedQuestionLocked(SwarmPeer peer, Exception failure)
+        private bool RecordFailedQuestionLocked(SwarmPeer peer, Exception failure)
         {
             var isSpared = peer.IsComplete && !(failure is InvalidDataException) && !OutgoingLimitException.Explains(failure);
             if (isSpared)
             {
                 peer.NextExchange = _clock.Elapsed + _context.Options.PeerRefreshInterval;
-                return;
+                return false;
             }
-            RecordPeerFailureLocked(peer, failure);
             _lastPeerFailure = failure;
+            return RecordPeerFailureLocked(peer, failure);
         }
 
         /// <summary>
-        /// Adds peers that another peer of the swarm named. They only serve this download: the routing table and the swarm index
-        /// take in nodes that this node met itself.
+        /// Adds peers that another peer of the swarm named, and takes back its earlier introductions of those that departed. They
+        /// only serve this download: the routing table and the swarm index take in nodes that this node met itself.
         /// </summary>
-        /// <param name="introduced">The peers at the endpoints the other one claims.</param>
-        private void AddIntroduced(IReadOnlyList<DHTPeer> introduced)
+        /// <param name="changes">The claims of the other peer.</param>
+        /// <param name="introducerId">The node identifier of the other peer.</param>
+        private void ApplyChanges(SwarmChanges changes, string introducerId)
         {
             var candidates = new List<DHTPeer>();
             lock (_gate)
             {
-                foreach (var peer in introduced)
+                foreach (var nodeId in changes.Departed)
                 {
+                    _scheduler.Retract(nodeId, introducerId);
+                }
+                foreach (var peer in changes.Present)
+                {
+                    _scheduler.AddIntroducer(peer.NodeId, introducerId);
                     if (peer.NodeId != _context.NodeId && _scheduler.CanIntroduce(peer))
                     {
                         candidates.Add(peer);
@@ -554,7 +572,7 @@ namespace MajDHTNetwork.Node
             {
                 foreach (var peer in candidates)
                 {
-                    _scheduler.Introduce(peer);
+                    _scheduler.Introduce(peer, introducerId);
                 }
                 WakeLocked();
             }
@@ -566,14 +584,16 @@ namespace MajDHTNetwork.Node
         /// </summary>
         /// <param name="peer">The peer.</param>
         /// <param name="failure">The failure of a request to it.</param>
+        /// <returns>Whether the peer was banned or dropped.</returns>
         /// <remarks>The caller must hold the lock.</remarks>
-        private void RecordPeerFailureLocked(SwarmPeer peer, Exception failure)
+        private bool RecordPeerFailureLocked(SwarmPeer peer, Exception failure)
         {
             if (OutgoingLimitException.Explains(failure))
             {
                 _pausedUntil = _clock.Elapsed + OwnLimitPause;
+                return false;
             }
-            else if (failure is InvalidDataException)
+            if (failure is InvalidDataException)
             {
                 _scheduler.Ban(peer);
             }
@@ -581,6 +601,7 @@ namespace MajDHTNetwork.Node
             {
                 _scheduler.Drop(peer);
             }
+            return true;
         }
 
         /// <summary>Logs why a peer did not deliver what it was asked for.</summary>

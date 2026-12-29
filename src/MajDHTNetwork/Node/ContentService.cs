@@ -99,13 +99,13 @@ namespace MajDHTNetwork.Node
         {
             var have = HaveMessage.ReadRequest(request);
             var content = await _blocks.FindServedAsync(have.InfoHash, cancellationToken).ConfigureAwait(false);
-            IReadOnlyList<DHTPeer> peers = Array.Empty<DHTPeer>();
+            var changes = SwarmChanges.None;
             if (have.Mode == HaveMode.BlocksAndPeers)
             {
-                peers = _swarms.Recent.Select(have.InfoHash, sender.NodeId);
+                changes = _swarms.Recent.Select(have.InfoHash, sender.NodeId);
                 _swarms.Recent.Record(have.InfoHash, sender, sender.Endpoints[0].NetworkAddress);
             }
-            content.WriteHave(response, peers);
+            content.WriteHave(response, changes);
             content.Visited(sender);
         }
 

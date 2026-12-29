@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,7 +20,7 @@ namespace MajDHTNetwork.Tests
         /// <summary>The block size of the published content.</summary>
         private const int BlockSize = 1024;
 
-        /// <summary>A node that stops providing content, or stops altogether, is not named to others any more.</summary>
+        /// <summary>A node that stops providing content, or stops altogether, is not named to others but listed as departed.</summary>
         /// <param name="transport">The only transport of the nodes.</param>
         /// <param name="stopsNode">Whether the node stops altogether.</param>
         /// <returns>Completion after the node left.</returns>
@@ -39,17 +40,18 @@ namespace MajDHTNetwork.Tests
             var manifest = await seed.PublishAsync(new MemoryStream(Crypto.Random(BlockSize * 4)), token);
             await leaver.JoinAsync(seed.LocalPeer, token);
             await leaver.DownloadAsync(manifest.InfoHash, new MemoryStream(), token);
-            Assert.Contains(leaver.NodeId, await NamedAsync(asker, seed, manifest, token));
+            await AssertNamedAsync(leaver.NodeId, asker, seed, manifest, token);
             Assert.Contains(await seed.FindPeersAsync(manifest.InfoHash, token), peer => peer.NodeId == leaver.NodeId);
             if (stopsNode)
             {
                 await leaver.StopAsync();
-                Assert.DoesNotContain(leaver.NodeId, await NamedAsync(asker, seed, manifest, token));
+                var changes = await ExchangeAsync(asker, seed, manifest, token);
+                Assert.Equal(leaver.NodeId, Assert.Single(changes.Departed));
             }
             else
             {
                 Assert.True(leaver.StopProviding(manifest.InfoHash));
-                await WaitUntilUnnamedAsync(leaver.NodeId, asker, seed, manifest, token);
+                await WaitUntilDepartedAsync(leaver.NodeId, asker, seed, manifest, token);
             }
             Assert.DoesNotContain(await seed.FindPeersAsync(manifest.InfoHash, token), peer => peer.NodeId == leaver.NodeId);
         }
@@ -75,9 +77,103 @@ namespace MajDHTNetwork.Tests
             {
                 await Task.Delay(10, token);
             }
-            Assert.Contains(leaver.NodeId, await NamedAsync(asker, seed, manifest, token));
+            await AssertNamedAsync(leaver.NodeId, asker, seed, manifest, token);
             await download.DisposeAsync();
-            await WaitUntilUnnamedAsync(leaver.NodeId, asker, seed, manifest, token);
+            await WaitUntilDepartedAsync(leaver.NodeId, asker, seed, manifest, token);
+        }
+
+        /// <summary>A downloading node lists a peer that disappeared without a word, or sent a false block, as departed.</summary>
+        /// <param name="sendsFalseData">Whether the peer sends a false block instead of disappearing.</param>
+        /// <returns>Completion after the peer was listed.</returns>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task FailedPeersAreListedAsDeparted(bool sendsFalseData)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = deadline.Token;
+            var content = Crypto.Random(BlockSize * 4);
+            var (manifest, tree) = Describe(content, BlockSize);
+            await using var peer = new ScriptedPeer(IPAddress.Loopback);
+            var blocks = new Bitfield(manifest.BlockCount);
+            peer.Script((packet, source) =>
+            {
+                using var response = new Wire();
+                if (packet.Kind == (byte)Operation.Have)
+                {
+                    HaveMessage.WriteResponse(response, manifest, blocks, SwarmChanges.None);
+                }
+                else if (packet.Kind == (byte)Operation.Block)
+                {
+                    using var request = new Wire(packet.Body);
+                    BlockMessage.WriteResponse(response, new byte[BlockSize], tree, BlockMessage.ReadRequest(request).Index);
+                }
+                return (ResponseStatus.Success, response.ToArray());
+            });
+            var options = SmallBlocks(DHTTransport.Tcp);
+            options.HaveRefreshInterval = TimeSpan.FromMilliseconds(50);
+            await using var client = new MajDHTNode(options);
+            await using var asker = new MajDHTNode(options);
+            await Task.WhenAll(client.StartAsync(token), asker.StartAsync(token));
+            Assert.Equal(ResponseStatus.Success, await SendAsync(peer, client, Operation.Announce, manifest, token));
+            await using var download = client.StartDownload(manifest.InfoHash, new MemoryStream());
+            await WaitForQuestionsAsync(peer, 2, token);
+            await AssertNamedAsync(peer.Peer.NodeId, asker, client, manifest, token);
+            if (sendsFalseData)
+            {
+                blocks.Set(1, true);
+            }
+            else
+            {
+                await peer.DisposeAsync();
+            }
+            await WaitUntilDepartedAsync(peer.Peer.NodeId, asker, client, manifest, token);
+        }
+
+        /// <summary>A peer that claims that everybody departed cannot keep a download from the others.</summary>
+        /// <returns>Completion after the download.</returns>
+        [Fact]
+        public async Task FalseDeparturesDoNotStopADownload()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var token = deadline.Token;
+            var content = Crypto.Random(BlockSize * 4);
+            var (manifest, tree) = Describe(content, BlockSize);
+            var foundStore = new GatedStore();
+            var introducedStore = new GatedStore();
+            var options = SmallBlocks(DHTTransport.Tcp);
+            options.HaveRefreshInterval = TimeSpan.FromMilliseconds(50);
+            await using var client = new MajDHTNode(options);
+            await using var found = new MajDHTNode(options, contentStore: foundStore);
+            await using var introduced = new MajDHTNode(options, contentStore: introducedStore, routingTable: new EmptyRoutingTable());
+            await Task.WhenAll(client.StartAsync(token), found.StartAsync(token), introduced.StartAsync(token));
+            await using var liar = new ScriptedPeer(IPAddress.Loopback);
+            liar.Script((packet, source) =>
+            {
+                using var response = new Wire();
+                if (packet.Kind == (byte)Operation.Have)
+                {
+                    var changes = new SwarmChanges(new[] { introduced.LocalPeer }, new[] { introduced.NodeId, found.NodeId, client.NodeId });
+                    HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), changes);
+                }
+                return (ResponseStatus.Success, response.ToArray());
+            });
+            Assert.Equal(ResponseStatus.Success, await SendAsync(liar, client, Operation.Announce, manifest, token));
+            await introduced.PublishAsync(new MemoryStream(content), token);
+            await found.JoinAsync(client.LocalPeer, token);
+            await found.PublishAsync(new MemoryStream(content), token);
+            // Neither of the two has every block, and both answer slowly enough to be talked about before.
+            introducedStore.Lose(tree.LeafId(1));
+            foundStore.Lose(tree.LeafId(2));
+            introducedStore.Hold(tree.LeafId(2));
+            foundStore.Hold(tree.LeafId(1));
+            using var destination = new MemoryStream();
+            var download = client.DownloadAsync(manifest.InfoHash, destination, token);
+            await WaitForQuestionsAsync(liar, 10, token);
+            introducedStore.Release();
+            foundStore.Release();
+            await download;
+            Assert.True(BytesEqual(content, destination.ToArray()));
         }
 
         /// <summary>A peer that leaves takes no further part in a running download, but nobody can speak for another peer.</summary>
@@ -273,7 +369,7 @@ namespace MajDHTNetwork.Tests
             using var response = new Wire();
             if (packet.Kind == (byte)Operation.Have)
             {
-                HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), Array.Empty<DHTPeer>());
+                HaveMessage.WriteResponse(response, manifest, new Bitfield(manifest.BlockCount), SwarmChanges.None);
             }
             return (ResponseStatus.Success, response.ToArray());
         }
@@ -317,37 +413,48 @@ namespace MajDHTNetwork.Tests
             }
         }
 
-        /// <summary>Asks a node which peers of a swarm it met.</summary>
+        /// <summary>Asks a node about the other peers of a swarm.</summary>
         /// <param name="asker">The asking node.</param>
         /// <param name="node">The node to ask.</param>
         /// <param name="manifest">The manifest of the swarm's content.</param>
         /// <param name="token">The test deadline.</param>
-        /// <returns>The identifiers of the named peers.</returns>
-        private static async Task<List<string>> NamedAsync(MajDHTNode asker, MajDHTNode node, DHTManifest manifest, CancellationToken token)
+        /// <returns>The peers it names and those it lists as departed.</returns>
+        private static async Task<SwarmChanges> ExchangeAsync(MajDHTNode asker, MajDHTNode node, DHTManifest manifest, CancellationToken token)
         {
-            var request = new HaveRequest(HaveMode.BlocksAndPeers, manifest.InfoHash);
-            var response = await asker.HaveAsync(node.LocalPeer, request, token);
-            var names = new List<string>();
-            foreach (var peer in response.Peers)
-            {
-                names.Add(peer.NodeId);
-            }
-            return names;
+            var response = await asker.HaveAsync(node.LocalPeer, new HaveRequest(HaveMode.BlocksAndPeers, manifest.InfoHash), token);
+            return response.Changes;
         }
 
-        /// <summary>Waits until a node does not name a peer any more, which must not take as long as it takes to forget the peer.</summary>
+        /// <summary>Checks that a node names a peer and does not list it as departed.</summary>
         /// <param name="nodeId">The node identifier of the peer.</param>
         /// <param name="asker">The asking node.</param>
         /// <param name="node">The node to ask.</param>
         /// <param name="manifest">The manifest of the swarm's content.</param>
         /// <param name="token">The test deadline.</param>
-        /// <returns>Completion after the peer was not named.</returns>
-        private static async Task WaitUntilUnnamedAsync(string nodeId, MajDHTNode asker, MajDHTNode node, DHTManifest manifest, CancellationToken token)
+        /// <returns>Completion after the check.</returns>
+        private static async Task AssertNamedAsync(string nodeId, MajDHTNode asker, MajDHTNode node, DHTManifest manifest, CancellationToken token)
         {
-            while ((await NamedAsync(asker, node, manifest, token)).Contains(nodeId))
+            var changes = await ExchangeAsync(asker, node, manifest, token);
+            Assert.Contains(changes.Present, peer => peer.NodeId == nodeId);
+            Assert.DoesNotContain(nodeId, changes.Departed);
+        }
+
+        /// <summary>Waits until a node lists a peer as departed, and checks that it does not name the peer then.</summary>
+        /// <param name="nodeId">The node identifier of the peer.</param>
+        /// <param name="asker">The asking node.</param>
+        /// <param name="node">The node to ask.</param>
+        /// <param name="manifest">The manifest of the swarm's content.</param>
+        /// <param name="token">The test deadline.</param>
+        /// <returns>Completion after the peer was listed.</returns>
+        private static async Task WaitUntilDepartedAsync(string nodeId, MajDHTNode asker, MajDHTNode node, DHTManifest manifest, CancellationToken token)
+        {
+            var changes = await ExchangeAsync(asker, node, manifest, token);
+            while (!changes.Departed.Contains(nodeId))
             {
                 await Task.Delay(20, token);
+                changes = await ExchangeAsync(asker, node, manifest, token);
             }
+            Assert.DoesNotContain(changes.Present, peer => peer.NodeId == nodeId);
         }
 
         /// <summary>Creates loopback options with small blocks, whose downloads exchange peers only once within the time of a test.</summary>

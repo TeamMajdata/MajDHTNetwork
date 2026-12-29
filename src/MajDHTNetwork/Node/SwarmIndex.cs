@@ -100,14 +100,17 @@ namespace MajDHTNetwork.Node
         /// <summary>Forgets the claim of a peer.</summary>
         /// <param name="infoHash">The infohash.</param>
         /// <param name="nodeId">The node identifier of the peer.</param>
-        internal void Remove(string infoHash, string nodeId)
+        /// <returns>Whether the index held a claim of the peer.</returns>
+        internal bool Remove(string infoHash, string nodeId)
         {
             lock (_context.Gate)
             {
-                if (_swarms.TryGetValue(infoHash, out var swarm) && swarm.Remove(nodeId) && swarm.Count == 0)
+                var isKnown = _swarms.TryGetValue(infoHash, out var swarm) && swarm.Remove(nodeId);
+                if (isKnown && swarm!.Count == 0)
                 {
                     _swarms.Remove(infoHash);
                 }
+                return isKnown;
             }
         }
 
