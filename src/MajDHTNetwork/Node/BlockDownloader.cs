@@ -80,8 +80,8 @@ namespace MajDHTNetwork.Node
             var response = await _requests.RequestAsync(provider, Operation.Block, body.WrittenMemory, cancellationToken).ConfigureAwait(false);
             try
             {
-                using var reader = new Wire(response.Bytes);
-                return new ReceivedBlock(response, BlockMessage.ReadResponse(reader, manifest, index));
+                using var reader = new Wire(response.Body.Bytes);
+                return new ReceivedBlock(response.Body, BlockMessage.ReadResponse(reader, manifest, index));
             }
             catch
             {

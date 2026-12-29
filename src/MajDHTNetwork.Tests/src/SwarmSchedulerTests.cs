@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Net;
 using MajDHTNetwork.Node;
@@ -101,6 +102,7 @@ namespace MajDHTNetwork.Tests
             scheduler.Ban(peer);
             scheduler.SetBlocks(peer, Bitfield.Full(BlockCount));
             Assert.Null(scheduler.Add(peer.Peer));
+            Assert.Null(scheduler.Introduce(peer.Peer));
             Assert.Null(scheduler.TryLease());
             Assert.Equal(BlockCount, scheduler.MissingCount);
         }
@@ -120,6 +122,79 @@ namespace MajDHTNetwork.Tests
                 Assert.NotNull(scheduler.Add(Peer()));
             }
             Assert.Null(scheduler.Add(Peer()));
+        }
+
+        /// <summary>Introduced peers share the room of visitors, so lookups can still add as many as before.</summary>
+        [Fact]
+        public void IntroductionsLeaveRoomForFoundPeers()
+        {
+            var scheduler = Scheduler(8, 2);
+            for (var index = 0; index < SwarmScheduler.MaxPeersWithVisitors; index++)
+            {
+                Assert.True(scheduler.Introduce(Peer())!.IsUnproven);
+            }
+            Assert.Null(scheduler.Introduce(Peer()));
+            Assert.Null(scheduler.Add(Peer(), SwarmScheduler.MaxPeersWithVisitors));
+            Assert.False(scheduler.Add(Peer())!.IsUnproven);
+        }
+
+        /// <summary>Only a few introduced peers may claim endpoints in one globally routed network.</summary>
+        [Fact]
+        public void IntroductionsAreLimitedPerNetwork()
+        {
+            var scheduler = Scheduler(8, 2);
+            var introduced = new List<SwarmPeer>();
+            for (var host = 1; host <= SwarmScheduler.MaxIntroducedPerNetwork; host++)
+            {
+                introduced.Add(scheduler.Introduce(PeerAt("198.51.100." + host, "203.0.113." + host))!);
+            }
+            Assert.Null(scheduler.Introduce(PeerAt("203.0.113.200")));
+            Assert.Null(scheduler.Introduce(PeerAt("192.0.2.1", "203.0.113.200")));
+            Assert.NotNull(scheduler.Introduce(PeerAt("192.0.2.1")));
+            Assert.NotNull(scheduler.Add(PeerAt("203.0.113.201")));
+            scheduler.Drop(introduced[0]);
+            Assert.NotNull(scheduler.Introduce(PeerAt("203.0.113.200")));
+        }
+
+        /// <summary>An introduced peer that failed is not introduced again, but a lookup may still return it.</summary>
+        [Fact]
+        public void FailedIntroductionsAreNotRepeated()
+        {
+            var scheduler = Scheduler(8, 2);
+            var peer = Peer();
+            scheduler.Drop(scheduler.Introduce(peer)!);
+            Assert.False(scheduler.CanIntroduce(peer));
+            Assert.Null(scheduler.Introduce(peer));
+            var found = scheduler.Add(peer);
+            Assert.NotNull(found);
+            scheduler.Drop(found!);
+            for (var failure = 1; failure < SwarmScheduler.MaxFailedIntroductions; failure++)
+            {
+                scheduler.Drop(scheduler.Introduce(Peer())!);
+            }
+            Assert.Null(scheduler.Introduce(Peer()));
+            Assert.NotNull(scheduler.Add(Peer()));
+        }
+
+        /// <summary>A peer found by other means replaces its introduction, whose endpoints may be false, until that one answered.</summary>
+        [Fact]
+        public void FoundPeersReplaceUnprovenIntroductions()
+        {
+            var scheduler = Scheduler(8, 2);
+            var peer = Peer();
+            var introduced = scheduler.Introduce(peer)!;
+            var found = scheduler.Add(peer);
+            Assert.NotNull(found);
+            scheduler.SetBlocks(introduced, Bitfield.Full(BlockCount));
+            scheduler.Drop(introduced);
+            Assert.Null(scheduler.TryLease());
+            scheduler.SetBlocks(found!, Bitfield.Full(BlockCount));
+            Assert.Same(found, scheduler.TryLease()!.Value.Peer);
+            var other = Peer();
+            var proven = scheduler.Introduce(other)!;
+            scheduler.SetBlocks(proven, Bitfield.Full(BlockCount));
+            Assert.Null(scheduler.Add(other));
+            Assert.Contains(proven, scheduler.Peers);
         }
 
         /// <summary>Creates a scheduler for content of which every block is missing.</summary>
@@ -147,7 +222,16 @@ namespace MajDHTNetwork.Tests
         /// <returns>The peer.</returns>
         private static DHTPeer Peer()
         {
-            return DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 1000, 0);
+            return PeerAt("127.0.0.1");
+        }
+
+        /// <summary>Creates a peer with a new identity at several addresses.</summary>
+        /// <param name="addresses">The addresses.</param>
+        /// <returns>The peer.</returns>
+        private static DHTPeer PeerAt(params string[] addresses)
+        {
+            var endpoints = Array.ConvertAll(addresses, address => new DHTEndpoint(IPAddress.Parse(address), 1000, 0));
+            return new DHTPeer(DHTContact.Create(new DHTIdentity()), endpoints);
         }
     }
 }

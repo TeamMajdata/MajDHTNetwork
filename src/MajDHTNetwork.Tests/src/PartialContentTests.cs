@@ -149,7 +149,7 @@ namespace MajDHTNetwork.Tests
         /// <returns>The offered blocks.</returns>
         private static async Task<Bitfield> HaveAsync(MajDHTNode asker, DHTPeer peer, DHTManifest manifest, CancellationToken token)
         {
-            return (await asker.HaveAsync(peer, manifest.InfoHash, token)).Blocks;
+            return (await asker.HaveAsync(peer, new HaveRequest(HaveMode.Blocks, manifest.InfoHash), token)).Blocks;
         }
     }
 }

@@ -82,7 +82,10 @@ namespace MajDHTNetwork
         /// milliseconds to five minutes. A download without any peer looks for peers again after this interval.
         /// </summary>
         public TimeSpan HaveRefreshInterval { get; set; } = TimeSpan.FromSeconds(2);
-        /// <summary>Gets or sets how often a download looks for further peers of its swarm, from 50 milliseconds to one hour.</summary>
+        /// <summary>
+        /// Gets or sets how often a download looks for further peers of its swarm, in the DHT and by asking the peers it has, from
+        /// 50 milliseconds to one hour.
+        /// </summary>
         public TimeSpan PeerRefreshInterval { get; set; } = TimeSpan.FromSeconds(30);
         /// <summary>Gets or sets the timeout for each transport attempt.</summary>
         public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(5);

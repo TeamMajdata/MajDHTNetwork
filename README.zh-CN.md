@@ -189,7 +189,7 @@ await downloader.DownloadAsync(manifest.InfoHash, destination, cancellationToken
 | `MaxBlockRequestsPerPeer` | `2`（允许 1–16） |
 | `DownloadStallTimeout` | `60 秒`（允许 100 毫秒–1 小时；这么久没有新数据块时下载失败） |
 | `HaveRefreshInterval` | `2 秒`（允许 50 毫秒–5 分钟；多久向不完整的节点询问一次其拥有的块） |
-| `PeerRefreshInterval` | `30 秒`（允许 50 毫秒–1 小时；下载期间多久查找一次更多节点） |
+| `PeerRefreshInterval` | `30 秒`（允许 50 毫秒–1 小时；下载期间多久查找一次更多节点，并向已有节点询问其他节点） |
 | `RequestTimeout` | `5 秒` |
 | `UdpAttempts` | `3`，合计不超过一个 `RequestTimeout` |
 | `MaintenanceInterval` | `5 分钟` |
@@ -245,7 +245,7 @@ await downloader.DownloadAsync(manifest.InfoHash, destination, cancellationToken
 | `Packet` | 一条请求或响应：`Packet(sender, requestId, kind, body)`、`Seal(identity, recipient)`、`SealHello(identity)`、`Open(identity, envelope)`、`Sender`、`RequestId`、`Kind`、`Body`、`RequestIdLength`。 |
 | `ResponseStatus` | 每个响应体的状态包装：`WriteSuccess`、`WriteRejection`、`ReadResult`（对方拒绝时抛出 `RequestRejectedException`）。 |
 | `FindMessage`、`FindMode`、`FindRequest`、`FindResponse`、`PeerList` | Find 请求与结果的编解码，对等节点列表有界且逐个独立校验，每一项都是签名联系人加上应答方观测到的端点。 |
-| `AnnounceMessage`、`HaveMessage`、`HaveResponse`、`Bitfield` | Announce 与 Have 的编解码；`HaveMessage.ReadResponse` 核对清单与所请求的 infohash、位图与清单是否一致。 |
+| `AnnounceMessage`、`HaveMessage`、`HaveMode`、`HaveRequest`、`HaveResponse`、`Bitfield` | Announce 与 Have 的编解码；`HaveMessage.ReadResponse` 核对清单与所请求的 infohash、位图与清单是否一致。 |
 | `BlockMessage`、`BlockRequest`、`BlockResponse` | Block 的编解码；`BlockMessage.ReadResponse` 按请求方的清单校验块长度、位置与 Merkle 证明。 |
 | `TraversalMessage`、`TraversalAction`、`TraversalIntroduction`、`PunchMessage`、`ObservedEndpoint` | 登记、引荐与打洞的编解码，用于穿过 NAT 建立直连。 |
 | `MerkleTree` | 带域分隔的叶子与父节点哈希：`Leaf`、`AppendLeaf`、`Root`、`Count`、`LeafId`、`WriteProof`、`Proof`、`Verify`、`VerifyLocal`；`MerkleTree(DHTManifest)` 从空树开始，用 `Add` 逐块学习。 |
@@ -358,6 +358,9 @@ infohash，与由谁发布无关。
 - **选择节点。** 总共最多有 `MaxConcurrentBlockRequests` 个数据块在途，每个节点最多
   `MaxBlockRequestsPerPeer` 个。在有空闲名额的节点中，优先选择测得丢包率更低、在途请求更少、失败次数更少的。
   TCP 的一条连接同一时间只承载一个请求，因此并行主要来自同时使用多个节点。
+- **节点交换。** 与 BitTorrent 一样，swarm 中的节点会互相告知最近接触过的节点，因此下载也能找到查找未返回的节点。
+  参与下载的节点会因此被告诉别人；只调用 `GetManifestAsync` 的节点不会。被介绍的节点只用于本次下载，亲自应答过
+  本节点之后才会进入路由表。
 - **错误与失联的节点。** 发送过错误数据块的节点在本次下载中不再使用。拒绝过三个块或无法访问的节点会被移除，
   直到再次被发现。
 - **等待。** 每隔 `HaveRefreshInterval` 向不完整的节点询问新的块，每隔 `PeerRefreshInterval` 查找更多节点。

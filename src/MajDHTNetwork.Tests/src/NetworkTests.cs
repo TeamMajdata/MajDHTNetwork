@@ -85,7 +85,7 @@ namespace MajDHTNetwork.Tests
                 }
                 else if (packet.Kind == (byte)Operation.Have)
                 {
-                    HaveMessage.WriteResponse(operation, manifest, Bitfield.Full(manifest.BlockCount));
+                    HaveMessage.WriteResponse(operation, manifest, Bitfield.Full(manifest.BlockCount), Array.Empty<DHTPeer>());
                 }
                 else if (packet.Kind == (byte)Operation.Block)
                 {

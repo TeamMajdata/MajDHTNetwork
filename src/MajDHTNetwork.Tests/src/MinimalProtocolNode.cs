@@ -145,7 +145,7 @@ namespace MajDHTNetwork.Tests
         internal async Task<HaveResponse> HaveAsync(DHTPeer peer, string infoHash, CancellationToken token)
         {
             using var body = new Wire();
-            HaveMessage.WriteRequest(body, infoHash);
+            HaveMessage.WriteRequest(body, HaveMode.Blocks, infoHash);
             var result = await RequestAsync(peer, Operation.Have, body.WrittenMemory, token);
             using var reader = new Wire(result);
             return HaveMessage.ReadResponse(reader, infoHash);
@@ -254,8 +254,9 @@ namespace MajDHTNetwork.Tests
                     DispatchAnnounce(AnnounceMessage.ReadRequest(request), sender);
                     return;
                 case Operation.Have:
-                    RequireContent(HaveMessage.ReadRequest(request));
-                    HaveMessage.WriteResponse(result, Manifest, Bitfield.Full(Manifest.BlockCount));
+                    RequireContent(HaveMessage.ReadRequest(request).InfoHash);
+                    // A node that knows no other peers of the swarm names none, whatever the mode is.
+                    HaveMessage.WriteResponse(result, Manifest, Bitfield.Full(Manifest.BlockCount), Array.Empty<DHTPeer>());
                     return;
                 case Operation.Block:
                 {

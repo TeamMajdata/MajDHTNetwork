@@ -26,6 +26,10 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The most peers asked at once for the blocks they have.</summary>
         private const int MaxQuestions = SwarmClient.MaxQuestions;
+        /// <summary>
+        /// The most introduced peers asked at once that never answered, so that false introductions leave room for other questions.
+        /// </summary>
+        private const int MaxUnprovenQuestions = MaxQuestions / 2;
         /// <summary>Gets how long to send nothing after this node had too many exchanges in flight.</summary>
         private static TimeSpan OwnLimitPause { get; } = TimeSpan.FromMilliseconds(100);
         /// <summary>The way to the swarm.</summary>
@@ -50,12 +54,14 @@ namespace MajDHTNetwork.Node
         private readonly CancellationToken _token;
         /// <summary>The block requests the loop decided to start; used by the loop only.</summary>
         private readonly List<BlockLease> _dueLeases = new List<BlockLease>();
-        /// <summary>The peers the loop decided to ask for their blocks; used by the loop only.</summary>
-        private readonly List<SwarmPeer> _dueQuestions = new List<SwarmPeer>();
+        /// <summary>The peers the loop decided to ask, with what to ask for; used by the loop only.</summary>
+        private readonly List<(SwarmPeer Peer, HaveMode Mode)> _dueQuestions = new List<(SwarmPeer Peer, HaveMode Mode)>();
         /// <summary>Whether the loop decided to look for further peers; used by the loop only.</summary>
         private bool _isLookupDue;
         /// <summary>The number of peers being asked for their blocks.</summary>
         private int _questions;
+        /// <summary>The number of those peers that are introduced and never answered.</summary>
+        private int _unprovenQuestions;
         /// <summary>The number of blocks being read from the store, stored or written to the destination.</summary>
         private int _keeping;
         /// <summary>Whether a lookup of further peers is running.</summary>
@@ -118,15 +124,14 @@ namespace MajDHTNetwork.Node
                     var added = _scheduler.Add(peer);
                     if (added != null && search.Answers.TryGetValue(peer.NodeId, out var answer))
                     {
-                        added.IsBeingAsked = true;
-                        _questions++;
+                        BeginQuestionLocked(added);
                         answers.Add((added, answer));
                     }
                 }
             }
             foreach (var (peer, answer) in answers)
             {
-                _link.Detached.Track(AwaitAnswerAsync(peer, answer));
+                _link.Detached.Track(AwaitAnswerAsync(peer, HaveMode.BlocksAndPeers, answer));
             }
         }
 
@@ -186,8 +191,9 @@ namespace MajDHTNetwork.Node
                 if (now >= _pausedUntil)
                 {
                     CollectLeasesLocked();
-                    CollectQuestionsLocked(now, true);
-                    CollectQuestionsLocked(now, false);
+                    CollectQuestionsLocked(now, peer => peer.Blocks != null && !peer.IsComplete);
+                    CollectQuestionsLocked(now, peer => peer.Blocks == null);
+                    CollectQuestionsLocked(now, peer => peer.IsComplete);
                 }
                 _isLookupDue = !_isLookingUp && now >= NextLookupLocked();
                 _isLookingUp |= _isLookupDue;
@@ -216,31 +222,56 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Selects peers to ask for their blocks: those that did not answer yet, or those that lacked some blocks.</summary>
+        /// <summary>Selects peers to ask for their blocks and, less often, for other peers of the swarm.</summary>
         /// <param name="now">The time of the download.</param>
-        /// <param name="hasAnswered">Whether to select peers that answered before.</param>
+        /// <param name="isSelected">Selects the peers to consider, so that the more important questions come first.</param>
         /// <remarks>The caller must hold the lock.</remarks>
-        private void CollectQuestionsLocked(TimeSpan now, bool hasAnswered)
+        private void CollectQuestionsLocked(TimeSpan now, Predicate<SwarmPeer> isSelected)
         {
             foreach (var peer in _scheduler.Peers)
             {
-                var isSelected = hasAnswered == (peer.Blocks != null) && NeedsQuestion(peer) && now >= peer.NextQuestion;
-                if (isSelected && _questions < MaxQuestions)
+                if (isSelected(peer) && now >= peer.NextContact && CanAskLocked(peer))
                 {
-                    peer.IsBeingAsked = true;
-                    _questions++;
-                    _dueQuestions.Add(peer);
+                    BeginQuestionLocked(peer);
+                    _dueQuestions.Add((peer, now >= peer.NextExchange ? HaveMode.BlocksAndPeers : HaveMode.Blocks));
                 }
             }
         }
 
-        /// <summary>Checks whether a peer must be asked for its blocks sooner or later.</summary>
+        /// <summary>Checks whether a peer can be asked as soon as it is due.</summary>
         /// <param name="peer">The peer.</param>
-        /// <returns>Whether it is a remote peer that is not being asked and did not claim to have every block.</returns>
-        private static bool NeedsQuestion(SwarmPeer peer)
+        /// <returns>Whether it is a remote peer that is not being asked and there is room for another question to it.</returns>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private bool CanAskLocked(SwarmPeer peer)
         {
-            var isComplete = peer.Blocks != null && peer.Blocks.IsComplete;
-            return !peer.IsLocal && !peer.IsBeingAsked && !isComplete;
+            var hasRoom = _questions < MaxQuestions && (!peer.IsUnproven || _unprovenQuestions < MaxUnprovenQuestions);
+            return hasRoom && !peer.IsLocal && !peer.IsBeingAsked;
+        }
+
+        /// <summary>Counts a question to a peer as in flight.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void BeginQuestionLocked(SwarmPeer peer)
+        {
+            peer.IsBeingAsked = true;
+            _questions++;
+            if (peer.IsUnproven)
+            {
+                _unprovenQuestions++;
+            }
+        }
+
+        /// <summary>Counts a question to a peer as answered or failed, before its outcome is recorded.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void EndQuestionLocked(SwarmPeer peer)
+        {
+            peer.IsBeingAsked = false;
+            _questions--;
+            if (peer.IsUnproven)
+            {
+                _unprovenQuestions--;
+            }
         }
 
         /// <summary>Finds the next time at which the loop has something to do even if nothing changes.</summary>
@@ -259,20 +290,20 @@ namespace MajDHTNetwork.Node
             {
                 return Earlier(deadline, _pausedUntil);
             }
-            if (_questions < MaxQuestions)
+            foreach (var peer in _scheduler.Peers)
             {
-                foreach (var peer in _scheduler.Peers)
+                if (CanAskLocked(peer))
                 {
-                    if (NeedsQuestion(peer))
-                    {
-                        deadline = Earlier(deadline, peer.NextQuestion);
-                    }
+                    deadline = Earlier(deadline, peer.NextContact);
                 }
             }
             return deadline;
         }
 
-        /// <summary>Finds the time of the next lookup, which comes sooner while no remote peer is left.</summary>
+        /// <summary>
+        /// Finds the time of the next lookup, which comes sooner while no remote peer is left; an introduced one that never
+        /// answered does not count.
+        /// </summary>
         /// <returns>The time of the download.</returns>
         /// <remarks>The caller must hold the lock.</remarks>
         private TimeSpan NextLookupLocked()
@@ -284,7 +315,7 @@ namespace MajDHTNetwork.Node
             var interval = _context.Options.PeerRefreshInterval;
             foreach (var peer in _scheduler.Peers)
             {
-                if (!peer.IsLocal)
+                if (!peer.IsLocal && !peer.IsUnproven)
                 {
                     return _lastLookup.Value + interval;
                 }
@@ -308,9 +339,10 @@ namespace MajDHTNetwork.Node
             {
                 _link.Detached.Track(TransferAsync(lease));
             }
-            foreach (var peer in _dueQuestions)
+            foreach (var (peer, mode) in _dueQuestions)
             {
-                _link.Detached.Track(AwaitAnswerAsync(peer, _link.Swarm.AskAsync(peer.Peer, _content.Manifest.InfoHash)));
+                var answer = _link.Swarm.AskAsync(peer.Peer, new HaveRequest(mode, _content.Manifest.InfoHash));
+                _link.Detached.Track(AwaitAnswerAsync(peer, mode, answer));
             }
             if (_isLookupDue)
             {
@@ -423,32 +455,103 @@ namespace MajDHTNetwork.Node
             LogPeerFailure(failure);
         }
 
-        /// <summary>Waits for a peer to tell which blocks it has.</summary>
+        /// <summary>Waits for a peer to tell which blocks it has and, if asked for them, which other peers it knows.</summary>
         /// <param name="peer">The peer.</param>
+        /// <param name="mode">What the peer was asked for.</param>
         /// <param name="answer">The answer, which never faults.</param>
         /// <returns>Completion after the answer was recorded; never faults.</returns>
-        private async Task AwaitAnswerAsync(SwarmPeer peer, Task<HaveAnswer> answer)
+        private async Task AwaitAnswerAsync(SwarmPeer peer, HaveMode mode, Task<HaveAnswer> answer)
         {
             var outcome = await answer.ConfigureAwait(false);
             lock (_gate)
             {
-                _questions--;
-                peer.IsBeingAsked = false;
+                EndQuestionLocked(peer);
                 if (outcome.Response != null)
                 {
-                    _scheduler.SetBlocks(peer, outcome.Response.Value.Blocks);
-                    peer.NextQuestion = _clock.Elapsed + _context.Options.HaveRefreshInterval;
+                    RecordAnswerLocked(peer, mode, outcome.Response.Value.Blocks);
                 }
                 else
                 {
-                    RecordPeerFailureLocked(peer, outcome.Failure!);
-                    _lastPeerFailure = outcome.Failure;
+                    RecordFailedQuestionLocked(peer, outcome.Failure!);
                 }
                 WakeLocked();
             }
             if (outcome.Failure != null)
             {
                 LogPeerFailure(outcome.Failure);
+            }
+            else if (mode == HaveMode.BlocksAndPeers)
+            {
+                AddIntroduced(outcome.Response!.Value.Peers);
+            }
+        }
+
+        /// <summary>Records the blocks a peer has and when to ask it again.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <param name="mode">What the peer was asked for.</param>
+        /// <param name="blocks">The blocks it has.</param>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void RecordAnswerLocked(SwarmPeer peer, HaveMode mode, Bitfield blocks)
+        {
+            var now = _clock.Elapsed;
+            _scheduler.SetBlocks(peer, blocks);
+            peer.NextQuestion = now + _context.Options.HaveRefreshInterval;
+            if (mode == HaveMode.BlocksAndPeers)
+            {
+                peer.NextExchange = now + _context.Options.PeerRefreshInterval;
+            }
+        }
+
+        /// <summary>
+        /// Draws the consequences of a question that a peer did not answer. A complete peer was only asked for other peers and may
+        /// be busy sending blocks, so it stays unless it sent false data.
+        /// </summary>
+        /// <param name="peer">The peer.</param>
+        /// <param name="failure">The failure.</param>
+        /// <remarks>The caller must hold the lock.</remarks>
+        private void RecordFailedQuestionLocked(SwarmPeer peer, Exception failure)
+        {
+            var isSpared = peer.IsComplete && !(failure is InvalidDataException) && !OutgoingLimitException.Explains(failure);
+            if (isSpared)
+            {
+                peer.NextExchange = _clock.Elapsed + _context.Options.PeerRefreshInterval;
+                return;
+            }
+            RecordPeerFailureLocked(peer, failure);
+            _lastPeerFailure = failure;
+        }
+
+        /// <summary>
+        /// Adds peers that another peer of the swarm named. They only serve this download: the routing table and the swarm index
+        /// take in nodes that this node met itself.
+        /// </summary>
+        /// <param name="introduced">The peers at the endpoints the other one claims.</param>
+        private void AddIntroduced(IReadOnlyList<DHTPeer> introduced)
+        {
+            var candidates = new List<DHTPeer>();
+            lock (_gate)
+            {
+                foreach (var peer in introduced)
+                {
+                    if (peer.NodeId != _context.NodeId && _scheduler.CanIntroduce(peer))
+                    {
+                        candidates.Add(peer);
+                    }
+                }
+            }
+            // Evaluating the work of an unknown identity is expensive, so it comes after the other checks and outside the lock.
+            candidates.RemoveAll(peer => !_context.HasRequiredWork(peer.Contact));
+            if (candidates.Count == 0)
+            {
+                return;
+            }
+            lock (_gate)
+            {
+                foreach (var peer in candidates)
+                {
+                    _scheduler.Introduce(peer);
+                }
+                WakeLocked();
             }
         }
 

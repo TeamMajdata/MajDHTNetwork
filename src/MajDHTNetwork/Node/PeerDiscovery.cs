@@ -348,7 +348,7 @@ namespace MajDHTNetwork.Node
             FindMessage.WriteRequest(body, mode, target);
             using var response = await _requests.RequestAsync(peer, Operation.Find, body.WrittenMemory, cancellationToken, RequestRouting.DirectOnly)
                 .ConfigureAwait(false);
-            using var reader = new Wire(response.Bytes);
+            using var reader = new Wire(response.Body.Bytes);
             var found = FindMessage.ReadResponse(reader);
             found.Nodes.RemoveAll(referred => !_context.HasRequiredWork(referred.Contact));
             AttachResponderEndpoints(found.Nodes, peer);

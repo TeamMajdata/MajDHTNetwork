@@ -144,7 +144,7 @@ namespace MajDHTNetwork
             var routing = routingTable ?? new KademliaDHTRoutingTable();
             routing.Initialize(NodeId, settings.BucketSize);
             _peers = new PeerDirectory(link, quota, routing);
-            var swarms = new SwarmIndex(_context, SwarmIndex.AnnouncementLifetime);
+            var swarms = new SwarmRecords(_context);
             _contents = new LocalContentTable(_context);
             _punches = new PunchSessions(link, hosted, _routes);
             _keepAlive = new RouteKeepAlive(link, _routes);
@@ -157,13 +157,13 @@ namespace MajDHTNetwork
             var direct = new DirectExchanger(link, hosted, _routes, planner, slots);
             var requests = new RequestClient(link, _peers, planner, direct, _punching,
                 new TraversalResolver(_context, _sessions, _peers, hello));
-            _discovery = new PeerDiscovery(_context, hello, _peers, swarms, _assistants, requests, slots);
+            _discovery = new PeerDiscovery(_context, hello, _peers, swarms.Announced, _assistants, requests, slots);
             _snapshots = new RoutingSnapshots(_context, _peers, _discovery, _assistants, hello);
             _announcer = new ContentAnnouncer(_context, _contents, _discovery, requests);
             _reannouncer = new ContentReannouncer(_context, _contents, _announcer);
             _publisher = new ContentPublisher(_context, _contents, _announcer, store);
             _detached = new DetachedWork(_context);
-            _swarm = new SwarmClient(_context, _contents, _discovery, requests, _detached);
+            _swarm = new SwarmClient(_context, _contents, _discovery, requests, swarms.Recent, _detached);
             var blocks = new LocalBlockReader(_context, _contents, store, contentFallback);
             _downloads = new BlockDownloader(link, requests, _contents, blocks, store);
             _downloader = new ContentDownloader(link, _contents, _announcer, new SwarmLink(_discovery, _swarm, _downloads, _detached));
@@ -594,9 +594,9 @@ namespace MajDHTNetwork
         }
 
         /// <inheritdoc cref="SwarmClient.HaveAsync" />
-        internal Task<HaveResponse> HaveAsync(DHTPeer peer, string infoHash, CancellationToken cancellationToken)
+        internal Task<HaveResponse> HaveAsync(DHTPeer peer, HaveRequest request, CancellationToken cancellationToken)
         {
-            return _swarm.HaveAsync(peer, infoHash, cancellationToken);
+            return _swarm.HaveAsync(peer, request, cancellationToken);
         }
 
         /// <inheritdoc cref="ContentReannouncer.ReannounceAsync" />

@@ -205,7 +205,7 @@ process.
 | `MaxBlockRequestsPerPeer` | `2` (1–16 accepted) |
 | `DownloadStallTimeout` | `60 s` (100 ms–1 h; a download fails after this time without a new block) |
 | `HaveRefreshInterval` | `2 s` (50 ms–5 min; how often incomplete peers are asked for their blocks) |
-| `PeerRefreshInterval` | `30 s` (50 ms–1 h; how often a download looks for more peers) |
+| `PeerRefreshInterval` | `30 s` (50 ms–1 h; how often a download looks up more peers and asks its peers for others) |
 | `RequestTimeout` | `5 s` |
 | `UdpAttempts` | `3` within one `RequestTimeout` |
 | `MaintenanceInterval` | `5 min` |
@@ -263,7 +263,7 @@ its constructor, and how to build an independent node step by step.
 | `Packet` | One request or response: `Packet(sender, requestId, kind, body)`, `Seal(identity, recipient)`, `SealHello(identity)`, `Open(identity, envelope)`, `Sender`, `RequestId`, `Kind`, `Body`, `RequestIdLength`. |
 | `ResponseStatus` | The status wrapper of every response body: `WriteSuccess`, `WriteRejection`, `ReadResult`, which throws `RequestRejectedException` for a rejection. |
 | `FindMessage`, `FindMode`, `FindRequest`, `FindResponse`, `PeerList` | Find request and result codecs with bounded, independently verified peer lists: each entry is a signed contact with the responder's observed endpoints. |
-| `AnnounceMessage`, `HaveMessage`, `HaveResponse`, `Bitfield` | Announce and Have codecs; `HaveMessage.ReadResponse` checks the manifest against the requested infohash and the bitfield against the manifest. |
+| `AnnounceMessage`, `HaveMessage`, `HaveMode`, `HaveRequest`, `HaveResponse`, `Bitfield` | Announce and Have codecs; `HaveMessage.ReadResponse` checks the manifest against the requested infohash and the bitfield against the manifest. |
 | `BlockMessage`, `BlockRequest`, `BlockResponse` | Block codec; `BlockMessage.ReadResponse` verifies block length, position and Merkle proof against the requester's manifest. |
 | `TraversalMessage`, `TraversalAction`, `TraversalIntroduction`, `PunchMessage`, `ObservedEndpoint` | Registration, introduction and punch codecs for direct connections through NAT. |
 | `MerkleTree` | Domain-separated leaf and parent hashing: `Leaf`, `AppendLeaf`, `Root`, `Count`, `LeafId`, `WriteProof`, `Proof`, `Verify`, `VerifyLocal`; `MerkleTree(DHTManifest)` starts empty and learns blocks with `Add`. |
@@ -402,6 +402,11 @@ position, and the position is behind the content afterwards. The method throws
   slot, those with lower measured packet loss, fewer requests in flight and fewer
   failures come first. Over TCP one connection carries one request at a time, so
   parallelism mainly comes from using several peers.
+- **Peer exchange.** The peers of a swarm tell each other whom they recently met, as in
+  BitTorrent, so a download also finds peers that no lookup returns. A node that takes
+  part in a download is therefore named to others; one that only calls
+  `GetManifestAsync` is not. Named peers serve the current download only and enter the
+  routing table once they answered this node themselves.
 - **Bad and lost peers.** A peer that sends a false block is ignored for the rest of
   the download. One that refuses three blocks or cannot be reached is dropped until it
   is found again.

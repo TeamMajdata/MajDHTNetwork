@@ -42,14 +42,27 @@ namespace MajDHTNetwork.Node
             _lifetime = (long)(lifetime.TotalSeconds * Stopwatch.Frequency);
         }
 
-        /// <summary>
-        /// Records or renews the claim of a peer. A repeated claim keeps the newest contact and the union of observed endpoints.
-        /// </summary>
+        /// <summary>Records or renews the claim of a peer like <see cref="TryAnnounce"/>, but fails when there is no room.</summary>
         /// <param name="infoHash">The announced infohash.</param>
         /// <param name="peer">The authenticated announcing peer at its observed endpoint.</param>
         /// <param name="address">The observed source address of the announcement.</param>
         /// <exception cref="IOException">The index, the swarm or the peer's network share of the swarm is full.</exception>
         internal void Announce(string infoHash, DHTPeer peer, IPAddress address)
+        {
+            if (!TryAnnounce(infoHash, peer, address))
+            {
+                throw new IOException("The swarm index has no room for the peer.");
+            }
+        }
+
+        /// <summary>
+        /// Records or renews the claim of a peer. A repeated claim keeps the newest contact and the union of observed endpoints.
+        /// </summary>
+        /// <param name="infoHash">The infohash.</param>
+        /// <param name="peer">The authenticated peer at its observed endpoints.</param>
+        /// <param name="address">The address the peer was observed at.</param>
+        /// <returns>Whether the index, the swarm and the peer's network share of the swarm had room for the claim.</returns>
+        internal bool TryAnnounce(string infoHash, DHTPeer peer, IPAddress address)
         {
             lock (_context.Gate)
             {
@@ -64,7 +77,7 @@ namespace MajDHTNetwork.Node
                         PruneLocked();
                         if (_swarms.Count >= _context.Options.MaxSwarms)
                         {
-                            throw new IOException("The swarm index is full.");
+                            return false;
                         }
                     }
                     swarm = new Dictionary<string, SwarmClaim>(StringComparer.Ordinal);
@@ -76,10 +89,11 @@ namespace MajDHTNetwork.Node
                 }
                 else if (swarm.Count >= MaxPeersPerSwarm || !HasNetworkRoom(swarm.Values, address))
                 {
-                    throw new IOException("The swarm holds no more peers, or no more of this network.");
+                    return false;
                 }
                 swarm[peer.NodeId] = new SwarmClaim(peer, address, Stopwatch.GetTimestamp() + _lifetime);
                 _swarms[infoHash] = swarm;
+                return true;
             }
         }
 

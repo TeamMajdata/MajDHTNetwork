@@ -187,7 +187,7 @@ long-lived TCP session.
 | Find (2) | byte mode, digest target | peer list nearest nodes, peer list swarm peers |
 | Announce (3) | digest infohash | empty |
 | Block (4) | digest infohash, integer block index | bytes raw block, bytes proof (its sibling digests in one run) |
-| Have (5) | digest infohash | bytes manifest, bytes bitfield |
+| Have (5) | byte mode, digest infohash | bytes manifest, bytes bitfield, peer list swarm peers |
 | Traversal (6) | byte action, action-specific fields | see traversal |
 | Punch (7) | raw 16-byte introduction ticket | empty |
 | Hello (8) | empty | empty; response envelope supplies the contact |
@@ -222,6 +222,19 @@ requester checks that the manifest hashes to the requested infohash. A node that
 downloads the content itself answers with the blocks it verified so far. It may
 also ask the sender of a Have in return, because that sender takes part in the
 swarm.
+
+Have mode 0 asks for nothing else, and the peer list is empty. Mode 1 also asks for
+other peers of the swarm, like the peer exchange of BEP 11, and declares that the
+requester takes part in the swarm and may be named to others. Other modes are
+rejected. The list holds at most 20,000 bytes of peers. A node names only peers it
+exchanged a Have with itself during the last five minutes: those that asked it in
+mode 1, at the source it observed, and those that answered it, at the endpoint that
+answered. It never passes on what it was merely told. A peer it only reached over a
+punched path is named without endpoints if its contact has hints, and otherwise not
+at all. The responder leaves out itself, the requester and contacts that expire
+within five minutes, because a requester with a slightly faster clock would have to
+reject the whole answer. The quotas of announced peers apply, but the two sets are
+separate: Find never returns a peer that is only known from Have.
 
 **Block** returns one block with its proof. The server reauthenticates stored
 bytes before responding and rejects a block it does not have. A receiver verifies
@@ -346,10 +359,29 @@ reference node
   requested, and discards the slower answer instead of cancelling the request;
 - repeats Have every two seconds to peers that lack blocks, and the lookup every 30
   seconds, or after two seconds if it has no peer left;
+- asks every peer in mode 1 at first and every 30 seconds, including peers that have
+  every block, which it does not drop if they fail to answer this question;
 - ignores a peer that sent a false block or manifest for the rest of the download,
   and drops one that refused three blocks or that no path reaches until it is found
   again;
 - fails once no block arrived for a minute.
+
+The peers named in a Have answer are hearsay: their contacts are signed, but their
+endpoints are claims of the responder. The reference node uses them as candidates for
+the current download only and adds them neither to the routing table nor to the peers
+it names, until they answer it. It checks their identity work, and it limits what
+false names can do:
+
+- together with the peers that asked this node, they fill at most half of the 64
+  places of a download, and at most three come from one global network;
+- at most four of the eight concurrent questions go to named peers that never
+  answered;
+- one that failed is not accepted from such a list again during the download, and
+  after 256 failures no more are accepted at all; a lookup can still return it;
+- a lookup result or a request from the same node replaces a named peer that did not
+  answer yet.
+
+A node that only wants the manifest uses mode 0, so nobody is told about it.
 
 There is no choking and no upload limit besides the general limit on concurrent
 requests.

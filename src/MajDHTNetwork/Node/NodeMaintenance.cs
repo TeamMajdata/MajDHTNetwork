@@ -17,8 +17,8 @@ namespace MajDHTNetwork.Node
         private readonly NodeContext _context;
         /// <summary>The signed local contact.</summary>
         private readonly LocalContactState _contact;
-        /// <summary>The peers that announced content to this node.</summary>
-        private readonly SwarmIndex _swarms;
+        /// <summary>The peers this node knows for each infohash.</summary>
+        private readonly SwarmRecords _swarms;
         /// <summary>The bootstrap and iterative lookups.</summary>
         private readonly PeerDiscovery _discovery;
         /// <summary>The lookups in distance buckets without recent ones.</summary>
@@ -42,12 +42,12 @@ namespace MajDHTNetwork.Node
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="context">The options, identity, state lock and lifetime shared by the node.</param>
         /// <param name="contact">The signed local contact.</param>
-        /// <param name="swarms">The peers that announced content to this node.</param>
+        /// <param name="swarms">The peers this node knows for each infohash.</param>
         /// <param name="discovery">The bootstrap and iterative lookups.</param>
         /// <param name="refresher">The lookups in distance buckets without recent ones.</param>
         /// <param name="reannouncer">The renewal of local announcements.</param>
         /// <param name="assistants">The registrations with Traversal nodes.</param>
-        internal NodeMaintenance(NodeContext context, LocalContactState contact, SwarmIndex swarms, PeerDiscovery discovery,
+        internal NodeMaintenance(NodeContext context, LocalContactState contact, SwarmRecords swarms, PeerDiscovery discovery,
             BucketRefresher refresher, ContentReannouncer reannouncer, AssistantClient assistants)
         {
             _context = context;

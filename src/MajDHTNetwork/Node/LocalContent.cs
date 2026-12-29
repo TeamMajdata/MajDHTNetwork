@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using MajDHTNetwork.Protocol;
@@ -176,13 +177,14 @@ namespace MajDHTNetwork.Node
             tree.VerifyLocal(Manifest, index, block);
         }
 
-        /// <summary>Writes the manifest and the held blocks as a Have result.</summary>
+        /// <summary>Writes the manifest, the held blocks and other peers of the swarm as a Have result.</summary>
         /// <param name="response">The result encoder.</param>
-        internal void WriteHave(Wire response)
+        /// <param name="peers">The other peers to name.</param>
+        internal void WriteHave(Wire response, IReadOnlyList<DHTPeer> peers)
         {
             lock (_gate)
             {
-                HaveMessage.WriteResponse(response, Manifest, _blocks);
+                HaveMessage.WriteResponse(response, Manifest, _blocks, peers);
             }
         }
 

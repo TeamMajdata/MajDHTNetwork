@@ -34,6 +34,10 @@ namespace MajDHTNetwork.Tests
                 Announce(index, infoHash, "192.168.1." + host);
             }
             Assert.ThrowsAny<IOException>(() => Announce(index, infoHash, "198.51.100.1"));
+            var address = IPAddress.Parse("198.51.100.1");
+            var rejected = DHTPeer.Create(new DHTIdentity(), address, 1000, 0);
+            Assert.False(index.TryAnnounce(infoHash, rejected, address), "A full swarm must refuse the peer without an exception.");
+            Assert.True(index.TryAnnounce(NodeHash(), rejected, address), "Another swarm must still have room.");
             Assert.Equal(SwarmIndex.MaxPeersPerSwarm, index.Peers(infoHash, 1000).Count);
         }
 

@@ -142,7 +142,8 @@
 
 ### 下载
 
-1. 查找 swarm（`Find` 模式 `Peers`），同时向多个节点发送 `Have`。第一份与 infohash 相符的清单
+1. 查找 swarm（`Find` 模式 `Peers`），同时向多个节点发送 `Have`；若随后要下载内容，则使用模式
+   `BlocksAndPeers`。第一份与 infohash 相符的清单
    （由 `HaveMessage.ReadResponse` 核对）描述了内容；位图说明哪个节点拥有哪些块。
 2. 立即向 swarm 宣告自己，并从此时起用已校验的数据块应答对该内容的 `Have` 与 `Block`。
 3. 同时向多个节点发送 `Block`（infohash + 索引），总并发不超过 `MaxConcurrentBlockRequests`、每个节点
@@ -154,7 +155,10 @@
    才能发送下一个请求。
 6. 每隔 `HaveRefreshInterval` 向不完整的节点重发 `Have`，每隔 `PeerRefreshInterval` 重新查找。向本节点
    询问同一内容的节点也是候选。
-7. 忽略发送过错误块的节点；移除拒绝过三个块或不可达的节点；`DownloadStallTimeout` 内没有收到新块时失败。
+7. 首次询问以及之后每隔 `PeerRefreshInterval`，以模式 `BlocksAndPeers` 询问每个节点，已拥有全部数据块的节点也不
+   例外。它介绍的节点只是本次下载中不可信的候选：核对身份工作量，为查找结果留出名额，限制对从未应答者的并发询问，
+   并且不再接受失败过的节点。
+8. 忽略发送过错误块的节点；移除拒绝过三个块或不可达的节点；`DownloadStallTimeout` 内没有收到新块时失败。
 
 `StartDownload` 还能导出状态：清单、已写入目标流的块位图，以及认证这些块的 Merkle 节点。这是参考节点的本地
 格式，不属于协议。
@@ -222,7 +226,7 @@ Traversal 节点协调直连，从不承载登记者之间的流量。每个节�
 | `Ping`、`Hello`（无类） | 空请求体；用 `reader.End()` 读取 | 空；响应信封携带联系人 |
 | `FindMessage` | `FindMode` + 目标摘要（`FindRequest`） | 最近节点与 swarm 节点两个 `PeerList`（`FindResponse`）；每个对等节点都带有应答方观测到的端点 |
 | `AnnounceMessage` | infohash | 空 |
-| `HaveMessage` | infohash | 清单 + `Bitfield`（`HaveResponse`）；`ReadResponse(reader, infoHash)` 仅在清单与该 infohash 相符时返回 |
+| `HaveMessage` | `HaveMode` + infohash（`HaveRequest`） | 清单 + `Bitfield` + 其他 swarm 节点的 `PeerList`（`HaveResponse`），模式 `Blocks` 时列表为空；`ReadResponse(reader, infoHash)` 仅在清单与该 infohash 相符时返回 |
 | `BlockMessage` | infohash + 索引（`BlockRequest`） | 原始块 + 证明（`BlockResponse`）；`ReadResponse(reader, manifest, index)` 校验后才返回 |
 | `TraversalMessage` | 先 `ReadAction`，再用 `Register` 或 `Introduce` 的读取器 | 可选的或确定的 `TraversalIntroduction` |
 | `PunchMessage` | 原始 16 字节票据 | 空 |
@@ -347,8 +351,10 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
                 break;
             case Operation.Have:
             {
-                var content = LocalContent(HaveMessage.ReadRequest(request));   // 未知内容抛出 IOException
-                HaveMessage.WriteResponse(result, content.Manifest, content.Blocks);
+                var have = HaveMessage.ReadRequest(request);
+                var content = LocalContent(have.InfoHash);   // 未知内容抛出 IOException
+                // 始终可以不介绍任何节点；可以介绍哪些节点见“需要维护的状态”。
+                HaveMessage.WriteResponse(result, content.Manifest, content.Blocks, Array.Empty<DHTPeer>());
                 break;
             }
             case Operation.Block:
@@ -417,6 +423,7 @@ private async Task<byte[]> RequestAsync(DHTPeer peer, DHTTransport transport, IP
 | --- | --- | --- |
 | 路由表 | 应答 `Find` 与作为查找种子；只在你自己观测到的端点上准入联系人：应答了你的那个端点，或其请求的源端点（前提是它随后应答了发往该处的 Ping）；每个桶中每个全球网络最多两个联系人，整表最多十个；桶满时保留一些已验证的联系人，用来替换失效的联系人 | `KademliaDHTRoutingTable`、`XorDistanceComparer`、`NetworkScope` |
 | swarm 索引 | 应答 `Find` 模式 `Peers`；宣告一小时后失效；每个 infohash 最多 64 个节点、每个公网网络最多三个；限制 infohash 数量 | `NetworkScope.NetworkKey`、`IsDiversityLimited`、`Crypto.Shuffle` |
+| 最近接触的 swarm 节点（可选） | 应答 `Have` 模式 `BlocksAndPeers` 时介绍节点：只限五分钟内以该模式询问过你、或应答过你的 `Have` 的节点，使用你观测到的端点，略去请求方与即将到期的联系人；数量限制与 swarm 索引相同，但分开保存 | `PeerList`、`DHTPeer.Observed` |
 | 本地内容 | 应答 `Have` 与 `Block`；提供前校验 | `DHTManifest`、`Bitfield`、`MerkleTree`、`IDHTContentStore`、`MemoryDHTContentStore` |
 | 重放缓存 | 合并重传，两分钟内拒绝内容不同的重复请求 ID | 用 `Crypto.Hash` 计算 `packet.Body` 的摘要 |
 | 穿透状态（可选） | 每个传输的登记及其观测端点、引荐队列、票据 | `TraversalMessage`、`TraversalIntroduction` |
@@ -437,7 +444,8 @@ private async Task<byte[]> RequestAsync(DHTPeer peer, DHTTransport transport, IP
   操作回应请求；
 - 要求发送方、应答方与引荐都达到网络的身份工作量，拒绝自己的身份以及以请求形式到达的响应；
 - 校验它接受的每个联系人、清单与数据块，只接受 infohash 来自可信渠道的内容；
-- 只把 `Announce` 的已认证发送方以观测到的源端点登记为 swarm 节点，一小时后忘记它，并为索引设置配额；
+- 只把 `Announce` 的已认证发送方以观测到的源端点登记为 swarm 节点，一小时后忘记它，并为索引设置配额；从 `Have`
+  听说来的节点绝不进入该索引或路由表；
 - 以短于一小时的间隔重复自己的宣告；
 - 只声明自己能够提供的块；Merkle 某层末尾没有配对的节点，在证明中以该节点本身作为兄弟；
 - 绝不宣告自己的端点，只在自己观测到的端点上把联系人纳入路由，以自己观测到的端点推荐对等节点，

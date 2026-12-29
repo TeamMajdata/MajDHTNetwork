@@ -79,7 +79,8 @@ namespace MajDHTNetwork.Node
             if (manifest == null)
             {
                 var found = await _swarm.Discovery.LookupAsync(FindMode.Peers, infoHash, cancellation.Token).ConfigureAwait(false);
-                search = await _swarm.Swarm.FindManifestAsync(infoHash, found.Peers, cancellation.Token).ConfigureAwait(false);
+                var request = new HaveRequest(HaveMode.BlocksAndPeers, infoHash);
+                search = await _swarm.Swarm.FindManifestAsync(request, found.Peers, cancellation.Token).ConfigureAwait(false);
                 manifest = search.Manifest ?? throw new IOException("No peer that serves the content is currently reachable through the DHT.");
             }
             if (manifest.Length > _context.Options.MaxFileSize || manifest.BlockCount > _context.Options.MaxLocalLeaves)

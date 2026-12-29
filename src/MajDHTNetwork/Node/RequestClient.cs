@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.IO;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using MajDHTNetwork.Protocol;
@@ -56,16 +57,17 @@ namespace MajDHTNetwork.Node
         /// <param name="body">The encoded operation arguments.</param>
         /// <param name="cancellationToken">The operation lifetime.</param>
         /// <param name="routing">How much effort to spend on reaching the recipient.</param>
-        /// <returns>The authenticated response body, which the caller releases by disposing it after copying whatever it keeps.</returns>
+        /// <returns>The authenticated response, which the caller releases by disposing it after copying whatever it keeps.</returns>
         /// <exception cref="RequestRejectedException">The recipient rejected the request.</exception>
         /// <exception cref="IOException">All permitted routes failed.</exception>
-        internal async Task<OwnedMemory> RequestAsync(DHTPeer peer, Operation operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
+        internal async Task<PeerResponse> RequestAsync(DHTPeer peer, Operation operation, ReadOnlyMemory<byte> body, CancellationToken cancellationToken,
             RequestRouting routing = RequestRouting.DirectOrPunched)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var request = new Packet(_contact.LocalContact, Crypto.Random(16), (byte)operation, body);
             var envelope = request.Seal(_context.Identity, peer.Contact);
             OwnedPacket response;
+            IPAddress address;
             DHTEndpoint? observed = null;
             try
             {
@@ -74,22 +76,24 @@ namespace MajDHTNetwork.Node
                     : await _direct.ExchangeDirectAsync(peer, envelope, routing, cancellationToken).ConfigureAwait(false);
                 response = _exchange.AuthenticateResponse(direct.Response, peer.Contact, request);
                 observed = direct.Observed;
+                address = direct.Address;
             }
             catch (Exception exception) when (PeerExchange.IsPeerFailure(exception) && routing == RequestRouting.DirectOrPunched
                 && !OutgoingLimitException.Explains(exception))
             {
-                response = await ExchangePunchedAsync(peer, envelope, request, cancellationToken).ConfigureAwait(false);
+                (response, address) = await ExchangePunchedAsync(peer, envelope, request, cancellationToken).ConfigureAwait(false);
             }
+            var responder = response.Packet.Sender;
             try
             {
-                _peers.ObservePeer(response.Packet.Sender, observed);
+                _peers.ObservePeer(responder, observed);
             }
             catch
             {
                 response.Dispose();
                 throw;
             }
-            return PeerExchange.TakeResponseBody(response);
+            return new PeerResponse(PeerExchange.TakeResponseBody(response), responder, observed, address);
         }
 
         /// <summary>Races the direct routes to a peer within one request timeout in total.</summary>
@@ -121,9 +125,10 @@ namespace MajDHTNetwork.Node
         /// <param name="envelope">The final recipient's ciphertext.</param>
         /// <param name="request">The request whose response must be authenticated.</param>
         /// <param name="cancellationToken">The operation lifetime.</param>
-        /// <returns>The authenticated response over the first usable path, released by disposing it.</returns>
+        /// <returns>The authenticated response over the first usable path, released by disposing it, and the address that answered.</returns>
         /// <exception cref="IOException">No selected Traversal node opened a usable path to the destination.</exception>
-        private async Task<OwnedPacket> ExchangePunchedAsync(DHTPeer destination, ReadOnlyMemory<byte> envelope, Packet request, CancellationToken cancellationToken)
+        private async Task<(OwnedPacket Response, IPAddress Address)> ExchangePunchedAsync(DHTPeer destination, ReadOnlyMemory<byte> envelope, Packet request,
+            CancellationToken cancellationToken)
         {
             var preferred = _context.Options.PreferredTransport;
             foreach (var named in _planner.SelectTraversalNodes(destination))
@@ -146,7 +151,7 @@ namespace MajDHTNetwork.Node
                         if (await _punching.TryPunchAsync(destination, traversal, transport, cancellationToken).ConfigureAwait(false))
                         {
                             var direct = await _direct.ExchangeDirectAsync(destination, envelope, RequestRouting.DirectOrPunched, cancellationToken).ConfigureAwait(false);
-                            return _exchange.AuthenticateResponse(direct.Response, destination.Contact, request);
+                            return (_exchange.AuthenticateResponse(direct.Response, destination.Contact, request), direct.Address);
                         }
                     }
                     catch (Exception exception) when (PeerExchange.IsPeerFailure(exception))

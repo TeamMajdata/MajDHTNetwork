@@ -107,7 +107,7 @@ namespace MajDHTNetwork.Tests
                 using var response = new Wire();
                 if (packet.Kind == (byte)Operation.Have)
                 {
-                    HaveMessage.WriteResponse(response, manifest, blocks);
+                    HaveMessage.WriteResponse(response, manifest, blocks, Array.Empty<DHTPeer>());
                     // Each answer offers one block more than the one before.
                     blocks.Set(Math.Min(blocks.HeldCount, blocks.Count - 1), true);
                 }
@@ -149,7 +149,7 @@ namespace MajDHTNetwork.Tests
                 using var response = new Wire();
                 if (packet.Kind == (byte)Operation.Have)
                 {
-                    HaveMessage.WriteResponse(response, manifest, Bitfield.Full(manifest.BlockCount));
+                    HaveMessage.WriteResponse(response, manifest, Bitfield.Full(manifest.BlockCount), Array.Empty<DHTPeer>());
                 }
                 else if (packet.Kind == (byte)Operation.Block)
                 {

@@ -183,7 +183,8 @@ handshake or UDP cookie already proved the source address.
 
 ### Downloading
 
-1. Look up the swarm (`Find` mode `Peers`) and send `Have` to several peers at once.
+1. Look up the swarm (`Find` mode `Peers`) and send `Have` to several peers at once, in
+   mode `BlocksAndPeers` if you go on to download the content.
    The first manifest that matches the infohash (`HaveMessage.ReadResponse` checks this)
    describes the content; the bitfields tell which peer has which block.
 2. Announce this node to the swarm right away, and answer `Have` and `Block` for the
@@ -201,7 +202,11 @@ handshake or UDP cookie already proved the source address.
 6. Repeat `Have` to incomplete peers every `HaveRefreshInterval` and the lookup every
    `PeerRefreshInterval`. A peer that asks for the blocks of the same content is a
    candidate too.
-7. Ignore a peer that sent a false block, drop one that refused three blocks or that
+7. At first and every `PeerRefreshInterval`, ask each peer in mode `BlocksAndPeers`, also
+   one that has every block. Treat the peers it names as untrusted candidates of this
+   download: check their identity work, leave room for the peers of lookups, bound the
+   questions to those that never answered and do not accept one again that failed.
+8. Ignore a peer that sent a false block, drop one that refused three blocks or that
    cannot be reached, and fail once no block arrived for `DownloadStallTimeout`.
 
 `StartDownload` additionally exports a state: the manifest, a bitfield of the blocks
@@ -297,7 +302,7 @@ borrow it. A failed authentication zeroes the ciphertext region before throwing
 | `Ping`, `Hello` (no class) | empty body; read with `reader.End()` | empty; the response envelope carries the contact |
 | `FindMessage` | `FindMode` + target digest (`FindRequest`) | nearest nodes and swarm peers, two `PeerList`s (`FindResponse`); every peer carries the responder's observed endpoints |
 | `AnnounceMessage` | infohash | empty |
-| `HaveMessage` | infohash | manifest + `Bitfield` (`HaveResponse`); `ReadResponse(reader, infoHash)` returns them only if the manifest has that infohash |
+| `HaveMessage` | `HaveMode` + infohash (`HaveRequest`) | manifest + `Bitfield` + `PeerList` of other swarm peers (`HaveResponse`), which is empty in mode `Blocks`; `ReadResponse(reader, infoHash)` returns them only if the manifest has that infohash |
 | `BlockMessage` | infohash + index (`BlockRequest`) | raw block + proof (`BlockResponse`); `ReadResponse(reader, manifest, index)` returns them only after verifying the block |
 | `TraversalMessage` | `ReadAction` then the `Register` or `Introduce` reader | an optional or a definite `TraversalIntroduction` |
 | `PunchMessage` | the raw 16-byte ticket | empty |
@@ -447,8 +452,10 @@ private Task<ReadOnlyMemory<byte>> HandleAsync(ReadOnlyMemory<byte> envelope, DH
                 break;
             case Operation.Have:
             {
-                var content = LocalContent(HaveMessage.ReadRequest(request));   // throws IOException when unknown
-                HaveMessage.WriteResponse(result, content.Manifest, content.Blocks);
+                var have = HaveMessage.ReadRequest(request);
+                var content = LocalContent(have.InfoHash);   // throws IOException when unknown
+                // Naming nobody is always allowed; see the state to keep for whom to name.
+                HaveMessage.WriteResponse(result, content.Manifest, content.Blocks, Array.Empty<DHTPeer>());
                 break;
             }
             case Operation.Block:
@@ -527,6 +534,7 @@ contact observed at that endpoint; for a hint, check its node ID too.
 | --- | --- | --- |
 | Routing table | `Find` answers and lookup seeds; admit a contact only at an endpoint you observed yourself, the one that answered you or the source of its request once it answered a Ping there; keep at most two contacts per global network in a bucket and ten in total; keep some verified contacts that found their bucket full to replace failing ones | `KademliaDHTRoutingTable`, `XorDistanceComparer`, `NetworkScope` |
 | Swarm index | Serve `Find` mode `Peers`; forget announcements after an hour; at most 64 peers per infohash, three per global network; limit the infohashes | `NetworkScope.NetworkKey`, `IsDiversityLimited`, `Crypto.Shuffle` |
+| Recent swarm peers (optional) | Name peers in answers to `Have` mode `BlocksAndPeers`: only those that asked you in this mode or answered your `Have` within five minutes, at the endpoint you observed, without the requester and contacts about to expire; same quotas as the swarm index, but kept apart from it | `PeerList`, `DHTPeer.Observed` |
 | Local content | Serve `Have` and `Block`; verify before serving | `DHTManifest`, `Bitfield`, `MerkleTree`, `IDHTContentStore`, `MemoryDHTContentStore` |
 | Replay cache | Coalesce retransmissions, reject reused request IDs with different content for two minutes | hash of `packet.Body` with `Crypto.Hash` |
 | Traversal state (optional) | Registrations with observed endpoints per transport, introduction queues, tickets | `TraversalMessage`, `TraversalIntroduction` |
@@ -555,7 +563,8 @@ A node is compatible with MajDHT v2 reference nodes when it:
 - verifies every contact, manifest and block it accepts, and accepts content only for
   an infohash it obtained from a trusted channel;
 - records swarm peers from the authenticated sender of `Announce` only, at the observed
-  source, forgets them after an hour and bounds the index with quotas;
+  source, forgets them after an hour and bounds the index with quotas; peers known from
+  `Have` never enter this index or the routing table on hearsay;
 - repeats its own announcements more often than once an hour;
 - offers only blocks it can serve, and proves an unpaired last node of a Merkle level with
   that node itself;

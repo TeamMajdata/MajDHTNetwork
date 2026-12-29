@@ -276,7 +276,8 @@ namespace MajDHTNetwork.Node
                 // The exchange refreshed the NAT state along a punched route, so the keepalive need not ping it for a while.
                 candidate.Punched?.MarkActive();
                 // Mappings lead towards this node only; they are not referred to others.
-                return new DirectExchange(response, candidate.IsMapping ? null : DHTEndpoint.Observed(candidate.Transport, candidate.Endpoint));
+                var observed = candidate.IsMapping ? null : DHTEndpoint.Observed(candidate.Transport, candidate.Endpoint);
+                return new DirectExchange(response, observed, candidate.Endpoint.Address);
             }
             catch (Exception exception) when (candidate.IsMapping && PeerExchange.IsPeerFailure(exception)
                 && !(exception is OutgoingLimitException))

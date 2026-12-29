@@ -19,8 +19,8 @@ namespace MajDHTNetwork.Node
         private readonly LocalContactState _contact;
         /// <summary>The routing table and the verification of inbound senders.</summary>
         private readonly PeerDirectory _peers;
-        /// <summary>The peers that announced content to this node.</summary>
-        private readonly SwarmIndex _swarms;
+        /// <summary>The peers this node knows for each infohash.</summary>
+        private readonly SwarmRecords _swarms;
         /// <summary>The content this node serves.</summary>
         private readonly LocalContentTable _contents;
         /// <summary>The reader of locally stored blocks.</summary>
@@ -29,10 +29,10 @@ namespace MajDHTNetwork.Node
         /// <summary>Associates the component with the parts it uses.</summary>
         /// <param name="link">The parts needed to exchange authenticated requests.</param>
         /// <param name="peers">The routing table and the verification of inbound senders.</param>
-        /// <param name="swarms">The peers that announced content to this node.</param>
+        /// <param name="swarms">The peers this node knows for each infohash.</param>
         /// <param name="contents">The content this node serves.</param>
         /// <param name="blocks">The reader of locally stored blocks.</param>
-        internal ContentService(PeerLink link, PeerDirectory peers, SwarmIndex swarms, LocalContentTable contents, LocalBlockReader blocks)
+        internal ContentService(PeerLink link, PeerDirectory peers, SwarmRecords swarms, LocalContentTable contents, LocalBlockReader blocks)
         {
             _context = link.Context;
             _contact = link.Contact;
@@ -67,12 +67,13 @@ namespace MajDHTNetwork.Node
         internal void DispatchAnnounce(Packet packet, Wire request, DHTTransport transport, IPEndPoint source)
         {
             var infoHash = AnnounceMessage.ReadRequest(request);
-            _swarms.Announce(infoHash, DHTPeer.Observed(packet.Sender, transport, source), source.Address);
+            _swarms.Announced.Announce(infoHash, DHTPeer.Observed(packet.Sender, transport, source), source.Address);
         }
 
         /// <summary>
-        /// Answers with the manifest of served content and the blocks this node holds so far. A download of the content learns
-        /// about the sender, which may have blocks itself.
+        /// Answers with the manifest of served content and the blocks this node holds so far. A sender that takes part in the
+        /// swarm also learns about other peers, and they about it. A download of the content learns about every sender, which may
+        /// have blocks itself.
         /// </summary>
         /// <param name="sender">The authenticated sender at the endpoint observed for it.</param>
         /// <param name="request">The operation arguments.</param>
@@ -83,9 +84,15 @@ namespace MajDHTNetwork.Node
         /// <exception cref="InvalidDataException">The request is malformed.</exception>
         internal async Task DispatchHaveAsync(DHTPeer sender, Wire request, Wire response, CancellationToken cancellationToken)
         {
-            var infoHash = HaveMessage.ReadRequest(request);
-            var content = await _blocks.FindServedAsync(infoHash, cancellationToken).ConfigureAwait(false);
-            content.WriteHave(response);
+            var have = HaveMessage.ReadRequest(request);
+            var content = await _blocks.FindServedAsync(have.InfoHash, cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<DHTPeer> peers = Array.Empty<DHTPeer>();
+            if (have.Mode == HaveMode.BlocksAndPeers)
+            {
+                peers = _swarms.Recent.Select(have.InfoHash, sender.NodeId);
+                _swarms.Recent.Record(have.InfoHash, sender, sender.Endpoints[0].NetworkAddress);
+            }
+            content.WriteHave(response, peers);
             content.Visited(sender);
         }
 
@@ -112,7 +119,7 @@ namespace MajDHTNetwork.Node
         private List<DHTPeer> SwarmPeers(string infoHash)
         {
             var isServed = _contents.Find(infoHash) != null;
-            var peers = _swarms.Peers(infoHash, isServed ? PeerList.MaxPeers - 1 : PeerList.MaxPeers);
+            var peers = _swarms.Announced.Peers(infoHash, isServed ? PeerList.MaxPeers - 1 : PeerList.MaxPeers);
             if (isServed)
             {
                 peers.Insert(0, new DHTPeer(_contact.LocalContact, Array.Empty<DHTEndpoint>()));

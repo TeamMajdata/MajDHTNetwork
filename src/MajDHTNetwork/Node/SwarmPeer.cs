@@ -14,6 +14,12 @@ namespace MajDHTNetwork.Node
         internal string NodeId => Peer.NodeId;
         /// <summary>Gets whether the peer is this node, which reads its blocks from the content store.</summary>
         internal bool IsLocal { get; }
+        /// <summary>Gets whether only another peer of the swarm named this one, at endpoints that may be false.</summary>
+        internal bool IsIntroduced { get; }
+        /// <summary>Gets whether the peer is merely introduced and has not answered yet.</summary>
+        internal bool IsUnproven => IsIntroduced && Blocks == null;
+        /// <summary>Gets whether the peer claims to have every block.</summary>
+        internal bool IsComplete => Blocks != null && Blocks.IsComplete;
         /// <summary>Gets or sets the blocks the peer has, or null until it told; changed only by <see cref="SwarmScheduler"/>.</summary>
         internal Bitfield? Blocks { get; set; }
         /// <summary>Gets or sets the number of block requests in flight.</summary>
@@ -26,14 +32,23 @@ namespace MajDHTNetwork.Node
         internal bool IsBeingAsked { get; set; }
         /// <summary>Gets or sets the time of the download at which to ask the peer for its blocks again.</summary>
         internal TimeSpan NextQuestion { get; set; }
+        /// <summary>Gets or sets the time of the download at which to ask the peer for other peers of the swarm again.</summary>
+        internal TimeSpan NextExchange { get; set; }
+        /// <summary>
+        /// Gets the time of the download at which to ask the peer anything again. The blocks of a complete peer do not change, so
+        /// it is only asked for other peers.
+        /// </summary>
+        internal TimeSpan NextContact => IsComplete || NextExchange < NextQuestion ? NextExchange : NextQuestion;
 
         /// <summary>Creates a peer whose blocks are unknown.</summary>
         /// <param name="peer">The peer.</param>
         /// <param name="isLocal">Whether the peer is this node.</param>
-        internal SwarmPeer(DHTPeer peer, bool isLocal)
+        /// <param name="isIntroduced">Whether only another peer of the swarm named this one.</param>
+        internal SwarmPeer(DHTPeer peer, bool isLocal, bool isIntroduced = false)
         {
             Peer = peer;
             IsLocal = isLocal;
+            IsIntroduced = isIntroduced;
         }
     }
 }

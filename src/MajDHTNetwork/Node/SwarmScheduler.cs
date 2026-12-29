@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using MajDHTNetwork.Protocol;
 
 #nullable enable
@@ -16,8 +17,15 @@ namespace MajDHTNetwork.Node
     {
         /// <summary>The most peers one download deals with at the same time.</summary>
         internal const int MaxPeers = SwarmIndex.MaxPeersPerSwarm;
-        /// <summary>The number of peers up to which peers are admitted that no lookup returned but that contacted this node.</summary>
+        /// <summary>
+        /// The number of peers up to which peers are admitted that no lookup returned: those that contacted this node and those
+        /// that other peers introduced.
+        /// </summary>
         internal const int MaxPeersWithVisitors = MaxPeers / 2;
+        /// <summary>The most introduced peers from one globally routed network at the same time.</summary>
+        internal const int MaxIntroducedPerNetwork = SwarmIndex.MaxPeersPerNetwork;
+        /// <summary>The number of introduced peers that failed after which a download accepts no further introductions.</summary>
+        internal const int MaxFailedIntroductions = 256;
         /// <summary>The number of refused blocks after which a peer is dropped.</summary>
         internal const int MaxFailures = 3;
         /// <summary>The choice of blocks.</summary>
@@ -34,6 +42,8 @@ namespace MajDHTNetwork.Node
         private readonly Dictionary<string, SwarmPeer> _peers = new Dictionary<string, SwarmPeer>(StringComparer.Ordinal);
         /// <summary>The node identifiers of peers that sent false data.</summary>
         private readonly HashSet<string> _banned = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>The node identifiers of introduced peers that failed, which are not accepted from introductions again.</summary>
+        private readonly HashSet<string> _failedIntroductions = new HashSet<string>(StringComparer.Ordinal);
         /// <summary>The number of requests in flight, including those to dropped peers.</summary>
         private int _inFlight;
         /// <summary>The last turn given to a peer.</summary>
@@ -56,17 +66,50 @@ namespace MajDHTNetwork.Node
             _lossRate = lossRate;
         }
 
-        /// <summary>Adds a peer whose blocks are unknown, unless it is known or banned or there is no room.</summary>
+        /// <summary>
+        /// Adds a peer whose blocks are unknown, unless it is known or banned or there is no room. It takes the place of an
+        /// introduction of the same node that is still unproven, because that one may name false endpoints.
+        /// </summary>
         /// <param name="peer">The peer.</param>
         /// <param name="limit">The number of peers up to which there is room.</param>
         /// <returns>The added peer, or null.</returns>
         internal SwarmPeer? Add(DHTPeer peer, int limit = MaxPeers)
         {
-            if (_peers.ContainsKey(peer.NodeId) || _banned.Contains(peer.NodeId) || _peers.Count >= limit)
+            var isKnown = _peers.TryGetValue(peer.NodeId, out var known);
+            var isReplacement = isKnown && known.IsUnproven;
+            var hasRoom = isReplacement || (!isKnown && _peers.Count < limit);
+            if (!hasRoom || _banned.Contains(peer.NodeId))
             {
                 return null;
             }
             var added = new SwarmPeer(peer, isLocal: false) { Turn = ++_turns };
+            _peers[peer.NodeId] = added;
+            return added;
+        }
+
+        /// <summary>Checks whether a peer that another peer named may be added.</summary>
+        /// <param name="peer">The peer.</param>
+        /// <returns>
+        /// Whether the peer is unknown, neither banned nor an introduction that failed before, and there is room for it and its
+        /// networks.
+        /// </returns>
+        internal bool CanIntroduce(DHTPeer peer)
+        {
+            var hasFailed = _banned.Contains(peer.NodeId) || _failedIntroductions.Contains(peer.NodeId);
+            var hasRoom = _peers.Count < MaxPeersWithVisitors && _failedIntroductions.Count < MaxFailedIntroductions;
+            return !hasFailed && hasRoom && !_peers.ContainsKey(peer.NodeId) && HasNetworkRoom(peer);
+        }
+
+        /// <summary>Adds a peer that another peer named, if <see cref="CanIntroduce"/> allows it.</summary>
+        /// <param name="peer">The peer at the endpoints the other one claims.</param>
+        /// <returns>The added peer, or null.</returns>
+        internal SwarmPeer? Introduce(DHTPeer peer)
+        {
+            if (!CanIntroduce(peer))
+            {
+                return null;
+            }
+            var added = new SwarmPeer(peer, isLocal: false, isIntroduced: true) { Turn = ++_turns };
             _peers.Add(peer.NodeId, added);
             return added;
         }
@@ -93,7 +136,7 @@ namespace MajDHTNetwork.Node
             }
         }
 
-        /// <summary>Drops a peer, which may be added again when it is found again.</summary>
+        /// <summary>Drops a peer, which may be added again when it is found again, but not when it is introduced again.</summary>
         /// <param name="peer">The peer.</param>
         internal void Drop(SwarmPeer peer)
         {
@@ -101,6 +144,10 @@ namespace MajDHTNetwork.Node
             {
                 _picker.Recount(peer.Blocks, null);
                 _peers.Remove(peer.NodeId);
+                if (peer.IsIntroduced)
+                {
+                    _failedIntroductions.Add(peer.NodeId);
+                }
             }
         }
 
@@ -207,6 +254,46 @@ namespace MajDHTNetwork.Node
             }
             var byFailures = first.Peer.Failures.CompareTo(second.Peer.Failures);
             return byFailures != 0 ? byFailures : first.Peer.Turn.CompareTo(second.Peer.Turn);
+        }
+
+        /// <summary>
+        /// Checks whether another introduced peer may use the networks of its claimed endpoints, so that nobody can direct many
+        /// requests of this node at one network.
+        /// </summary>
+        /// <param name="peer">The peer.</param>
+        /// <returns>Whether every globally routed network stays within <see cref="MaxIntroducedPerNetwork"/>.</returns>
+        private bool HasNetworkRoom(DHTPeer peer)
+        {
+            foreach (var endpoint in peer.Endpoints)
+            {
+                var address = endpoint.NetworkAddress;
+                if (NetworkScope.IsDiversityLimited(address) && CountIntroduced(address) >= MaxIntroducedPerNetwork)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Counts the introduced peers with an endpoint in the network of an address.</summary>
+        /// <param name="address">The address.</param>
+        /// <returns>The count.</returns>
+        private int CountIntroduced(IPAddress address)
+        {
+            var count = 0;
+            foreach (var peer in _peers.Values)
+            {
+                var isInNetwork = false;
+                foreach (var endpoint in peer.Peer.Endpoints)
+                {
+                    isInNetwork |= NetworkScope.SameNetwork(endpoint.NetworkAddress, address);
+                }
+                if (peer.IsIntroduced && isInNetwork)
+                {
+                    count++;
+                }
+            }
+            return count;
         }
 
         /// <summary>Checks whether a peer was not dropped, nor replaced by a later contact with the same node.</summary>

@@ -116,24 +116,90 @@ namespace MajDHTNetwork.Tests
             using var announceReader = new Wire(announce.WrittenMemory);
             Assert.Equal(manifest.InfoHash, AnnounceMessage.ReadRequest(announceReader));
             using var have = new Wire();
-            HaveMessage.WriteRequest(have, manifest.InfoHash);
+            HaveMessage.WriteRequest(have, HaveMode.Blocks, manifest.InfoHash);
             have.PutByte(0);
             using var trailing = new Wire(have.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadRequest(trailing));
             var blocks = new Bitfield(manifest.BlockCount);
             blocks.Set(1, true);
             using var response = new Wire();
-            HaveMessage.WriteResponse(response, manifest, blocks);
+            var peer = DHTPeer.Create(new DHTIdentity(), IPAddress.Loopback, 2001, 0);
+            HaveMessage.WriteResponse(response, manifest, blocks, new[] { peer });
             using var reader = new Wire(response.WrittenMemory);
             var result = HaveMessage.ReadResponse(reader, manifest.InfoHash);
             Assert.Equal(manifest.InfoHash, result.Manifest.InfoHash);
             Assert.True(result.Blocks.HeldCount == 1 && result.Blocks.Has(1), "The bitfield must round trip.");
+            Assert.Equal(peer.NodeId, Assert.Single(result.Peers).NodeId);
+            Assert.True(result.Peers[0].SameEndpoints(peer), "Peers must round trip with their observed endpoints.");
             using var otherReader = new Wire(response.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(otherReader, NodeHash()));
             using var mismatched = new Wire();
-            HaveMessage.WriteResponse(mismatched, manifest, new Bitfield(9));
+            HaveMessage.WriteResponse(mismatched, manifest, new Bitfield(9), Array.Empty<DHTPeer>());
             using var mismatchedReader = new Wire(mismatched.WrittenMemory);
             Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadResponse(mismatchedReader, manifest.InfoHash));
+        }
+
+        /// <summary>Round-trips both Have modes and rejects unknown ones.</summary>
+        [Fact]
+        public void HaveRequestsCarryTheirMode()
+        {
+            var infoHash = NodeHash();
+            foreach (var mode in new[] { HaveMode.Blocks, HaveMode.BlocksAndPeers })
+            {
+                using var request = new Wire();
+                HaveMessage.WriteRequest(request, mode, infoHash);
+                using var reader = new Wire(request.WrittenMemory);
+                var decoded = HaveMessage.ReadRequest(reader);
+                Assert.Equal(mode, decoded.Mode);
+                Assert.Equal(infoHash, decoded.InfoHash);
+            }
+            using var unknown = new Wire();
+            unknown.PutByte(2);
+            unknown.PutDigest(infoHash);
+            using var unknownReader = new Wire(unknown.WrittenMemory);
+            Assert.ThrowsAny<InvalidDataException>(() => HaveMessage.ReadRequest(unknownReader));
+        }
+
+        /// <summary>Fits the largest bitfield and a full list of the largest peers into one sealed envelope.</summary>
+        [Fact]
+        public void TheLargestHaveResultFitsAnEnvelope()
+        {
+            var manifest = new DHTManifest(DHTManifest.MaxBlocks * 1024L, 1024, NodeHash());
+            var hints = new DHTTraversalNode[DHTContact.MaxHints];
+            for (var index = 0; index < hints.Length; index++)
+            {
+                hints[index] = new DHTTraversalNode(NodeHash(), new[]
+                {
+                    new DHTEndpoint(IPAddress.Parse("2001:db8:1111:2222:3333:4444:5555:666" + index), 65535, 65535),
+                    new DHTEndpoint(IPAddress.Parse("2001:db8:1111:2222:3333:4444:5555:777" + index), 65535, 65535)
+                });
+            }
+            var peers = new List<DHTPeer>();
+            while (peers.Count < PeerList.MaxPeers)
+            {
+                var endpoints = new DHTEndpoint[DHTPeer.MaxEndpoints];
+                for (var index = 0; index < endpoints.Length; index++)
+                {
+                    endpoints[index] = new DHTEndpoint(IPAddress.Parse("2001:db8:1111:2222:3333:4444:5555:777" + index), 65535, 65535);
+                }
+                peers.Add(new DHTPeer(DHTContact.Create(new DHTIdentity(), hints), endpoints));
+            }
+            using var result = new Wire();
+            HaveMessage.WriteResponse(result, manifest, Bitfield.Full(manifest.BlockCount), peers);
+            using var body = new Wire();
+            ResponseStatus.WriteSuccess(body, result.WrittenSpan);
+            var identity = new DHTIdentity();
+            var packet = new Packet(DHTContact.Create(identity, hints), Crypto.Random(16), (byte)((byte)Operation.Have | 128), body.WrittenMemory);
+            Assert.InRange(packet.Seal(identity, peers[0].Contact).Length, 1, Wire.MaxPacket);
+            using var reader = new Wire(result.WrittenMemory);
+            var decoded = HaveMessage.ReadResponse(reader, manifest.InfoHash);
+            Assert.True(decoded.Blocks.IsComplete);
+            Assert.Equal(PeerList.MaxPeers, decoded.Peers.Count);
+            var perPeer = 8 + peers[0].Contact.Encoded.Length + PeerList.MaxEndpointsLength;
+            Assert.InRange(PeerList.MaxPeers * perPeer, 1, HaveMessage.PeersBudget);
+            // A peer of the largest size the protocol permits must not break the envelope either.
+            var permitted = manifest.Encoded.Length + ((DHTManifest.MaxBlocks + 7) / 8) + HaveMessage.PeersBudget;
+            Assert.InRange(permitted + (2 * DHTContact.MaxEncodedLength), 1, Wire.MaxPacket);
         }
 
         /// <summary>Round-trips Block requests and authenticates Block results against the requester's manifest.</summary>
